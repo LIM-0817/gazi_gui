@@ -1,0 +1,237 @@
+import React, { memo } from 'react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import { Loader2, Minimize2, Plus } from 'lucide-react';
+
+export interface FoldedBranchBadgeInfo {
+  threadId: string;
+  branchName: string;
+  threadTitle: string;
+  color: string;
+  turnCount: number;
+  isMerged: boolean;
+}
+
+export interface CommitQuestionNodeData extends Record<string, unknown> {
+  rowId: string;
+  turnId: string | null;
+  threadId: string;
+  branchName: string;            // "main", "branch-1", ...
+  canCollapseBranch: boolean;    // non-root 브랜치 여부
+  isBranchStart: boolean;        // 해당 브랜치의 첫 커밋(상단에 인라인 브랜치 태그 표시)
+  isMergedBranch: boolean;
+  questionIndexLabel: string;    // "Q1", "Q2", "merge"
+  questionText: string;
+  laneColor: string;
+  isMergeCommit: boolean;
+  mergedFoldedSource?: FoldedBranchBadgeInfo | null;
+  foldedBranches: FoldedBranchBadgeInfo[];
+  isDraft: boolean;
+  isStreaming: boolean;
+  isMuted: boolean;
+  isHead: boolean;
+  isSelected: boolean;
+  isHoveredBranch: boolean;
+  isInLineage: boolean;
+  isDimmed: boolean;
+  onSelect: (threadId: string, turnId: string | null) => void;
+  onEnterFocus: (threadId: string, turnId: string | null) => void;
+  onToggleCollapse: (threadId: string) => void;
+  onContextMenuOpen: (e: React.MouseEvent, threadId: string, turnId: string | null) => void;
+  onHover: (threadId: string | null) => void;
+}
+
+/**
+ * 312 x 64 고정 크기 커밋 노드:
+ * - 커밋 점(●) 중심: (x=16, y=38)
+ * - 각 브랜치의 시작 커밋(isBranchStart) 상단 보더에 인라인 브랜치 태그([● branch-k])를 표시하여,
+ *   하나의 세로 열(Column)을 위·아래로 여러 브랜치가 재활용(Lane Recycling)해도 명확히 구분됩니다.
+ * - 접힌 하위 브랜치(foldedBranches)는 우측 하단에 컴팩트 알약 배지([● + branch-1 (2)])로 표시되어 가로 폭을 전혀 늘리지 않습니다.
+ */
+export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
+  const d = data as CommitQuestionNodeData;
+
+  return (
+    <div
+      onMouseEnter={() => d.onHover(d.threadId)}
+      onMouseLeave={() => d.onHover(null)}
+      onClick={(e) => {
+        e.stopPropagation();
+        d.onSelect(d.threadId, d.turnId);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        d.onEnterFocus(d.threadId, d.turnId);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        d.onContextMenuOpen(e, d.threadId, d.turnId);
+      }}
+      className={`group relative w-[312px] h-[64px] pt-[12px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
+        d.isDimmed ? 'opacity-30' : d.isMuted ? 'opacity-45' : 'opacity-100'
+      }`}
+    >
+      {/* Commit Dot Exact Handles at (16, 38) */}
+      <Handle
+        type="target"
+        id="rail-in"
+        position={Position.Top}
+        style={{ left: 16, top: 38, transform: 'translate(-50%, -50%)' }}
+        className="!w-1 !h-1 !bg-transparent !border-0 !opacity-0 !min-w-0 !min-h-0"
+      />
+      <Handle
+        type="source"
+        id="rail-out"
+        position={Position.Bottom}
+        style={{ left: 16, top: 38, transform: 'translate(-50%, -50%)' }}
+        className="!w-1 !h-1 !bg-transparent !border-0 !opacity-0 !min-w-0 !min-h-0"
+      />
+
+      {/* Pastel Git Commit Dot centered at (16, 26 inside 52px row -> overall y=38) */}
+      <svg
+        width="32"
+        height="52"
+        className="shrink-0 pointer-events-none z-10"
+        aria-hidden="true"
+      >
+        {d.isMergeCommit ? (
+          <>
+            <circle
+              cx="16"
+              cy="26"
+              r="7"
+              fill="#f5f3ff"
+              stroke="#9b7bf7"
+              strokeWidth="2.4"
+            />
+            <circle cx="16" cy="26" r="3" fill="#9b7bf7" />
+          </>
+        ) : (
+          <>
+            {(d.isSelected || d.isHead || d.isHoveredBranch) && (
+              <circle
+                cx="16"
+                cy="26"
+                r="8"
+                fill="#ffffff"
+                stroke={d.laneColor}
+                strokeWidth="2.2"
+              />
+            )}
+            <circle
+              cx="16"
+              cy="26"
+              r={d.isSelected || d.isHead || d.isHoveredBranch ? '4.1' : '5'}
+              fill={d.isInLineage && !d.isDraft ? d.laneColor : '#ffffff'}
+              stroke={d.laneColor}
+              strokeWidth="2.3"
+              strokeDasharray={d.isDraft ? '2 2' : undefined}
+            />
+          </>
+        )}
+      </svg>
+
+      {/* Monochrome Question Pill */}
+      <div
+        title={d.questionText}
+        className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-all ${
+          d.isHoveredBranch
+            ? 'bg-surface border-zinc-900 ring-2 ring-zinc-900/12 shadow-sm'
+            : d.isSelected
+            ? 'bg-surface border-zinc-900 ring-2 ring-zinc-900/10 shadow-xs'
+            : d.isInLineage
+            ? 'bg-surface border-zinc-500 shadow-2xs'
+            : 'bg-surface border-sage-hairline hover:border-zinc-400'
+        }`}
+      >
+        {/* Inline Branch Name Tag on the First Commit of Each Branch */}
+        {d.isBranchStart && (
+          <div className="absolute -top-2.5 left-2.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs">
+            <span
+              style={{ backgroundColor: d.laneColor }}
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+            />
+            <span className="font-mono text-[10px] font-medium text-ink">
+              {d.branchName}
+            </span>
+            {d.isMergedBranch && (
+              <span className="font-mono text-[9px] text-muted">merged</span>
+            )}
+            {d.canCollapseBranch && (
+              <button
+                type="button"
+                title="이 브랜치 레인 접기"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  d.onToggleCollapse(d.threadId);
+                }}
+                className="ml-0.5 p-0.5 rounded-full text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+              >
+                <Minimize2 className="w-2.5 h-2.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        <p className="text-xs text-ink font-medium leading-snug line-clamp-2 break-words">
+          <span className="font-mono text-[11px] font-semibold mr-1.5 text-muted">
+            {d.questionIndexLabel}
+          </span>
+          <span className={d.isDraft ? 'text-muted-light font-normal' : ''}>
+            {d.questionText}
+          </span>
+        </p>
+
+        {/* On a Merge Commit whose source branch is folded, offer a tiny pill to unfold it */}
+        {d.isMergeCommit && d.mergedFoldedSource && (
+          <button
+            type="button"
+            title={`접힌 ${d.mergedFoldedSource.branchName} 펼치기`}
+            onClick={(e) => {
+              e.stopPropagation();
+              d.onToggleCollapse(d.mergedFoldedSource!.threadId);
+            }}
+            className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface hover:bg-accent-tint-strong border border-sage-hairline font-mono text-[10px] text-ink-secondary transition-colors"
+          >
+            <span
+              style={{ backgroundColor: d.mergedFoldedSource.color }}
+              className="w-1.5 h-1.5 rounded-full"
+            />
+            <span>{d.mergedFoldedSource.branchName}</span>
+          </button>
+        )}
+
+        {d.isStreaming && (
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-ink shrink-0" />
+        )}
+
+        {/* Folded Child Branch Badges (takes ZERO extra horizontal lanes!) */}
+        {d.foldedBranches.length > 0 && (
+          <div className="absolute -bottom-3 right-2.5 z-20 flex items-center gap-1">
+            {d.foldedBranches.map((fb) => (
+              <button
+                key={fb.threadId}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  d.onToggleCollapse(fb.threadId);
+                }}
+                title={`클릭하여 ${fb.branchName} (${fb.threadTitle}) 펼치기`}
+                className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-zinc-400 shadow-2xs font-mono text-[10px] text-ink-secondary hover:text-ink transition-all"
+              >
+                <Plus className="w-2.5 h-2.5 text-muted" />
+                <span
+                  style={{ backgroundColor: fb.color }}
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                />
+                <span>{fb.branchName}</span>
+                <span className="text-muted-light">({fb.turnCount})</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
+CommitQuestionNode.displayName = 'CommitQuestionNode';

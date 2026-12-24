@@ -1,0 +1,57 @@
+import React from 'react';
+import { useAppStore } from '../store/useAppStore';
+import { ThreadChatColumn } from './ThreadChatColumn';
+import { GitBranchTreeSidebar } from './GitBranchTreeSidebar';
+
+export const FocusChatView: React.FC = () => {
+  const threads = useAppStore((s) => s.threads);
+  const activeThreadId = useAppStore((s) => s.activeThreadId);
+  const splitThreadId = useAppStore((s) => s.splitThreadId);
+  const isGitGraphOpen = useAppStore((s) => s.isGitGraphOpen);
+
+  const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
+  const setSplitThreadId = useAppStore((s) => s.setSplitThreadId);
+  const createWorkspace = useAppStore((s) => s.createWorkspace);
+
+  const currentId = activeThreadId ?? threads[0]?.id ?? null;
+
+  if (!currentId) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-surface text-muted">
+        <p className="text-sm">선택된 대화가 없습니다.</p>
+        <button
+          onClick={() => void createWorkspace()}
+          className="px-4 py-2 rounded-pill bg-accent text-on-accent text-xs font-semibold"
+        >
+          새 대화 시작
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex h-full min-w-0 overflow-hidden bg-surface">
+      {/* Slim VS Code-style Git Branch Graph (collapsible) */}
+      {isGitGraphOpen && <GitBranchTreeSidebar currentThreadId={currentId} />}
+
+      {/* Distraction-free Primary Chat Column */}
+      <ThreadChatColumn key={currentId} threadId={currentId} />
+
+      {/* Optional Right-hand Split Sub-thread Column */}
+      {splitThreadId && splitThreadId !== currentId && (
+        <div className="w-[46%] max-w-[680px] min-w-[340px] border-l border-sage-hairline flex flex-col h-full bg-surface">
+          <ThreadChatColumn
+            key={splitThreadId}
+            threadId={splitThreadId}
+            isSplitPane
+            onCloseSplit={() => setSplitThreadId(null)}
+            onPromoteSplitToPrimary={(id) => {
+              setActiveThreadId(id);
+              setSplitThreadId(null);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

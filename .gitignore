@@ -1,0 +1,16 @@
+# Dependencies
+node_modules/
+
+# Build output & TypeScript cache
+dist/
+*.tsbuildinfo
+
+# Local env & secrets (NEVER commit API keys)
+.env
+.env.*
+!.env.example
+
+# Stitch & OS files
+.stitch/
+.stitch.json
+.DS_Store

@@ -1,0 +1,142 @@
+import type { ContextLineageReport, ThreadNode, Turn } from '../types';
+
+export function eligible(turn: Turn) {
+  return !turn.excludedFromContext && turn.status === 'done' &&
+    !!turn.assistantResponse.trim() && turn.assistantResponse !== '*(생성이 중단되었습니다)*';
+}
+
+// Only this projection may be used as model history. Keep display data intact.
+export function contextFor(workspaceId: string | null, threads: ThreadNode[], turns: Turn[], id: string): ContextLineageReport | null {
+  if (!workspaceId) return null;
+  const nodes = new Map(threads.filter(t => t.workspaceId === workspaceId).map(t => [t.id, t]));
+  const targetThread = nodes.get(id);
+  if (!targetThread) return null;
+  const rows = new Map<string, Turn[]>();
+  const byId = new Map<string, Turn>();
+  for (const t of turns) {
+    if (t.workspaceId !== workspaceId || !nodes.has(t.threadId)) continue;
+    if (byId.has(t.id)) return null;
+    byId.set(t.id, t);
+    const list = rows.get(t.threadId) ?? [];
+    list.push(t);
+    rows.set(t.threadId, list);
+  }
+  for (const list of rows.values()) list.sort((a,b) => a.index - b.index);
+
+  const chain: ThreadNode[] = [];
+  const visited = new Set<string>();
+  let cursor: ThreadNode = targetThread;
+  while (true) {
+    if (visited.has(cursor.id)) return null;
+    visited.add(cursor.id);
+    chain.unshift(cursor);
+    if (cursor.parentThreadId === null) {
+      if (cursor.forkFromTurnId !== null) return null;
+      break;
+    }
+    const parent = nodes.get(cursor.parentThreadId);
+    if (!parent || !cursor.forkFromTurnId) return null;
+    cursor = parent;
+  }
+
+  // A muted source also invalidates replies and summaries derived from it.
+  const safe = new Map<string, boolean>();
+  function validSource(key: string, consumer: ThreadNode): boolean {
+    const input = byId.get(key);
+    if (!input) return false;
+    if (input.status !== 'streaming') return valid(input);
+    if (input.excludedFromContext || !input.sourceTurnIds) return false;
+    // Descendants can depend on a frozen prefix while its parent is still writing.
+    let node: ThreadNode | undefined = consumer;
+    const seen = new Set<string>();
+    while (node && !seen.has(node.id)) {
+      seen.add(node.id);
+      if (node.forkFromTurnId === key && node.parentThreadId === input.threadId &&
+          node.forkSnapshot && input.assistantResponse.startsWith(node.forkSnapshot)) {
+        return input.sourceTurnIds.every(id => {
+          const parent = byId.get(id);
+          return !!parent && valid(parent);
+        });
+      }
+      node = nodes.get(node.parentThreadId ?? '');
+    }
+    return false;
+  }
+  function valid(t: Turn): boolean {
+    if (safe.has(t.id)) return safe.get(t.id)!;
+    safe.set(t.id, false);
+    if (!eligible(t)) return false;
+    if (t.sourceTurnIds) {
+      for (const source of t.sourceTurnIds) {
+        if (!validSource(source, nodes.get(t.threadId)!)) return false;
+      }
+    } else {
+      // Older records have no provenance. Conservatively check their possible inputs.
+      if (t.kind === 'merge') {
+        const child = nodes.get(t.mergedFromThreadId ?? '');
+        const inputs = rows.get(child?.id ?? '') ?? [];
+        const end = inputs.findIndex(x => x.id === t.mergedFromTurnId);
+        if (child?.parentThreadId !== t.threadId || end < 0 ||
+            !inputs.slice(0, end + 1).every(valid)) return false;
+      } else {
+        const prior = rows.get(t.threadId) ?? [];
+        for (const prev of prior) {
+          if (prev.index >= t.index) break;
+          if (prev.status !== 'error' && !valid(prev)) return false;
+        }
+        const node = nodes.get(t.threadId)!;
+        if (node.parentThreadId !== null) {
+          const fork = byId.get(node.forkFromTurnId ?? '');
+          if (!fork || fork.threadId !== node.parentThreadId || !valid(fork)) return false;
+        }
+      }
+    }
+    safe.set(t.id, true);
+    return true;
+  }
+
+  const inheritedSegments: ContextLineageReport['inheritedSegments'] = [];
+  const effectiveTurns: ContextLineageReport['effectiveTurns'] = [];
+  let totalBlockedAfterForkTurns = 0, totalMutedTurns = 0;
+  for (const [i, thread] of chain.entries()) {
+    const list = rows.get(thread.id) ?? [];
+    if (list.some((t, index) => t.index !== index)) return null;
+    const child = chain[i + 1];
+    const end = child ? list.findIndex(t => t.id === child.forkFromTurnId) : list.length - 1;
+    if (child && end < 0) return null;
+    const includedTurns = list.slice(0, end + 1);
+    if (child) {
+      const excludedAfterForkTurns = list.slice(end + 1);
+      totalBlockedAfterForkTurns += excludedAfterForkTurns.length;
+      inheritedSegments.push({thread, includedTurns, excludedAfterForkTurns});
+    }
+    for (const original of includedTurns) {
+      if (original.excludedFromContext) totalMutedTurns++;
+      const atFork = child && original.index === end;
+      const snapshot = atFork ? child.forkSnapshot : undefined;
+      // A deliberately frozen streaming prefix is usable only at its own fork.
+      const frozen = atFork && original.status === 'streaming' && validSource(original.id, child);
+      if (!valid(original) && !frozen) continue;
+      let turn = original.kind === 'merge'
+        ? {...original, userPrompt: '[하위 브랜치에서 확정한 결론]'} : original;
+      if (atFork) {
+        const text = snapshot ?? original.assistantResponse;
+        if (!text.trim() || !original.assistantResponse.startsWith(text)) continue;
+        if (child.anchorSnippet) {
+          if (!text.includes(child.anchorSnippet)) continue;
+          turn = {...turn, userPrompt: '[선택한 구절]', assistantResponse: child.anchorSnippet};
+        } else {
+          turn = {...turn, assistantResponse: text};
+        }
+      }
+      if (atFork) includedTurns[end] = turn;
+      effectiveTurns.push({turn, threadTitle: thread.title, isInherited: !!child});
+    }
+  }
+  return {targetThread, inheritedSegments, ownTurns: rows.get(id) ?? [], effectiveTurns,
+    totalIncludedTurns: effectiveTurns.length, totalBlockedAfterForkTurns, totalMutedTurns};
+}
+
+export function mergeInputs(report: ContextLineageReport | null) {
+  return report?.effectiveTurns.filter(item => !item.isInherited).map(item => item.turn) ?? [];
+}
