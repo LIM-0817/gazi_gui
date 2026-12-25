@@ -18,9 +18,17 @@ export const TopBar: React.FC = () => {
 
   const isDemo = settings.activeProvider === 'demo';
   const modelLabel = isDemo ? 'Demo' : getActiveModelId();
+  const isMacElectron =
+    typeof window !== 'undefined' &&
+    Boolean(window.gaziDesktop?.isElectron) &&
+    (window.gaziDesktop?.platform ?? 'darwin') === 'darwin';
 
   return (
-    <header className="h-12 shrink-0 border-b border-sage-hairline bg-surface px-4 flex items-center justify-between z-30 select-none">
+    <header
+      className={`h-12 shrink-0 border-b border-sage-hairline bg-surface flex items-center justify-between z-30 select-none ${
+        isMacElectron ? 'app-drag-region pl-[84px] pr-4' : 'px-4'
+      }`}
+    >
       {/* Left: Session Sidebar Toggle + Brand */}
       <div className="flex items-center gap-2">
         <button
@@ -28,7 +36,7 @@ export const TopBar: React.FC = () => {
           onClick={() => toggleRootSidebar()}
           title={isRootSidebarOpen ? '세션 목록 접기' : '세션 목록 펼치기'}
           aria-label={isRootSidebarOpen ? '세션 목록 접기' : '세션 목록 펼치기'}
-          className={`p-1.5 rounded-pill transition-colors ${
+          className={`app-no-drag p-1.5 rounded-pill transition-colors ${
             isRootSidebarOpen
               ? 'text-ink-secondary hover:text-ink hover:bg-sage-surface'
               : 'text-muted hover:text-ink hover:bg-sage-surface'
@@ -60,7 +68,7 @@ export const TopBar: React.FC = () => {
       </div>
 
       {/* Right: Branch Graph Toggle (in Chat mode) + Mode Switcher + Settings */}
-      <div className="flex items-center gap-2.5">
+      <div className="app-no-drag flex items-center gap-2.5">
         {viewMode === 'focus' && (
           <button
             type="button"

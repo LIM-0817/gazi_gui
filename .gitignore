@@ -1,8 +1,9 @@
 # Dependencies
 node_modules/
 
-# Build output & TypeScript cache
+# Build output, packaged desktop app & TypeScript cache
 dist/
+release/
 *.tsbuildinfo
 
 # Local env & secrets (NEVER commit API keys)

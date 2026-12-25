@@ -52,6 +52,14 @@
   }
 }
 
+/* Electron macOS native hiddenInset titlebar drag regions */
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
 /* Subtle neutral scrollbars */
 ::-webkit-scrollbar {
   width: 5px;

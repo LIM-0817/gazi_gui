@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="512" y1="96" x2="512" y2="928" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#F6F6F8"/>
+    </linearGradient>
+    <filter id="cardShadow" x="56" y="68" width="912" height="912" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#09090B" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <!-- macOS Big Sur / Sequoia standard 824x824 squircle tile inside 1024x1024 canvas -->
+  <rect
+    x="100"
+    y="100"
+    width="824"
+    height="824"
+    rx="186"
+    fill="url(#bgGrad)"
+    stroke="#E4E4E7"
+    stroke-width="8"
+    filter="url(#cardShadow)"
+  />
+
+  <!-- GaziGUI Signature Downward 2-Pronged Branch Fork -->
+  <path
+    d="M512 268V452M512 452C512 574 364 574 364 692V764M512 452C512 574 660 574 660 692V764"
+    stroke="#18181B"
+    stroke-width="76"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
