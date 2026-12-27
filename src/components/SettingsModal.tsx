@@ -1,8 +1,19 @@
 import React, { useState } from 'react';
-import { Check, Eye, EyeOff, KeyRound, Loader2, ShieldAlert, X } from 'lucide-react';
+import {
+  Check,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Monitor,
+  Moon,
+  ShieldAlert,
+  Sun,
+  X,
+} from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { PROVIDER_MODELS, testLLMConnection } from '../llm/streaming';
-import type { LLMProvider } from '../types';
+import type { LLMProvider, ThemeMode } from '../types';
 
 export const SettingsModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isSettingsOpen);
@@ -38,6 +49,14 @@ export const SettingsModal: React.FC = () => {
     { id: 'demo', title: 'Demo Simulator', badge: 'Offline context isolation demo' },
   ];
 
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: React.ReactNode }> = [
+    { id: 'light', label: 'Light', icon: <Sun className="w-3.5 h-3.5" /> },
+    { id: 'dark', label: 'Dark', icon: <Moon className="w-3.5 h-3.5" /> },
+    { id: 'system', label: 'System', icon: <Monitor className="w-3.5 h-3.5" /> },
+  ];
+
+  const activeTheme = settings.theme ?? 'light';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4">
       <div className="w-full max-w-xl rounded-2xl bg-surface border border-sage-hairline shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -58,6 +77,31 @@ export const SettingsModal: React.FC = () => {
 
         {/* Body */}
         <div className="p-6 overflow-y-auto space-y-5 bg-surface">
+          {/* Theme Selector */}
+          <div>
+            <label className="block text-xs font-semibold text-ink mb-2">Theme</label>
+            <div className="grid grid-cols-3 gap-2">
+              {themeOptions.map((opt) => {
+                const isSelected = activeTheme === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => updateSettings({ theme: opt.id })}
+                    className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center justify-center gap-2 transition-colors ${
+                      isSelected
+                        ? 'bg-sage-surface border-ink text-ink'
+                        : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
+                    }`}
+                  >
+                    {opt.icon}
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex items-start gap-2.5 p-3 rounded-xl bg-sage-subtle border border-sage-hairline text-xs text-ink-secondary leading-relaxed">
             <ShieldAlert className="w-4 h-4 text-ink shrink-0 mt-0.5" />
             <div>
@@ -86,7 +130,7 @@ export const SettingsModal: React.FC = () => {
                     className={`text-left p-3 rounded-xl border transition-all flex items-start justify-between ${
                       selected
                         ? 'bg-sage-surface border-ink text-ink'
-                        : 'bg-surface border-sage-hairline text-muted hover:border-zinc-400 hover:text-ink'
+                        : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
                     }`}
                   >
                     <div>

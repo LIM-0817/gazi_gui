@@ -71,7 +71,7 @@ export const RootSidebar: React.FC = () => {
                     void renameWorkspace(ws.id, editDraft);
                     setEditingId(null);
                   }}
-                  className="w-full rounded-pill bg-surface border border-zinc-400 px-2.5 py-1.5 text-[13px] text-ink focus:outline-none focus:border-ink"
+                  className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1.5 text-[13px] text-ink focus:outline-none focus:border-ink"
                 />
               </form>
             );

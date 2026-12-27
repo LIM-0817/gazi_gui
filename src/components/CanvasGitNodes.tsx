@@ -106,7 +106,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
               cx="16"
               cy="26"
               r="7"
-              fill="#f5f3ff"
+              fill="var(--color-merge-surface)"
               stroke="#9b7bf7"
               strokeWidth="2.4"
             />
@@ -119,7 +119,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
                 cx="16"
                 cy="26"
                 r="8"
-                fill="#ffffff"
+                fill="var(--color-surface)"
                 stroke={d.laneColor}
                 strokeWidth="2.2"
               />
@@ -128,7 +128,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
               cx="16"
               cy="26"
               r={d.isSelected || d.isHead || d.isHoveredBranch ? '4.1' : '5'}
-              fill={d.isInLineage && !d.isDraft ? d.laneColor : '#ffffff'}
+              fill={d.isInLineage && !d.isDraft ? d.laneColor : 'var(--color-surface)'}
               stroke={d.laneColor}
               strokeWidth="2.3"
               strokeDasharray={d.isDraft ? '2 2' : undefined}
@@ -142,12 +142,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         title={d.questionText}
         className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-colors duration-150 ${
           d.isHoveredBranch
-            ? 'bg-surface border-zinc-900 ring-2 ring-zinc-900/12 shadow-sm'
+            ? 'bg-surface border-ink ring-2 ring-ink/15 shadow-sm'
             : d.isSelected
-            ? 'bg-surface border-zinc-900 ring-2 ring-zinc-900/10 shadow-xs'
+            ? 'bg-surface border-ink ring-2 ring-ink/12 shadow-xs'
             : d.isInLineage
-            ? 'bg-surface border-zinc-500 shadow-2xs'
-            : 'bg-surface border-sage-hairline hover:border-zinc-400'
+            ? 'bg-surface border-ink-secondary shadow-2xs'
+            : 'bg-surface border-sage-hairline hover:border-muted'
         }`}
       >
         {/* Inline Branch Name Tag on the First Commit of Each Branch */}
@@ -244,7 +244,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
                   d.onBranchContextMenuOpen(e, fb.threadId);
                 }}
                 title={`Expand ${fb.branchName} (${fb.threadTitle})`}
-                className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-zinc-400 shadow-2xs font-branch text-[12px] text-ink-secondary hover:text-ink transition-all"
+                className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-muted shadow-2xs font-branch text-[12px] text-ink-secondary hover:text-ink transition-all"
               >
                 <Plus className="w-2.5 h-2.5 text-muted" />
                 <span

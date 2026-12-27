@@ -738,7 +738,12 @@ export const CanvasView: React.FC = () => {
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}
       >
-        <Background variant={BackgroundVariant.Dots} gap={24} size={1.1} color="#e4e4e7" />
+        <Background
+          variant={BackgroundVariant.Dots}
+          gap={24}
+          size={1.1}
+          color="var(--color-sage-hairline)"
+        />
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
 

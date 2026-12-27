@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, FileText, Folder, Loader2, Plus, Square, X } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, FileText, Folder, Loader2, Plus, Square, X } from 'lucide-react';
 import type { ContextAttachment } from '../types';
 import { isIMEComposing } from '../utils/ime';
 
@@ -139,6 +139,13 @@ async function readFolderAttachment(fileList: FileList): Promise<ContextAttachme
   };
 }
 
+export interface ComposerBranchOption {
+  threadId: string;
+  name: string;
+  color: string;
+  isCurrent: boolean;
+}
+
 interface ChatComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
@@ -146,7 +153,10 @@ interface ChatComposerProps {
   branchBadge?: {
     name: string;
     color: string;
-    onContextMenu?: (e: React.MouseEvent) => void;
+    branches?: ComposerBranchOption[];
+    onSelectBranch?: (threadId: string) => void;
+    onCreateBranch?: () => void;
+    onContextMenu?: (e: React.MouseEvent, threadId?: string) => void;
   };
   onStopStreaming?: () => void;
   onSubmit: (prompt: string, attachments: ContextAttachment[]) => Promise<void> | void;
@@ -163,11 +173,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<ContextAttachment[]>([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isBranchPickerOpen, setIsBranchPickerOpen] = useState(false);
   const [isReadingContext, setIsReadingContext] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const branchPickerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -179,15 +191,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [prompt]);
 
   useEffect(() => {
-    if (!isMenuOpen) return;
+    if (!isMenuOpen && !isBranchPickerOpen) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+      if (isMenuOpen && menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setIsMenuOpen(false);
+      }
+      if (isBranchPickerOpen && branchPickerRef.current && !branchPickerRef.current.contains(e.target as Node)) {
+        setIsBranchPickerOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsMenuOpen(false);
+        setIsBranchPickerOpen(false);
       }
     };
     window.addEventListener('mousedown', onPointerDown);
-    return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [isMenuOpen]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isMenuOpen, isBranchPickerOpen]);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -254,29 +279,111 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       }}
       className={`relative rounded-2xl border bg-surface shadow-xs transition-colors flex flex-col ${
         isDragOver
-          ? 'border-zinc-900 ring-2 ring-zinc-900/10'
-          : 'border-sage-hairline focus-within:border-zinc-400'
+          ? 'border-ink ring-2 ring-ink/15'
+          : 'border-sage-hairline focus-within:border-muted'
       }`}
     >
       {branchBadge && (
         <div
-          onContextMenu={(e) => {
-            if (branchBadge.onContextMenu) {
-              e.preventDefault();
-              e.stopPropagation();
-              branchBadge.onContextMenu(e);
-            }
-          }}
-          className="absolute -top-[17px] left-3.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs select-none pointer-events-auto cursor-context-menu"
+          ref={branchPickerRef}
+          className="absolute -top-[17px] left-3.5 z-30 select-none pointer-events-auto"
         >
-          <span
-            style={{ backgroundColor: branchBadge.color }}
-            className="w-2 h-2 rounded-full shrink-0"
-            aria-hidden="true"
-          />
-          <span className="font-branch text-[14px] leading-tight text-ink">
-            {branchBadge.name}
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (!branchBadge.branches && !branchBadge.onCreateBranch) return;
+              setIsMenuOpen(false);
+              setIsBranchPickerOpen((v) => !v);
+            }}
+            onContextMenu={(e) => {
+              if (branchBadge.onContextMenu) {
+                e.preventDefault();
+                e.stopPropagation();
+                setIsBranchPickerOpen(false);
+                branchBadge.onContextMenu(e);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface hover:bg-sage-subtle border border-sage-hairline hover:border-muted shadow-2xs transition-colors cursor-pointer"
+          >
+            <span
+              style={{ backgroundColor: branchBadge.color }}
+              className="w-2 h-2 rounded-full shrink-0"
+              aria-hidden="true"
+            />
+            <span className="font-branch text-[14px] leading-tight text-ink">
+              {branchBadge.name}
+            </span>
+            {(branchBadge.branches || branchBadge.onCreateBranch) && (
+              <ChevronDown
+                className={`w-3 h-3 text-muted transition-transform ${
+                  isBranchPickerOpen ? 'rotate-180' : ''
+                }`}
+              />
+            )}
+          </button>
+
+          {isBranchPickerOpen && (
+            <div className="absolute bottom-full left-0 mb-1.5 min-w-[172px] max-w-[240px] rounded-menu bg-surface border border-sage-hairline shadow-lg py-1 z-40">
+              {branchBadge.branches && branchBadge.branches.length > 0 && (
+                <div className="max-h-56 overflow-y-auto">
+                  {branchBadge.branches.map((b) => (
+                    <button
+                      key={b.threadId}
+                      type="button"
+                      onClick={() => {
+                        setIsBranchPickerOpen(false);
+                        branchBadge.onSelectBranch?.(b.threadId);
+                        textareaRef.current?.focus();
+                      }}
+                      onContextMenu={(e) => {
+                        if (branchBadge.onContextMenu) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setIsBranchPickerOpen(false);
+                          branchBadge.onContextMenu(e, b.threadId);
+                        }
+                      }}
+                      className={`w-full px-3 py-1.5 text-left flex items-center justify-between gap-2 transition-colors ${
+                        b.isCurrent
+                          ? 'bg-sage-surface text-ink'
+                          : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span
+                          style={{ backgroundColor: b.color }}
+                          className="w-2 h-2 rounded-full shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span className="font-branch text-[13px] truncate">{b.name}</span>
+                      </span>
+                      {b.isCurrent && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {branchBadge.onCreateBranch && (
+                <>
+                  {branchBadge.branches && branchBadge.branches.length > 0 && (
+                    <div className="my-1 border-t border-sage-hairline-light" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsBranchPickerOpen(false);
+                      branchBadge.onCreateBranch?.();
+                      textareaRef.current?.focus();
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs font-medium text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                    <span>New branch</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -362,8 +469,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             aria-label="Add context"
             className={`w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${
               isMenuOpen
-                ? 'bg-sage-surface border-zinc-400 text-ink'
-                : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-zinc-300'
+                ? 'bg-sage-surface border-muted text-ink'
+                : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
             }`}
           >
             {isReadingContext ? (
@@ -407,7 +514,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             aria-label="Stop generation"
             title="Stop generation"
             onClick={onStopStreaming}
-            className="w-[26px] h-[26px] rounded-full bg-danger-surface hover:bg-rose-100 border border-danger/30 text-danger flex items-center justify-center shrink-0 transition-colors"
+            className="w-[26px] h-[26px] rounded-full bg-danger-surface hover:opacity-90 border border-danger/30 text-danger flex items-center justify-center shrink-0 transition-colors"
           >
             <Square className="w-2.5 h-2.5 fill-current" />
           </button>

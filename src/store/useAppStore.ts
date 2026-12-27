@@ -58,6 +58,7 @@ const envAnthropic = (import.meta.env.VITE_ANTHROPIC_API_KEY as string | undefin
 const envGemini = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() ?? '';
 
 const DEFAULT_SETTINGS: ProviderSettings = {
+  theme: 'light',
   activeProvider: envOpenAI
     ? 'openai'
     : envAnthropic
@@ -215,6 +216,7 @@ interface AppState {
     prompt: string;
     openMode?: 'split' | 'focus' | 'stay';
   }) => Promise<string>;
+  createBranchFromThreadHead: (parentThreadId: string) => Promise<string>;
   sendPromptInThread: (
     threadId: string,
     prompt: string,
@@ -808,6 +810,89 @@ export const useAppStore = create<AppState>((set, get) => ({
     return newThread.id;
   },
 
+  createBranchFromThreadHead: async (parentThreadId) => {
+    const state = get();
+    const wsId = state.activeWorkspaceId;
+    if (!wsId) return '';
+
+    const parentThread = state.threads.find((t) => t.id === parentThreadId);
+    if (!parentThread) return '';
+
+    const report = state.buildContextReport(parentThreadId);
+    const ownTurns = report?.ownTurns ?? [];
+
+    // Find the latest non-error turn in parentThread to fork from (if any exist)
+    let forkTurn: Turn | null = null;
+    for (let i = ownTurns.length - 1; i >= 0; i--) {
+      const candidate = ownTurns[i];
+      if (candidate.status === 'streaming' || (candidate.status === 'done' && !candidate.excludedFromContext && candidate.assistantResponse.trim())) {
+        forkTurn = candidate;
+        break;
+      }
+    }
+
+    if (forkTurn) {
+      return get().branchFromTurnAndAsk({
+        parentThreadId,
+        forkFromTurnId: forkTurn.id,
+        forkSnapshot: forkTurn.status === 'streaming' ? forkTurn.assistantResponse : undefined,
+        prompt: '',
+        openMode: 'focus',
+      });
+    }
+
+    // Parent thread has 0 eligible turns yet: create a clean child branch with forkFromTurnId = null
+    const siblings = state.threads.filter((t) => t.parentThreadId === parentThreadId);
+    const now = Date.now();
+    const basePos = parentThread.position ?? { x: 310, y: 56 };
+    const newThread: ThreadNode = {
+      id: uid('th'),
+      workspaceId: wsId,
+      title: 'Child branch',
+      parentThreadId,
+      forkFromTurnId: null,
+      colorAccent: ACCENTS[(state.threads.length + 1) % ACCENTS.length],
+      position: {
+        x: basePos.x + siblings.length * 400,
+        y: basePos.y + 330,
+      },
+      hasManualPosition: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await db.threads.add(newThread);
+
+    const nextThreads = [...state.threads, newThread];
+    const layoutMap = computeAutoLayout(nextThreads, 'TB', true);
+    const positionedThreads = nextThreads.map((t) => {
+      const p = layoutMap.get(t.id);
+      return p && !t.hasManualPosition ? { ...t, position: p } : t;
+    });
+
+    await Promise.all(
+      positionedThreads.map((t) => db.threads.update(t.id, { position: t.position }))
+    );
+
+    if (get().activeWorkspaceId !== wsId) return newThread.id;
+    set((prev) => ({
+      threads: positionedThreads,
+      activeThreadId: newThread.id,
+      focusedTurnId: null,
+      splitThreadId: null,
+      viewMode: 'focus' as ViewMode,
+      ...pushNavSnapshot(prev, {
+        workspaceId: wsId,
+        viewMode: 'focus',
+        activeThreadId: newThread.id,
+        focusedTurnId: null,
+      }),
+    }));
+
+    await get().refreshWorkspaceMeta();
+    return newThread.id;
+  },
+
   sendPromptInThread: async (threadId, prompt, attachments) => {
     const trimmed = prompt.trim();
     const hasAttachments = Boolean(attachments && attachments.length > 0);
@@ -831,6 +916,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (
         thread.title.startsWith('새 대화') ||
         thread.title.startsWith('New Chat') ||
+        thread.title === 'Child branch' ||
         thread.title === 'main' ||
         thread.title === '새 독립 스레드' ||
         thread.title === '하위 분기 스레드' ||

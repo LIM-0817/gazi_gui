@@ -253,7 +253,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-branch text-xs transition-colors ${
                   isCurrent
                     ? 'border-accent bg-accent text-on-accent font-medium'
-                    : 'border-sage-hairline bg-surface text-muted hover:text-ink hover:border-zinc-400'
+                    : 'border-sage-hairline bg-surface text-muted hover:text-ink hover:border-muted'
                 }`}
               >
                 <span
@@ -373,7 +373,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                       cx={cx}
                       cy={cy}
                       r={6}
-                      fill="#f5f3ff"
+                      fill="var(--color-merge-surface)"
                       stroke="#9b7bf7"
                       strokeWidth={1.8}
                     />
@@ -389,7 +389,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                       cx={cx}
                       cy={cy}
                       r={6.5}
-                      fill="#ffffff"
+                      fill="var(--color-surface)"
                       stroke={stroke}
                       strokeWidth={1.75}
                     />
@@ -398,7 +398,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                     cx={cx}
                     cy={cy}
                     r={isCurrentHead ? 3.2 : 4}
-                    fill={inContext ? stroke : '#ffffff'}
+                    fill={inContext ? stroke : 'var(--color-surface)'}
                     stroke={stroke}
                     strokeWidth={1.75}
                     strokeDasharray={row.isDraft ? '2 2' : undefined}
@@ -542,7 +542,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
 
       {/* Minimal Branch Modal */}
       {branchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/20 backdrop-blur-2xs p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-2xs p-4">
           <form
             onSubmit={handleQuickBranchSubmit}
             className="w-full max-w-md rounded-card bg-surface border border-sage-hairline shadow-xl p-5 space-y-3.5"

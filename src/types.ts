@@ -1,5 +1,7 @@
 export type LLMProvider = 'openai' | 'anthropic' | 'gemini' | 'demo';
 
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 export type ViewMode = 'canvas' | 'focus';
 
 /**
@@ -66,6 +68,7 @@ export interface Turn {
 }
 
 export interface ProviderSettings {
+  theme: ThemeMode;
   activeProvider: LLMProvider;
   openaiApiKey: string;
   openaiBaseUrl: string;

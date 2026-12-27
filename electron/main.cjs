@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, session } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell, session } = require('electron');
 const path = require('path');
 
 const isMac = process.platform === 'darwin';
@@ -112,6 +112,12 @@ function createMainWindow() {
 app.whenReady().then(() => {
   app.setName('GaziGUI');
   buildAppMenu();
+
+  ipcMain.on('gazi:set-theme', (_event, mode) => {
+    if (mode === 'light' || mode === 'dark' || mode === 'system') {
+      nativeTheme.themeSource = mode;
+    }
+  });
 
   // 로컬 LLM(Ollama 등 localhost:11434) 호출 시 file:// Origin 차단 방지
   session.defaultSession.webRequest.onBeforeSendHeaders(

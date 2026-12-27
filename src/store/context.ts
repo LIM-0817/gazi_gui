@@ -35,7 +35,7 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
       break;
     }
     const parent = nodes.get(cursor.parentThreadId);
-    if (!parent || !cursor.forkFromTurnId) return null;
+    if (!parent) return null;
     cursor = parent;
   }
 
@@ -85,8 +85,8 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
           if (prev.status !== 'error' && !valid(prev)) return false;
         }
         const node = nodes.get(t.threadId)!;
-        if (node.parentThreadId !== null) {
-          const fork = byId.get(node.forkFromTurnId ?? '');
+        if (node.parentThreadId !== null && node.forkFromTurnId !== null) {
+          const fork = byId.get(node.forkFromTurnId);
           if (!fork || fork.threadId !== node.parentThreadId || !valid(fork)) return false;
         }
       }
@@ -102,6 +102,11 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
     const list = rows.get(thread.id) ?? [];
     if (list.some((t, index) => t.index !== index)) return null;
     const child = chain[i + 1];
+    if (child && child.forkFromTurnId === null) {
+      inheritedSegments.push({ thread, includedTurns: [], excludedAfterForkTurns: list });
+      totalBlockedAfterForkTurns += list.length;
+      continue;
+    }
     const end = child ? list.findIndex(t => t.id === child.forkFromTurnId) : list.length - 1;
     if (child && end < 0) return null;
     const includedTurns = list.slice(0, end + 1);

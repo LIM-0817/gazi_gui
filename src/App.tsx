@@ -18,6 +18,7 @@ export const App: React.FC = () => {
   const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
   const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
+  const themeMode = useAppStore((s) => s.settings.theme);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
@@ -27,6 +28,24 @@ export const App: React.FC = () => {
   useEffect(() => {
     void init();
   }, [init]);
+
+  // Sync Light / Dark / System theme to <html class="dark"> and macOS Electron nativeTheme
+  useEffect(() => {
+    const mode = themeMode ?? 'light';
+    window.gaziDesktop?.setThemeSource?.(mode);
+
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => {
+      const isDark = mode === 'dark' || (mode === 'system' && media.matches);
+      document.documentElement.classList.toggle('dark', isDark);
+    };
+    apply();
+
+    if (mode === 'system') {
+      media.addEventListener('change', apply);
+      return () => media.removeEventListener('change', apply);
+    }
+  }, [themeMode]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -80,16 +99,16 @@ export const App: React.FC = () => {
 
   if (!initialized) {
     return (
-      <div className="h-screen w-screen bg-white flex items-center justify-center text-sm text-slate-400">
+      <div className="h-screen w-screen bg-canvas flex items-center justify-center text-sm text-muted">
         Loading workspace
       </div>
     );
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-white text-slate-800 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-canvas text-ink overflow-hidden">
       <TopBar />
-      <main className="flex-1 flex min-h-0 overflow-hidden relative bg-white">
+      <main className="flex-1 flex min-h-0 overflow-hidden relative bg-canvas">
         {/* 기존 LLM처럼 좌측에 항상 위치하는 Root 대화 리스트 */}
         <RootSidebar />
 

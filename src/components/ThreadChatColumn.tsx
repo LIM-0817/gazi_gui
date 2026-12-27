@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn } from '../types';
-import { ChatComposer } from './ChatComposer';
+import { ChatComposer, type ComposerBranchOption } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
@@ -47,6 +47,8 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const buildContextReport = useAppStore((s) => s.buildContextReport);
   const sendPromptInThread = useAppStore((s) => s.sendPromptInThread);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
+  const createBranchFromThreadHead = useAppStore((s) => s.createBranchFromThreadHead);
+  const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
@@ -54,7 +56,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
-  const [branchBadgeMenu, setBranchBadgeMenu] = useState<{ x: number; y: number } | null>(null);
+  const [branchBadgeMenu, setBranchBadgeMenu] = useState<{
+    x: number;
+    y: number;
+    targetThreadId: string;
+  } | null>(null);
 
   const [turnContextMenu, setTurnContextMenu] = useState<{
     x: number;
@@ -80,13 +86,23 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     [buildContextReport, threadId, threads, turns]
   );
 
-  const { currentBranchName, currentBranchColor, branchMetaById } = useMemo(() => {
-    const { identityMap } = computeWorkspaceBranchIdentities(threads);
+  const { currentBranchName, currentBranchColor, branchMetaById, branchOptions } = useMemo(() => {
+    const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
     const cur = identityMap.get(threadId);
+    const options: ComposerBranchOption[] = orderedThreads.map((t) => {
+      const ident = identityMap.get(t.id);
+      return {
+        threadId: t.id,
+        name: ident?.name ?? 'main',
+        color: ident?.color ?? LANE_COLORS[0],
+        isCurrent: t.id === threadId,
+      };
+    });
     return {
       currentBranchName: cur?.name ?? 'main',
       currentBranchColor: cur?.color ?? LANE_COLORS[0],
       branchMetaById: identityMap,
+      branchOptions: options,
     };
   }, [threads, threadId]);
 
@@ -442,7 +458,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           </section>
 
           {isBranchingHere && (
-            <div className="rounded-composer border border-zinc-300 bg-sage-subtle p-3.5 space-y-2.5">
+            <div className="rounded-composer border border-sage-hairline bg-sage-subtle p-3.5 space-y-2.5">
               <div className="flex items-center justify-between text-xs text-ink font-medium">
                 <span className="truncate">
                   {branchComposer?.snippet
@@ -580,9 +596,22 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             branchBadge={{
               name: currentBranchName,
               color: currentBranchColor,
-              onContextMenu: (e) => {
+              branches: branchOptions,
+              onSelectBranch: (targetId) => {
+                if (targetId !== thread.id) {
+                  setActiveThreadId(targetId);
+                }
+              },
+              onCreateBranch: () => {
+                void createBranchFromThreadHead(thread.id);
+              },
+              onContextMenu: (e, targetId) => {
                 setTurnContextMenu(null);
-                setBranchBadgeMenu({ x: e.clientX, y: e.clientY });
+                setBranchBadgeMenu({
+                  x: e.clientX,
+                  y: e.clientY,
+                  targetThreadId: targetId ?? thread.id,
+                });
               },
             }}
             isStreaming={Boolean(activeStreamingTurn)}
@@ -608,7 +637,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               id: 'rename-branch',
               label: 'Rename',
               icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
-              onClick: () => setRenameBranchModalThreadId(thread.id),
+              onClick: () => setRenameBranchModalThreadId(branchBadgeMenu.targetThreadId),
             },
           ]}
         />
