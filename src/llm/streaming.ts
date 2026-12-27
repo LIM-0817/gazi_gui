@@ -38,6 +38,155 @@ export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: strin
   },
 };
 
+export function isProviderConfigured(provider: LLMProvider, settings: ProviderSettings): boolean {
+  if (provider === 'demo') return true;
+  if (provider === 'openai') {
+    const hasKey = Boolean(settings.openaiApiKey.trim());
+    const baseUrl = settings.openaiBaseUrl.trim();
+    const isCustomEndpoint = Boolean(baseUrl) && !baseUrl.includes('api.openai.com');
+    return hasKey || isCustomEndpoint;
+  }
+  if (provider === 'anthropic') {
+    return Boolean(settings.anthropicApiKey.trim());
+  }
+  if (provider === 'gemini') {
+    return Boolean(settings.geminiApiKey.trim());
+  }
+  return false;
+}
+
+export function getProviderCredentialFingerprint(
+  provider: LLMProvider,
+  settings: ProviderSettings
+): string {
+  if (provider === 'openai') {
+    return `${settings.openaiBaseUrl.trim()}|${settings.openaiApiKey.trim()}`;
+  }
+  if (provider === 'anthropic') {
+    return settings.anthropicApiKey.trim();
+  }
+  if (provider === 'gemini') {
+    return settings.geminiApiKey.trim();
+  }
+  return 'demo';
+}
+
+export async function fetchProviderModels(
+  provider: LLMProvider,
+  settings: ProviderSettings
+): Promise<string[]> {
+  if (provider === 'demo') {
+    return PROVIDER_MODELS.demo.models;
+  }
+  if (!isProviderConfigured(provider, settings)) {
+    return [];
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 8000);
+
+  try {
+    if (provider === 'openai') {
+      const apiKey = settings.openaiApiKey.trim();
+      const baseUrl = (settings.openaiBaseUrl.trim() || 'https://api.openai.com/v1').replace(/\/+$/, '');
+      const isOfficialOpenAI = baseUrl.includes('api.openai.com');
+      const headers: Record<string, string> = {};
+      if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+      const res = await fetch(`${baseUrl}/models`, { headers, signal: ctrl.signal });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { data?: Array<{ id?: string; created?: number }> };
+      const rawList = Array.isArray(json.data) ? json.data : [];
+
+      const blockedTokens = [
+        'realtime',
+        'audio',
+        'transcribe',
+        'tts',
+        'whisper',
+        'embedding',
+        'dall-e',
+        'moderation',
+        'image',
+        'sora',
+        'babbage',
+        'davinci',
+        'search-preview',
+      ];
+
+      const filtered = rawList
+        .filter((item): item is { id: string; created?: number } => typeof item?.id === 'string' && item.id.length > 0)
+        .filter((item) => {
+          if (!isOfficialOpenAI) return true;
+          const id = item.id.toLowerCase();
+          const isChatFamily =
+            id.startsWith('gpt-') ||
+            id.startsWith('o1') ||
+            id.startsWith('o3') ||
+            id.startsWith('o4') ||
+            id.startsWith('chatgpt-');
+          if (!isChatFamily) return false;
+          return !blockedTokens.some((tok) => id.includes(tok));
+        })
+        .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || a.id.localeCompare(b.id))
+        .map((item) => item.id);
+
+      const deduped = Array.from(new Set(filtered));
+      return deduped.length > 0 ? deduped.slice(0, 40) : PROVIDER_MODELS.openai.models;
+    }
+
+    if (provider === 'anthropic') {
+      const apiKey = settings.anthropicApiKey.trim();
+      const res = await fetch('https://api.anthropic.com/v1/models', {
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { data?: Array<{ id?: string }> };
+      const ids = (Array.isArray(json.data) ? json.data : [])
+        .map((item) => item?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      const deduped = Array.from(new Set(ids));
+      return deduped.length > 0 ? deduped.slice(0, 30) : PROVIDER_MODELS.anthropic.models;
+    }
+
+    if (provider === 'gemini') {
+      const apiKey = settings.geminiApiKey.trim();
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`,
+        { signal: ctrl.signal }
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as {
+        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      };
+      const blockedTokens = ['embedding', 'aqa', 'imagen', 'veo', 'tts', 'audio', 'robotics'];
+      const ids = (Array.isArray(json.models) ? json.models : [])
+        .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
+        .map((m) => (m.name ?? '').replace(/^models\//, ''))
+        .filter((id) => {
+          if (!id.startsWith('gemini-')) return false;
+          const lower = id.toLowerCase();
+          return !blockedTokens.some((tok) => lower.includes(tok));
+        })
+        .sort((a, b) => b.localeCompare(a));
+
+      const deduped = Array.from(new Set(ids));
+      return deduped.length > 0 ? deduped.slice(0, 30) : PROVIDER_MODELS.gemini.models;
+    }
+
+    return [];
+  } catch {
+    return PROVIDER_MODELS[provider].models;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function testLLMConnection(settings: ProviderSettings): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);

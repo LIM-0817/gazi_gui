@@ -12,6 +12,9 @@ import type {
   Workspace,
 } from '../types';
 import {
+  fetchProviderModels,
+  getProviderCredentialFingerprint,
+  isProviderConfigured,
   streamLLMResponse,
   summarizeBranchForMerge,
   type ChatMessagePayload,
@@ -171,6 +174,9 @@ interface AppState {
   renameBranchModalThreadId: string | null;
 
   settings: ProviderSettings;
+  providerModels: Partial<Record<LLMProvider, string[]>>;
+  loadingProviderModels: Partial<Record<LLMProvider, boolean>>;
+  fetchedProviderFingerprints: Partial<Record<LLMProvider, string>>;
   isSettingsOpen: boolean;
   isContextInspectorOpen: boolean;
   inspectSplit: boolean;
@@ -198,6 +204,7 @@ interface AppState {
   toggleRootSidebar: (open?: boolean) => void;
   toggleGitGraph: (open?: boolean) => void;
   updateSettings: (patch: Partial<ProviderSettings>) => void;
+  refreshAvailableModels: (force?: boolean) => Promise<void>;
 
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;
@@ -269,6 +276,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   renameBranchModalThreadId: null,
 
   settings: loadSettings(),
+  providerModels: {},
+  loadingProviderModels: {},
+  fetchedProviderFingerprints: {},
   isSettingsOpen: false,
   isContextInspectorOpen: false,
   inspectSplit: false,
@@ -345,6 +355,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         set({ initialized: true, workspaces: [] });
       }
+      void get().refreshAvailableModels(false);
     })();
     return initPromise;
   },
@@ -542,7 +553,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   setMergeModalThreadId: (threadId) => set({ mergeModalThreadId: threadId }),
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
-  setSettingsOpen: (open) => set({ isSettingsOpen: open }),
+  setSettingsOpen: (open) => {
+    set({ isSettingsOpen: open });
+    if (!open) {
+      void get().refreshAvailableModels(false);
+    }
+  },
   setSearchOpen: (open) => set({ isSearchOpen: open }),
   setContextInspectorOpen: (open, split = false) => set({ isContextInspectorOpen: open, inspectSplit: split }),
   toggleRootSidebar: (open) =>
@@ -713,6 +729,61 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     saveSettingsToStorage(next);
     set({ settings: next });
+
+    const keyChanged =
+      patch.openaiApiKey !== undefined ||
+      patch.openaiBaseUrl !== undefined ||
+      patch.anthropicApiKey !== undefined ||
+      patch.geminiApiKey !== undefined;
+    if (keyChanged && !get().isSettingsOpen) {
+      void get().refreshAvailableModels(false);
+    }
+  },
+
+  refreshAvailableModels: async (force = false) => {
+    const { settings, fetchedProviderFingerprints } = get();
+    const providers: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
+
+    const nextModels = { ...get().providerModels };
+    const nextFingerprints = { ...fetchedProviderFingerprints };
+    const toFetch: Array<{ provider: LLMProvider; fingerprint: string }> = [];
+
+    for (const provider of providers) {
+      if (!isProviderConfigured(provider, settings)) {
+        delete nextModels[provider];
+        delete nextFingerprints[provider];
+        continue;
+      }
+      const fp = getProviderCredentialFingerprint(provider, settings);
+      if (force || fetchedProviderFingerprints[provider] !== fp || !nextModels[provider]?.length) {
+        toFetch.push({ provider, fingerprint: fp });
+      }
+    }
+
+    set({
+      providerModels: nextModels,
+      fetchedProviderFingerprints: nextFingerprints,
+    });
+
+    if (toFetch.length === 0) return;
+
+    const loadingPatch: Partial<Record<LLMProvider, boolean>> = { ...get().loadingProviderModels };
+    for (const item of toFetch) loadingPatch[item.provider] = true;
+    set({ loadingProviderModels: loadingPatch });
+
+    await Promise.all(
+      toFetch.map(async ({ provider, fingerprint }) => {
+        const models = await fetchProviderModels(provider, get().settings);
+        set((state) => ({
+          providerModels: { ...state.providerModels, [provider]: models },
+          fetchedProviderFingerprints: {
+            ...state.fetchedProviderFingerprints,
+            [provider]: fingerprint,
+          },
+          loadingProviderModels: { ...state.loadingProviderModels, [provider]: false },
+        }));
+      })
+    );
   },
 
   branchFromTurnAndAsk: async ({

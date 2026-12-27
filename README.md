@@ -124,19 +124,6 @@ Switch seamlessly between the 2D Canvas and a distraction-free Focus Chat paired
 
 ---
 
-## Keyboard Shortcuts
-
-| Shortcut | Action |
-| :--- | :--- |
-| `⌘ K` | Open Global Search across workspaces, branches, and turns |
-| `⌘ [` / `⌘ ]` | Navigate Back / Forward through view & branch history |
-| `⌘ ,` | Open Settings (API keys, models, theme, system prompt) |
-| `Enter` | Send message (`Shift + Enter` for newline) |
-| `Double-click` (Canvas) | Open the clicked question directly in Focus Chat |
-| `Right-click` (Branch label) | Rename branch inline |
-
----
-
 ## Getting Started
 
 ### Prerequisites
@@ -178,24 +165,6 @@ npm run app:dir
 
 # Build distributable macOS .app and .dmg in release/
 npm run app:build
-```
-
-### 5. Configure Your LLM Provider (BYOK)
-
-Click **Settings** (`⌘,`) in the bottom-left sidebar to enter your API key and choose a model for:
-
-- **OpenAI** (`gpt-4.1-mini`, `gpt-4o`, or any OpenAI-compatible `Base URL`)
-- **Anthropic** (`claude-sonnet-4-20250514`, etc.)
-- **Google Gemini** (`gemini-2.5-flash`, etc.)
-- **Demo Simulator** (no API key required — great for exploring branching & context isolation)
-
-*(Optional)* You can also pre-populate keys via `.env.local` in the project root:
-
-```env
-VITE_OPENAI_API_KEY=sk-...
-VITE_OPENAI_BASE_URL=https://api.openai.com/v1
-VITE_ANTHROPIC_API_KEY=sk-ant-...
-VITE_GEMINI_API_KEY=AIza...
 ```
 
 ---

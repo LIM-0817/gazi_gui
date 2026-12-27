@@ -1,7 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Check, ChevronDown, FileText, Folder, Loader2, Plus, Square, X } from 'lucide-react';
-import type { ContextAttachment } from '../types';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  FileText,
+  Folder,
+  KeyRound,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Square,
+  X,
+} from 'lucide-react';
+import type { ContextAttachment, LLMProvider } from '../types';
 import { isIMEComposing } from '../utils/ime';
+import { useAppStore } from '../store/useAppStore';
+import { isProviderConfigured, PROVIDER_MODELS } from '../llm/streaming';
 
 const IGNORED_SEGMENTS = new Set([
   'node_modules',
@@ -173,15 +187,78 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [prompt, setPrompt] = useState('');
   const [attachments, setAttachments] = useState<ContextAttachment[]>([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [isBranchPickerOpen, setIsBranchPickerOpen] = useState(false);
   const [isReadingContext, setIsReadingContext] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
+  const settings = useAppStore((s) => s.settings);
+  const providerModels = useAppStore((s) => s.providerModels);
+  const loadingProviderModels = useAppStore((s) => s.loadingProviderModels);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const refreshAvailableModels = useAppStore((s) => s.refreshAvailableModels);
+
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const modelPickerRef = useRef<HTMLDivElement | null>(null);
   const branchPickerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+
+  const configuredModelGroups = useMemo(() => {
+    const remoteProviders: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
+    const groups: Array<{ provider: LLMProvider; label: string; models: string[] }> = [];
+
+    for (const provider of remoteProviders) {
+      if (!isProviderConfigured(provider, settings)) continue;
+      const fetched = providerModels[provider];
+      const baseList = fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[provider].models;
+      const currentSaved =
+        provider === 'openai'
+          ? settings.openaiModel.trim()
+          : provider === 'anthropic'
+          ? settings.anthropicModel.trim()
+          : settings.geminiModel.trim();
+      const merged =
+        currentSaved && !baseList.includes(currentSaved)
+          ? [currentSaved, ...baseList]
+          : baseList;
+      groups.push({
+        provider,
+        label: PROVIDER_MODELS[provider].label,
+        models: merged,
+      });
+    }
+    return groups;
+  }, [settings, providerModels]);
+
+  const activeModelDisplay = useMemo(() => {
+    if (settings.activeProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
+    if (settings.activeProvider === 'anthropic') {
+      return settings.anthropicModel || 'claude-sonnet-4-20250514';
+    }
+    if (settings.activeProvider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
+    return 'Demo';
+  }, [settings]);
+
+  const isAnyModelLoading = Boolean(
+    loadingProviderModels.openai || loadingProviderModels.anthropic || loadingProviderModels.gemini
+  );
+
+  const handleSelectModel = (provider: LLMProvider, modelId: string) => {
+    if (provider === 'openai') {
+      updateSettings({ activeProvider: 'openai', openaiModel: modelId });
+    } else if (provider === 'anthropic') {
+      updateSettings({ activeProvider: 'anthropic', anthropicModel: modelId });
+    } else if (provider === 'gemini') {
+      updateSettings({ activeProvider: 'gemini', geminiModel: modelId });
+    } else {
+      updateSettings({ activeProvider: 'demo' });
+    }
+    setIsModelPickerOpen(false);
+    textareaRef.current?.focus();
+  };
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -191,10 +268,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [prompt]);
 
   useEffect(() => {
-    if (!isMenuOpen && !isBranchPickerOpen) return;
+    if (!isMenuOpen && !isBranchPickerOpen && !isModelPickerOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (isMenuOpen && menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setIsMenuOpen(false);
+      }
+      if (isModelPickerOpen && modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
+        setIsModelPickerOpen(false);
       }
       if (isBranchPickerOpen && branchPickerRef.current && !branchPickerRef.current.contains(e.target as Node)) {
         setIsBranchPickerOpen(false);
@@ -203,6 +283,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsMenuOpen(false);
+        setIsModelPickerOpen(false);
         setIsBranchPickerOpen(false);
       }
     };
@@ -212,7 +293,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isMenuOpen, isBranchPickerOpen]);
+  }, [isMenuOpen, isBranchPickerOpen, isModelPickerOpen]);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -231,6 +312,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setPrompt('');
     setAttachments([]);
     setIsMenuOpen(false);
+    setIsModelPickerOpen(false);
     await onSubmit(nextPrompt, nextAttachments);
   };
 
@@ -293,6 +375,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             onClick={() => {
               if (!branchBadge.branches && !branchBadge.onCreateBranch) return;
               setIsMenuOpen(false);
+              setIsModelPickerOpen(false);
               setIsBranchPickerOpen((v) => !v);
             }}
             onContextMenu={(e) => {
@@ -461,51 +544,180 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* Bottom Row: Dedicated Action Bar */}
       <div className="flex items-center justify-between px-3 pb-2 pt-1">
-        <div ref={menuContainerRef} className="relative flex items-center">
-          <button
-            type="button"
-            onClick={() => setIsMenuOpen((v) => !v)}
-            title="Add context"
-            aria-label="Add context"
-            className={`w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${
-              isMenuOpen
-                ? 'bg-sage-surface border-muted text-ink'
-                : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
-            }`}
-          >
-            {isReadingContext ? (
-              <Loader2 className="w-3 h-3 animate-spin text-ink" />
-            ) : (
-              <Plus className="w-3.5 h-3.5" />
-            )}
-          </button>
+        <div className="flex items-center gap-1.5">
+          <div ref={menuContainerRef} className="relative flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setIsModelPickerOpen(false);
+                setIsBranchPickerOpen(false);
+                setIsMenuOpen((v) => !v);
+              }}
+              title="Add context"
+              aria-label="Add context"
+              className={`w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${
+                isMenuOpen
+                  ? 'bg-sage-surface border-muted text-ink'
+                  : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
+              }`}
+            >
+              {isReadingContext ? (
+                <Loader2 className="w-3 h-3 animate-spin text-ink" />
+              ) : (
+                <Plus className="w-3.5 h-3.5" />
+              )}
+            </button>
 
-          {isMenuOpen && (
-            <div className="absolute bottom-full left-0 mb-2 w-36 py-1 rounded-menu bg-surface border border-sage-hairline shadow-lg z-40 select-none">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMenuOpen(false);
-                  fileInputRef.current?.click();
-                }}
-                className="w-full px-3 py-2 text-left text-xs text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
-              >
-                <FileText className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                <span>Add file</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMenuOpen(false);
-                  folderInputRef.current?.click();
-                }}
-                className="w-full px-3 py-2 text-left text-xs text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
-              >
-                <Folder className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                <span>Add folder</span>
-              </button>
-            </div>
-          )}
+            {isMenuOpen && (
+              <div className="absolute bottom-full left-0 mb-2 w-36 py-1 rounded-menu bg-surface border border-sage-hairline shadow-lg z-40 select-none">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                >
+                  <FileText className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                  <span>Add file</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMenuOpen(false);
+                    folderInputRef.current?.click();
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                >
+                  <Folder className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                  <span>Add folder</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div ref={modelPickerRef} className="relative flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setIsMenuOpen(false);
+                setIsBranchPickerOpen(false);
+                const opening = !isModelPickerOpen;
+                setIsModelPickerOpen(opening);
+                if (opening) {
+                  void refreshAvailableModels(false);
+                }
+              }}
+              title="Select model"
+              aria-label="Select model"
+              className={`h-6 max-w-[200px] px-2.5 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+                isModelPickerOpen
+                  ? 'bg-sage-surface border-muted text-ink'
+                  : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
+              }`}
+            >
+              <span className="truncate">{activeModelDisplay}</span>
+              <ChevronDown
+                className={`w-3 h-3 text-muted shrink-0 transition-transform ${
+                  isModelPickerOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {isModelPickerOpen && (
+              <div className="absolute bottom-full left-0 mb-2 w-64 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1 z-40 select-none">
+                <div className="px-3 py-1.5 flex items-center justify-between border-b border-sage-hairline-light">
+                  <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">
+                    Model
+                  </span>
+                  {configuredModelGroups.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isAnyModelLoading}
+                      onClick={() => void refreshAvailableModels(true)}
+                      title="Refresh models"
+                      aria-label="Refresh models"
+                      className="p-1 rounded text-muted hover:text-ink hover:bg-sage-surface disabled:opacity-50 transition-colors"
+                    >
+                      <RefreshCw
+                        className={`w-3 h-3 ${isAnyModelLoading ? 'animate-spin' : ''}`}
+                      />
+                    </button>
+                  )}
+                </div>
+
+                <div className="max-h-64 overflow-y-auto py-1">
+                  {configuredModelGroups.length > 0 ? (
+                    configuredModelGroups.map((group) => (
+                      <div key={group.provider} className="mb-1 last:mb-0">
+                        <div className="px-3 pt-1.5 pb-1 text-[10px] font-semibold text-muted uppercase tracking-wider flex items-center justify-between">
+                          <span>{group.label}</span>
+                          {loadingProviderModels[group.provider] && (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-muted" />
+                          )}
+                        </div>
+                        {group.models.map((modelId) => {
+                          const isSelected =
+                            settings.activeProvider === group.provider &&
+                            activeModelDisplay === modelId;
+                          return (
+                            <button
+                              key={`${group.provider}:${modelId}`}
+                              type="button"
+                              onClick={() => handleSelectModel(group.provider, modelId)}
+                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                isSelected
+                                  ? 'bg-sage-surface text-ink font-medium'
+                                  : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                              }`}
+                            >
+                              <span className="truncate">{modelId}</span>
+                              {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ))
+                  ) : (
+                    <div className="px-3 py-2 text-[11px] text-muted leading-relaxed">
+                      Add an API key in Settings to list available models
+                    </div>
+                  )}
+
+                  <div className="my-1 border-t border-sage-hairline-light" />
+
+                  <button
+                    type="button"
+                    onClick={() => handleSelectModel('demo', 'context-isolation-simulator')}
+                    className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                      settings.activeProvider === 'demo'
+                        ? 'bg-sage-surface text-ink font-medium'
+                        : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                    }`}
+                  >
+                    <span className="truncate">Demo Simulator</span>
+                    {settings.activeProvider === 'demo' && (
+                      <Check className="w-3.5 h-3.5 text-ink shrink-0" />
+                    )}
+                  </button>
+                </div>
+
+                <div className="pt-1 border-t border-sage-hairline-light">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsModelPickerOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-xs font-medium text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                    <span>Manage API keys</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
         {isStreaming ? (
