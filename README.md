@@ -134,6 +134,48 @@ Switch seamlessly between the 2D Canvas and a distraction-free Focus Chat paired
 
 ---
 
+## Connecting a Local LLM
+
+GaziGUI works with any OpenAI-compatible local inference server (**Ollama**, **LM Studio**, **vLLM**, **llama.cpp**) with zero API keys required.
+
+### 1. Local Ollama (Same Machine)
+
+```bash
+# Pull a model and start the Ollama server
+ollama pull qwen3:8b
+ollama serve
+```
+
+1. Open **Settings** (bottom-left sidebar) → select **OpenAI / Compatible**.
+2. Leave **API Key** blank and click **`Use local Ollama`** (`http://localhost:11434/v1`).
+3. Click **Done**, then open the **model toggle** next to the `+` button in the chat composer — your installed models will appear automatically under **Local LLM**.
+
+### 2. Remote GPU Server (via SSH Tunnel)
+
+If your local LLM is running on another machine (e.g., a Linux GPU server), forward its port securely over SSH from your Mac:
+
+```bash
+# Forward remote Ollama (11434) to localhost:11434
+ssh -N -L 11434:localhost:11434 user@your-server-ip
+```
+
+Keep the SSH terminal open, then set **Base URL** in GaziGUI to `http://localhost:11434/v1`.
+
+### 3. Other Local Servers
+
+Set **Base URL** under **OpenAI / Compatible** (API Key blank) to match your server:
+
+| Server | Default Base URL |
+| :--- | :--- |
+| **Ollama** | `http://localhost:11434/v1` |
+| **LM Studio** | `http://localhost:1234/v1` |
+| **vLLM** | `http://localhost:8000/v1` |
+| **llama.cpp (`llama-server`)** | `http://localhost:8080/v1` |
+
+> **CORS tip (Ollama):** If models do not appear in the toggle, start Ollama with `OLLAMA_ORIGINS="*" ollama serve` (or add `Environment="OLLAMA_ORIGINS=*"` under `[Service]` in `sudo systemctl edit ollama.service` on Linux and restart Ollama).
+
+---
+
 ## Tech Stack
 
 - **Frontend**: React 18, TypeScript 5.6, Vite 6, Tailwind CSS v4
