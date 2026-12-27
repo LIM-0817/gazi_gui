@@ -4,8 +4,7 @@ import { db } from '../db';
 import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn, Workspace } from '../types';
 import { isIMEComposing } from '../utils/ime';
-
-const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 interface SearchResultItem {
   key: string;
@@ -92,19 +91,14 @@ export const SearchModal: React.FC = () => {
 
     const threadMeta = new Map<string, { label: string; color: string; title: string }>();
     for (const [, list] of threadsByWs) {
-      list.sort((a, b) => a.createdAt - b.createdAt);
-      let childSeq = 0;
+      const { identityMap } = computeWorkspaceBranchIdentities(list);
       for (const t of list) {
-        if (t.parentThreadId === null) {
-          threadMeta.set(t.id, { label: 'main', color: LANE_COLORS[0], title: t.title });
-        } else {
-          childSeq += 1;
-          threadMeta.set(t.id, {
-            label: `branch-${childSeq}`,
-            color: LANE_COLORS[childSeq % LANE_COLORS.length],
-            title: t.title,
-          });
-        }
+        const ident = identityMap.get(t.id);
+        threadMeta.set(t.id, {
+          label: ident?.name ?? 'main',
+          color: ident?.color ?? LANE_COLORS[0],
+          title: t.title,
+        });
       }
     }
 

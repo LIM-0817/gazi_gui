@@ -37,6 +37,7 @@ export interface CommitQuestionNodeData extends Record<string, unknown> {
   onEnterFocus: (threadId: string, turnId: string | null) => void;
   onToggleCollapse: (threadId: string) => void;
   onContextMenuOpen: (e: React.MouseEvent, threadId: string, turnId: string | null) => void;
+  onBranchContextMenuOpen: (e: React.MouseEvent, threadId: string) => void;
   onHoverEnter: (threadId: string) => void;
   onHoverLeave: (threadId: string) => void;
 }
@@ -57,6 +58,10 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
       onMouseLeave={() => d.onHoverLeave(d.threadId)}
       onClick={(e) => {
         e.stopPropagation();
+        if (e.detail >= 2) {
+          d.onEnterFocus(d.threadId, d.turnId);
+          return;
+        }
         d.onSelect(d.threadId, d.turnId);
       }}
       onDoubleClick={(e) => {
@@ -68,7 +73,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         e.stopPropagation();
         d.onContextMenuOpen(e, d.threadId, d.turnId);
       }}
-      className={`group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
+      className={`nodrag group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
         d.isDimmed ? 'opacity-30' : d.isMuted ? 'opacity-45' : 'opacity-100'
       }`}
     >
@@ -147,7 +152,16 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
       >
         {/* Inline Branch Name Tag on the First Commit of Each Branch */}
         {d.isBranchStart && (
-          <div className="absolute -top-[19px] left-2.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              d.onBranchContextMenuOpen(e, d.threadId);
+            }}
+            className="absolute -top-[19px] left-2.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs cursor-context-menu"
+          >
             <span
               style={{ backgroundColor: d.laneColor }}
               className="w-1.5 h-1.5 rounded-full shrink-0"
@@ -192,6 +206,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
               e.stopPropagation();
               d.onToggleCollapse(d.mergedFoldedSource!.threadId);
             }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              d.onBranchContextMenuOpen(e, d.mergedFoldedSource!.threadId);
+            }}
             className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface hover:bg-accent-tint-strong border border-sage-hairline font-branch text-[12px] text-ink-secondary transition-colors"
           >
             <span
@@ -216,6 +236,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
                 onClick={(e) => {
                   e.stopPropagation();
                   d.onToggleCollapse(fb.threadId);
+                }}
+                onDoubleClick={(e) => e.stopPropagation()}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  d.onBranchContextMenuOpen(e, fb.threadId);
                 }}
                 title={`Expand ${fb.branchName} (${fb.threadTitle})`}
                 className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-zinc-400 shadow-2xs font-branch text-[12px] text-ink-secondary hover:text-ink transition-all"

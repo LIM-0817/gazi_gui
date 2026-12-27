@@ -19,6 +19,7 @@ import {
   GitMerge,
   Maximize2,
   Minimize2,
+  Pencil,
   Plus,
   Trash2,
   X,
@@ -34,9 +35,7 @@ import { GitRailEdge, type GitRailEdgeData } from './GitRailEdge';
 import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
-
-// 모노크롬 UI 위에서 빛나는 파스텔 Git 브랜치 레인 팔레트
-const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 const COL_STRIDE = 344;
 const FIRST_ROW_Y = 44;
@@ -89,6 +88,7 @@ export const CanvasView: React.FC = () => {
   const enterThreadFocus = useAppStore((s) => s.enterThreadFocus);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
   const sendPromptInThread = useAppStore((s) => s.sendPromptInThread);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
@@ -106,6 +106,11 @@ export const CanvasView: React.FC = () => {
     threadId: string;
     turnId: string | null;
   } | null>(null);
+  const [branchTagMenu, setBranchTagMenu] = useState<{
+    x: number;
+    y: number;
+    threadId: string;
+  } | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
 
   const [branchModal, setBranchModal] = useState<{
@@ -115,9 +120,8 @@ export const CanvasView: React.FC = () => {
   } | null>(null);
   const [branchPrompt, setBranchPrompt] = useState('');
 
-  // 1) 전체 트리 DFS 순서 및 고정 브랜치 식별자(main, branch-1, branch-2...) 부여
+  // 1) 전체 트리 DFS 순서 및 브랜치 식별자(사용자 지정 이름 또는 main, branch-1, branch-2...) 부여
   const { allOrderedThreads, branchIdentityMap, childrenByParent } = useMemo(() => {
-    const root = threads.find((t) => t.parentThreadId === null) ?? threads[0];
     const kidsMap = new Map<string, ThreadNode[]>();
     for (const t of threads) {
       if (t.parentThreadId) {
@@ -130,29 +134,11 @@ export const CanvasView: React.FC = () => {
       arr.sort((a, b) => a.createdAt - b.createdAt);
     }
 
-    const ordered: ThreadNode[] = [];
-    if (root) {
-      const visit = (node: ThreadNode) => {
-        ordered.push(node);
-        for (const child of kidsMap.get(node.id) ?? []) {
-          visit(child);
-        }
-      };
-      visit(root);
-    }
-
-    const idMap = new Map<string, { name: string; color: string; orderIdx: number }>();
-    ordered.forEach((t, idx) => {
-      idMap.set(t.id, {
-        name: idx === 0 ? 'main' : `branch-${idx}`,
-        color: LANE_COLORS[idx % LANE_COLORS.length],
-        orderIdx: idx,
-      });
-    });
+    const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
 
     return {
-      allOrderedThreads: ordered,
-      branchIdentityMap: idMap,
+      allOrderedThreads: orderedThreads,
+      branchIdentityMap: identityMap,
       childrenByParent: kidsMap,
     };
   }, [threads]);
@@ -460,6 +446,7 @@ export const CanvasView: React.FC = () => {
   const handleSelectCommit = useCallback(
     (threadId: string, turnId: string | null) => {
       setContextMenu(null);
+      setBranchTagMenu(null);
       setPaneMenu(null);
       setActiveThreadId(threadId, turnId);
     },
@@ -468,12 +455,12 @@ export const CanvasView: React.FC = () => {
 
   const handleEnterCommitFocus = useCallback(
     (threadId: string, turnId: string | null) => {
-      enterThreadFocus(threadId);
-      if (turnId) {
-        setActiveThreadId(threadId, turnId);
-      }
+      setContextMenu(null);
+      setBranchTagMenu(null);
+      setPaneMenu(null);
+      enterThreadFocus(threadId, turnId);
     },
-    [enterThreadFocus, setActiveThreadId]
+    [enterThreadFocus]
   );
 
   const handleToggleCollapse = useCallback(
@@ -486,6 +473,7 @@ export const CanvasView: React.FC = () => {
   const handleContextMenuOpen = useCallback(
     (e: React.MouseEvent, threadId: string, turnId: string | null) => {
       setPaneMenu(null);
+      setBranchTagMenu(null);
       setActiveThreadId(threadId, turnId);
       setContextMenu({
         x: e.clientX,
@@ -495,6 +483,19 @@ export const CanvasView: React.FC = () => {
       });
     },
     [setActiveThreadId]
+  );
+
+  const handleBranchContextMenuOpen = useCallback(
+    (e: React.MouseEvent, threadId: string) => {
+      setContextMenu(null);
+      setPaneMenu(null);
+      setBranchTagMenu({
+        x: e.clientX,
+        y: e.clientY,
+        threadId,
+      });
+    },
+    []
   );
 
   const handleHoverEnter = useCallback((threadId: string) => {
@@ -553,6 +554,7 @@ export const CanvasView: React.FC = () => {
         onEnterFocus: handleEnterCommitFocus,
         onToggleCollapse: handleToggleCollapse,
         onContextMenuOpen: handleContextMenuOpen,
+        onBranchContextMenuOpen: handleBranchContextMenuOpen,
         onHoverEnter: handleHoverEnter,
         onHoverLeave: handleHoverLeave,
       };
@@ -587,6 +589,7 @@ export const CanvasView: React.FC = () => {
     handleEnterCommitFocus,
     handleToggleCollapse,
     handleContextMenuOpen,
+    handleBranchContextMenuOpen,
     handleHoverEnter,
     handleHoverLeave,
   ]);
@@ -713,13 +716,20 @@ export const CanvasView: React.FC = () => {
         edgeTypes={edgeTypes}
         nodesDraggable={false}
         nodesConnectable={false}
+        zoomOnDoubleClick={false}
+        onNodeDoubleClick={(_e, node) => {
+          const d = node.data as CommitQuestionNodeData;
+          handleEnterCommitFocus(d.threadId, d.turnId);
+        }}
         onPaneClick={() => {
           setContextMenu(null);
+          setBranchTagMenu(null);
           setPaneMenu(null);
         }}
         onPaneContextMenu={(e) => {
           e.preventDefault();
           setContextMenu(null);
+          setBranchTagMenu(null);
           setPaneMenu({ x: e.clientX, y: e.clientY });
         }}
         fitView
@@ -819,6 +829,23 @@ export const CanvasView: React.FC = () => {
               dividerBefore: true,
               icon: <Trash2 className="w-4 h-4 text-danger" />,
               onClick: () => void deleteThreadSubtree(menuThread.id),
+            },
+          ]}
+        />
+      )}
+
+      {/* Branch Name Right-Click Menu */}
+      {branchTagMenu && (
+        <ContextMenu
+          x={branchTagMenu.x}
+          y={branchTagMenu.y}
+          onClose={() => setBranchTagMenu(null)}
+          items={[
+            {
+              id: 'rename-branch',
+              label: 'Rename',
+              icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
+              onClick: () => setRenameBranchModalThreadId(branchTagMenu.threadId),
             },
           ]}
         />

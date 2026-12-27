@@ -17,6 +17,7 @@ import {
   type ChatMessagePayload,
 } from '../llm/streaming';
 import { computeAutoLayout } from '../utils/layout';
+import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity';
 
 // Compare the exact model inputs with IndexedDB before dispatch. Other tabs may
 // have muted a source or appended a turn since this workspace was loaded.
@@ -165,6 +166,8 @@ interface AppState {
 
   // Squash Merge Modal target child thread ID
   mergeModalThreadId: string | null;
+  // Rename Branch Modal target thread ID
+  renameBranchModalThreadId: string | null;
 
   settings: ProviderSettings;
   isSettingsOpen: boolean;
@@ -181,11 +184,12 @@ interface AppState {
   deleteWorkspace: (workspaceId: string) => Promise<void>;
 
   setViewMode: (mode: ViewMode) => void;
-  enterThreadFocus: (threadId: string) => void;
+  enterThreadFocus: (threadId: string, turnId?: string | null) => void;
   setActiveThreadId: (threadId: string | null, turnId?: string | null) => void;
   setSplitThreadId: (threadId: string | null) => void;
   setHoveredThreadId: (threadId: string | null) => void;
   setMergeModalThreadId: (threadId: string | null) => void;
+  setRenameBranchModalThreadId: (threadId: string | null) => void;
 
   setSettingsOpen: (open: boolean) => void;
   setSearchOpen: (open: boolean) => void;
@@ -233,6 +237,7 @@ interface AppState {
   toggleThreadCollapsed: (threadId: string, collapsed?: boolean) => Promise<void>;
   setAllBranchesCollapsed: (opts: { onlyMerged?: boolean; collapsed: boolean }) => Promise<void>;
   renameThread: (threadId: string, title: string) => Promise<void>;
+  renameBranch: (threadId: string, customBranchName: string) => Promise<void>;
   updateThreadDescription: (threadId: string, description: string) => Promise<void>;
   deleteThreadSubtree: (threadId: string) => Promise<void>;
   updateThreadPosition: (threadId: string, position: { x: number; y: number }, manual?: boolean) => Promise<void>;
@@ -259,6 +264,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   navIndex: -1,
   isSearchOpen: false,
   mergeModalThreadId: null,
+  renameBranchModalThreadId: null,
 
   settings: loadSettings(),
   isSettingsOpen: false,
@@ -500,10 +506,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         : {}),
     })),
 
-  enterThreadFocus: (threadId) =>
+  enterThreadFocus: (threadId, turnId = null) =>
     set((state) => ({
       activeThreadId: threadId,
-      focusedTurnId: null,
+      focusedTurnId: turnId,
       splitThreadId: null,
       viewMode: 'focus',
       ...(state.activeWorkspaceId
@@ -511,7 +517,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             workspaceId: state.activeWorkspaceId,
             viewMode: 'focus',
             activeThreadId: threadId,
-            focusedTurnId: null,
+            focusedTurnId: turnId,
           })
         : {}),
     })),
@@ -532,6 +538,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   setSplitThreadId: (threadId) => set({ splitThreadId: threadId }),
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
   setMergeModalThreadId: (threadId) => set({ mergeModalThreadId: threadId }),
+  setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
   setSettingsOpen: (open) => set({ isSettingsOpen: open }),
   setSearchOpen: (open) => set({ isSearchOpen: open }),
@@ -994,34 +1001,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!parent) return;
     const parentTurns = parent.ownTurns;
 
-    // Compute DFS branch identifier (branch-1, branch-2, ...) and color at merge time as a persistent fallback
-    const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+    // Compute DFS branch identifier and color at merge time as a persistent fallback
     const wsThreads = state.threads.filter((t) => t.workspaceId === parentThread.workspaceId);
-    const rootNode = wsThreads.find((t) => t.parentThreadId === null) ?? wsThreads[0];
-    let childBranchName = 'branch';
-    let childBranchColor = '#9b7bf7';
-    if (rootNode) {
-      const kidsMap = new Map<string, ThreadNode[]>();
-      for (const t of wsThreads) {
-        if (t.parentThreadId) {
-          const list = kidsMap.get(t.parentThreadId) ?? [];
-          list.push(t);
-          kidsMap.set(t.parentThreadId, list);
-        }
-      }
-      for (const list of kidsMap.values()) list.sort((a, b) => a.createdAt - b.createdAt);
-      const dfs: ThreadNode[] = [];
-      const walk = (n: ThreadNode) => {
-        dfs.push(n);
-        for (const k of kidsMap.get(n.id) ?? []) walk(k);
-      };
-      walk(rootNode);
-      const cIdx = dfs.findIndex((t) => t.id === childThread.id);
-      if (cIdx > 0) {
-        childBranchName = `branch-${cIdx}`;
-        childBranchColor = LANE_COLORS[cIdx % LANE_COLORS.length];
-      }
-    }
+    const { identityMap } = computeWorkspaceBranchIdentities(wsThreads);
+    const childIdent = identityMap.get(childThread.id);
+    const childBranchName = childIdent?.name ?? 'branch';
+    const childBranchColor = childIdent?.color ?? '#9b7bf7';
 
     const now = Date.now();
     const mergeTurn: Turn = {
@@ -1153,6 +1138,42 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (thread && thread.parentThreadId === null) {
       await get().renameWorkspace(thread.workspaceId, trimmed);
     }
+  },
+
+  renameBranch: async (threadId, customBranchName) => {
+    const state = get();
+    const target = state.threads.find((t) => t.id === threadId);
+    if (!target) return;
+
+    const { identityMap } = computeWorkspaceBranchIdentities(state.threads);
+    const ident = identityMap.get(threadId);
+    const trimmed = customBranchName.trim();
+    const nextCustom =
+      !trimmed || trimmed === ident?.defaultName ? undefined : trimmed;
+    const resolvedName = nextCustom ?? ident?.defaultName ?? 'branch';
+    const now = Date.now();
+
+    await db.threads.update(threadId, {
+      customBranchName: nextCustom,
+      updatedAt: now,
+    });
+    await db.turns
+      .where('workspaceId')
+      .equals(target.workspaceId)
+      .filter((turn) => turn.kind === 'merge' && turn.mergedFromThreadId === threadId)
+      .modify({ mergedFromBranchName: resolvedName });
+
+    set((prev) => ({
+      renameBranchModalThreadId: null,
+      threads: prev.threads.map((t) =>
+        t.id === threadId ? { ...t, customBranchName: nextCustom, updatedAt: now } : t
+      ),
+      turns: prev.turns.map((turn) =>
+        turn.kind === 'merge' && turn.mergedFromThreadId === threadId
+          ? { ...turn, mergedFromBranchName: resolvedName }
+          : turn
+      ),
+    }));
   },
 
   updateThreadDescription: async (threadId, description) => {

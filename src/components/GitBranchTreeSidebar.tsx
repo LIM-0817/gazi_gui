@@ -1,12 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Columns2, GitBranch, GitMerge, PanelLeftClose, Trash2, X } from 'lucide-react';
+import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
+import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
-// 모노크롬 UI 위에서 빛나는 파스텔 Git 브랜치 레인 팔레트
-const LANE_STROKES = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+const LANE_STROKES = LANE_COLORS;
 
 interface GraphCommitRow {
   id: string;
@@ -41,6 +41,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setSplitThreadId = useAppStore((s) => s.setSplitThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const toggleGitGraph = useAppStore((s) => s.toggleGitGraph);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
   const deleteThreadSubtree = useAppStore((s) => s.deleteThreadSubtree);
@@ -51,6 +52,11 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
     y: number;
     row: GraphCommitRow;
   } | null>(null);
+  const [branchChipMenu, setBranchChipMenu] = useState<{
+    x: number;
+    y: number;
+    threadId: string;
+  } | null>(null);
 
   const [branchModal, setBranchModal] = useState<{
     parentThreadId: string;
@@ -59,39 +65,10 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   } | null>(null);
   const [branchPrompt, setBranchPrompt] = useState('');
 
-  const { treeThreads } = useMemo(() => {
-    const threadMap = new Map(threads.map((t) => [t.id, t]));
-    let root = threadMap.get(currentThreadId);
-    const seen = new Set<string>();
-    while (root?.parentThreadId && threadMap.has(root.parentThreadId) && !seen.has(root.id)) {
-      seen.add(root.id);
-      root = threadMap.get(root.parentThreadId);
-    }
-
-    if (!root) return { treeThreads: [] as ThreadNode[] };
-
-    const childrenByParent = new Map<string, ThreadNode[]>();
-    for (const t of threads) {
-      if (t.parentThreadId) {
-        const list = childrenByParent.get(t.parentThreadId) ?? [];
-        list.push(t);
-        childrenByParent.set(t.parentThreadId, list);
-      }
-    }
-    for (const list of childrenByParent.values()) {
-      list.sort((a, b) => a.createdAt - b.createdAt);
-    }
-
-    const collected: ThreadNode[] = [];
-    const visit = (node: ThreadNode) => {
-      collected.push(node);
-      const kids = childrenByParent.get(node.id) ?? [];
-      for (const k of kids) visit(k);
-    };
-    visit(root);
-
-    return { treeThreads: collected };
-  }, [threads, currentThreadId]);
+  const { treeThreads, branchIdentityMap } = useMemo(() => {
+    const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
+    return { treeThreads: orderedThreads, branchIdentityMap: identityMap };
+  }, [threads]);
 
   const activeContextTurnIds = useMemo(() => {
     const report = buildContextReport(currentThreadId);
@@ -122,7 +99,8 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
     const rawNodes: GraphCommitRow[] = [];
     for (const t of treeThreads) {
       const lane = laneMap.get(t.id) ?? 0;
-      const branchShortName = lane === 0 ? 'main' : `branch-${lane}`;
+      const ident = branchIdentityMap.get(t.id);
+      const branchShortName = ident?.name ?? (lane === 0 ? 'main' : `branch-${lane}`);
       const tTurns = turnsByThread.get(t.id) ?? [];
 
       let forkParentRowId: string | null = null;
@@ -204,7 +182,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
       rows: ordered,
       laneCount: Math.max(1, treeThreads.length),
     };
-  }, [treeThreads, turns]);
+  }, [treeThreads, branchIdentityMap, turns]);
 
   const rowIndexById = useMemo(() => {
     const m = new Map<string, number>();
@@ -252,13 +230,25 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
 
         <div className="flex flex-wrap items-center gap-1.5">
           {treeThreads.map((branch, idx) => {
-            const stroke = LANE_STROKES[idx % LANE_STROKES.length];
+            const ident = branchIdentityMap.get(branch.id);
+            const stroke = ident?.color ?? LANE_STROKES[idx % LANE_STROKES.length];
+            const branchLabel = ident?.name ?? (idx === 0 ? 'main' : `branch-${idx}`);
             const isCurrent = branch.id === currentThreadId;
             return (
               <button
                 key={branch.id}
                 type="button"
                 onClick={() => setActiveThreadId(branch.id)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setRowMenu(null);
+                  setBranchChipMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    threadId: branch.id,
+                  });
+                }}
                 title={branch.title}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-branch text-xs transition-colors ${
                   isCurrent
@@ -271,7 +261,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                   className="w-1.5 h-1.5 rounded-full shrink-0"
                   aria-hidden="true"
                 />
-                <span>{idx === 0 ? 'main' : `branch-${idx}`}</span>
+                <span>{branchLabel}</span>
               </button>
             );
           })}
@@ -479,6 +469,23 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
           })}
         </div>
       </div>
+
+      {/* Right-Click Context Menu on Graph Branch Chip */}
+      {branchChipMenu && (
+        <ContextMenu
+          x={branchChipMenu.x}
+          y={branchChipMenu.y}
+          onClose={() => setBranchChipMenu(null)}
+          items={[
+            {
+              id: 'rename-branch',
+              label: 'Rename',
+              icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
+              onClick: () => setRenameBranchModalThreadId(branchChipMenu.threadId),
+            },
+          ]}
+        />
+      )}
 
       {/* Right-Click Context Menu on Git Graph Commit */}
       {rowMenu && (

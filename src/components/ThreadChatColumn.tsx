@@ -13,6 +13,7 @@ import {
   GitMerge,
   Loader2,
   Maximize2,
+  Pencil,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -21,8 +22,7 @@ import type { ThreadNode, Turn } from '../types';
 import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
-
-const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 interface ThreadChatColumnProps {
   threadId: string;
@@ -50,9 +50,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
+  const [branchBadgeMenu, setBranchBadgeMenu] = useState<{ x: number; y: number } | null>(null);
 
   const [turnContextMenu, setTurnContextMenu] = useState<{
     x: number;
@@ -79,55 +81,12 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   );
 
   const { currentBranchName, currentBranchColor, branchMetaById } = useMemo(() => {
-    const metaMap = new Map<string, { name: string; color: string }>();
-    const threadMap = new Map(threads.map((t) => [t.id, t]));
-    let root = threadMap.get(threadId);
-    const seen = new Set<string>();
-    while (root?.parentThreadId && threadMap.has(root.parentThreadId) && !seen.has(root.id)) {
-      seen.add(root.id);
-      root = threadMap.get(root.parentThreadId);
-    }
-
-    if (!root) {
-      return {
-        currentBranchName: 'main',
-        currentBranchColor: LANE_COLORS[0],
-        branchMetaById: metaMap,
-      };
-    }
-
-    const childrenByParent = new Map<string, ThreadNode[]>();
-    for (const t of threads) {
-      if (t.parentThreadId) {
-        const list = childrenByParent.get(t.parentThreadId) ?? [];
-        list.push(t);
-        childrenByParent.set(t.parentThreadId, list);
-      }
-    }
-    for (const list of childrenByParent.values()) {
-      list.sort((a, b) => a.createdAt - b.createdAt);
-    }
-
-    const collected: ThreadNode[] = [];
-    const visit = (node: ThreadNode) => {
-      collected.push(node);
-      const kids = childrenByParent.get(node.id) ?? [];
-      for (const k of kids) visit(k);
-    };
-    visit(root);
-
-    collected.forEach((t, idx) => {
-      metaMap.set(t.id, {
-        name: idx === 0 ? 'main' : `branch-${idx}`,
-        color: LANE_COLORS[idx % LANE_COLORS.length],
-      });
-    });
-
-    const cur = metaMap.get(threadId);
+    const { identityMap } = computeWorkspaceBranchIdentities(threads);
+    const cur = identityMap.get(threadId);
     return {
       currentBranchName: cur?.name ?? 'main',
       currentBranchColor: cur?.color ?? LANE_COLORS[0],
-      branchMetaById: metaMap,
+      branchMetaById: identityMap,
     };
   }, [threads, threadId]);
 
@@ -184,16 +143,20 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   useEffect(() => {
     setTurnContextMenu(null);
+    setBranchBadgeMenu(null);
     setBranchComposer(null);
   }, [threadId]);
 
   useEffect(() => {
     if (!focusedTurnId || isSplitPane) return;
-    const el = scrollContainerRef.current?.querySelector(`[data-turn-id="${focusedTurnId}"]`);
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [focusedTurnId, isSplitPane]);
+    const raf = window.requestAnimationFrame(() => {
+      const el = scrollContainerRef.current?.querySelector(`[data-turn-id="${focusedTurnId}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [focusedTurnId, isSplitPane, threadId]);
 
   if (!thread || !report) {
     return (
@@ -617,6 +580,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             branchBadge={{
               name: currentBranchName,
               color: currentBranchColor,
+              onContextMenu: (e) => {
+                setTurnContextMenu(null);
+                setBranchBadgeMenu({ x: e.clientX, y: e.clientY });
+              },
             }}
             isStreaming={Boolean(activeStreamingTurn)}
             onStopStreaming={
@@ -630,6 +597,22 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           />
         </div>
       </div>
+
+      {branchBadgeMenu && (
+        <ContextMenu
+          x={branchBadgeMenu.x}
+          y={branchBadgeMenu.y}
+          onClose={() => setBranchBadgeMenu(null)}
+          items={[
+            {
+              id: 'rename-branch',
+              label: 'Rename',
+              icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
+              onClick: () => setRenameBranchModalThreadId(thread.id),
+            },
+          ]}
+        />
+      )}
 
       {turnContextMenu && (
         <ContextMenu

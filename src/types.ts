@@ -20,6 +20,7 @@ export interface ThreadNode {
   id: string;
   workspaceId: string;
   title: string;
+  customBranchName?: string;
   description?: string;
   parentThreadId: string | null; // null이면 이 대화의 메인 Root 스레드
   forkFromTurnId: string | null; // 부모 스레드의 어느 Turn에서 갈라졌는지

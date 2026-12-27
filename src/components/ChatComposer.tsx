@@ -146,6 +146,7 @@ interface ChatComposerProps {
   branchBadge?: {
     name: string;
     color: string;
+    onContextMenu?: (e: React.MouseEvent) => void;
   };
   onStopStreaming?: () => void;
   onSubmit: (prompt: string, attachments: ContextAttachment[]) => Promise<void> | void;
@@ -258,7 +259,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       }`}
     >
       {branchBadge && (
-        <div className="absolute -top-[17px] left-3.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs select-none pointer-events-none">
+        <div
+          onContextMenu={(e) => {
+            if (branchBadge.onContextMenu) {
+              e.preventDefault();
+              e.stopPropagation();
+              branchBadge.onContextMenu(e);
+            }
+          }}
+          className="absolute -top-[17px] left-3.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs select-none pointer-events-auto cursor-context-menu"
+        >
           <span
             style={{ backgroundColor: branchBadge.color }}
             className="w-2 h-2 rounded-full shrink-0"

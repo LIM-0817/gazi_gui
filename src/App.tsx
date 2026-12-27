@@ -5,6 +5,7 @@ import { CanvasView } from './components/CanvasView';
 import { FocusChatView } from './components/FocusChatView';
 import { SettingsModal } from './components/SettingsModal';
 import { SquashMergeModal } from './components/SquashMergeModal';
+import { RenameBranchModal } from './components/RenameBranchModal';
 import { SearchModal } from './components/SearchModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { useAppStore } from './store/useAppStore';
@@ -16,6 +17,7 @@ export const App: React.FC = () => {
   const isSettingsOpen = useAppStore((s) => s.isSettingsOpen);
   const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
+  const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
@@ -61,7 +63,8 @@ export const App: React.FC = () => {
         viewMode === 'focus' &&
         !isSettingsOpen &&
         !isSearchOpen &&
-        !mergeModalThreadId
+        !mergeModalThreadId &&
+        !renameBranchModalThreadId
       ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -73,7 +76,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, isSettingsOpen, isSearchOpen, mergeModalThreadId, setViewMode, setSearchOpen, goBack, goForward]);
+  }, [viewMode, isSettingsOpen, isSearchOpen, mergeModalThreadId, renameBranchModalThreadId, setViewMode, setSearchOpen, goBack, goForward]);
 
   if (!initialized) {
     return (
@@ -101,6 +104,7 @@ export const App: React.FC = () => {
       <SearchModal />
       <SettingsModal />
       <SquashMergeModal key={mergeModalThreadId} />
+      <RenameBranchModal />
     </div>
   );
 };
