@@ -22,7 +22,7 @@ export const SettingsModal: React.FC = () => {
     setTestState({ status: 'testing' });
     try {
       const reply = await testLLMConnection(settings);
-      setTestState({ status: 'ok', message: `연결 확인됨: "${reply.slice(0, 60)}"` });
+      setTestState({ status: 'ok', message: `Connected: "${reply.slice(0, 60)}"` });
     } catch (err) {
       setTestState({
         status: 'error',
@@ -32,10 +32,10 @@ export const SettingsModal: React.FC = () => {
   };
 
   const providers: Array<{ id: LLMProvider; title: string; badge: string }> = [
-    { id: 'openai', title: 'OpenAI / 호환 API', badge: 'GPT-4.1 · GPT-4o · Ollama' },
+    { id: 'openai', title: 'OpenAI / Compatible', badge: 'GPT-4.1 · GPT-4o · Ollama' },
     { id: 'anthropic', title: 'Anthropic Claude', badge: 'Claude Sonnet 4 · 3.7' },
     { id: 'gemini', title: 'Google Gemini', badge: 'Gemini 2.5 Pro · Flash' },
-    { id: 'demo', title: '데모 시뮬레이터', badge: 'API 키 없이 격리 구조 테스트' },
+    { id: 'demo', title: 'Demo Simulator', badge: 'Offline context isolation demo' },
   ];
 
   return (
@@ -45,10 +45,11 @@ export const SettingsModal: React.FC = () => {
         <div className="px-6 py-4 border-b border-sage-hairline bg-sage-subtle flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <KeyRound className="w-4 h-4 text-ink" />
-            <h2 className="text-sm font-semibold text-ink">LLM 프로바이더 & API 키 설정</h2>
+            <h2 className="text-sm font-semibold text-ink">Settings</h2>
           </div>
           <button
             onClick={() => setSettingsOpen(false)}
+            aria-label="Close"
             className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
           >
             <X className="w-4 h-4" />
@@ -60,17 +61,17 @@ export const SettingsModal: React.FC = () => {
           <div className="flex items-start gap-2.5 p-3 rounded-xl bg-sage-subtle border border-sage-hairline text-xs text-ink-secondary leading-relaxed">
             <ShieldAlert className="w-4 h-4 text-ink shrink-0 mt-0.5" />
             <div>
-              모든 API Key는 외부 중계 서버 없이 현재 브라우저의{' '}
+              API keys are stored only in local{' '}
               <code className="px-1 py-0.5 rounded bg-sage-surface border border-sage-hairline font-mono text-[11px] text-ink">
                 localStorage
-              </code>
-              에만 저장되며 각 공식 엔드포인트로 직접 요청됩니다.
+              </code>{' '}
+              and sent directly to official provider endpoints.
             </div>
           </div>
 
           {/* Active Provider Selector */}
           <div>
-            <label className="block text-xs font-semibold text-ink mb-2">활성 프로바이더</label>
+            <label className="block text-xs font-semibold text-ink mb-2">Active Provider</label>
             <div className="grid grid-cols-2 gap-2.5">
               {providers.map((p) => {
                 const selected = settings.activeProvider === p.id;
@@ -111,21 +112,21 @@ export const SettingsModal: React.FC = () => {
                     className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
                   >
                     {showKey ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                    {showKey ? '숨기기' : '표시'}
+                    {showKey ? 'Hide' : 'Show'}
                   </button>
                 </div>
                 <input
                   type={showKey ? 'text' : 'password'}
                   value={settings.openaiApiKey}
                   onChange={(e) => updateSettings({ openaiApiKey: e.target.value })}
-                  placeholder="sk-..."
+                  placeholder="sk-proj"
                   className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-ink mb-1">모델 ID</label>
+                  <label className="block text-xs font-medium text-ink mb-1">Model ID</label>
                   <input
                     list="openai-models"
                     value={settings.openaiModel}
@@ -152,7 +153,7 @@ export const SettingsModal: React.FC = () => {
                       }
                       className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
                     >
-                      Ollama 로컬값 채우기
+                      Use local Ollama
                     </button>
                   </div>
                   <input
@@ -178,19 +179,19 @@ export const SettingsModal: React.FC = () => {
                     className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
                   >
                     {showKey ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                    {showKey ? '숨기기' : '표시'}
+                    {showKey ? 'Hide' : 'Show'}
                   </button>
                 </div>
                 <input
                   type={showKey ? 'text' : 'password'}
                   value={settings.anthropicApiKey}
                   onChange={(e) => updateSettings({ anthropicApiKey: e.target.value })}
-                  placeholder="sk-ant-..."
+                  placeholder="sk-ant"
                   className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-ink mb-1">Claude 모델 ID</label>
+                <label className="block text-xs font-medium text-ink mb-1">Claude Model ID</label>
                 <input
                   list="anthropic-models"
                   value={settings.anthropicModel}
@@ -218,19 +219,19 @@ export const SettingsModal: React.FC = () => {
                     className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
                   >
                     {showKey ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-                    {showKey ? '숨기기' : '표시'}
+                    {showKey ? 'Hide' : 'Show'}
                   </button>
                 </div>
                 <input
                   type={showKey ? 'text' : 'password'}
                   value={settings.geminiApiKey}
                   onChange={(e) => updateSettings({ geminiApiKey: e.target.value })}
-                  placeholder="AIza..."
+                  placeholder="AIzaSy"
                   className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-ink mb-1">Gemini 모델 ID</label>
+                <label className="block text-xs font-medium text-ink mb-1">Gemini Model ID</label>
                 <input
                   list="gemini-models"
                   value={settings.geminiModel}
@@ -249,7 +250,7 @@ export const SettingsModal: React.FC = () => {
 
           {/* Global System Prompt */}
           <div>
-            <label className="block text-xs font-semibold text-ink mb-1.5">기본 시스템 프롬프트</label>
+            <label className="block text-xs font-semibold text-ink mb-1.5">System Prompt</label>
             <textarea
               rows={2}
               value={settings.systemPrompt}
@@ -257,6 +258,7 @@ export const SettingsModal: React.FC = () => {
               className="w-full rounded-xl bg-sage-subtle border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink resize-none"
             />
           </div>
+
           {/* Connection Test Feedback */}
           {testState.status !== 'idle' && (
             <div
@@ -268,7 +270,7 @@ export const SettingsModal: React.FC = () => {
                   : 'bg-danger-surface border-danger/25 text-danger'
               }`}
             >
-              {testState.status === 'testing' ? '실제 LLM 응답 확인 중...' : testState.message}
+              {testState.status === 'testing' ? 'Testing LLM connection' : testState.message}
             </div>
           )}
         </div>
@@ -282,14 +284,14 @@ export const SettingsModal: React.FC = () => {
             className="px-3.5 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-xs font-medium text-ink flex items-center gap-1.5 disabled:opacity-40 transition-colors"
           >
             {testState.status === 'testing' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>연결 테스트</span>
+            <span>Test Connection</span>
           </button>
 
           <button
             onClick={() => setSettingsOpen(false)}
             className="px-4 py-2 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent transition-colors"
           >
-            확인
+            Done
           </button>
         </div>
       </div>

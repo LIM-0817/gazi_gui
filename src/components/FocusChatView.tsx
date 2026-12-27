@@ -18,12 +18,12 @@ export const FocusChatView: React.FC = () => {
   if (!currentId) {
     return (
       <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-surface text-muted">
-        <p className="text-sm">선택된 대화가 없습니다.</p>
+        <p className="text-sm">No session selected</p>
         <button
           onClick={() => void createWorkspace()}
           className="px-4 py-2 rounded-pill bg-accent text-on-accent text-xs font-semibold"
         >
-          새 대화 시작
+          New Chat
         </button>
       </div>
     );

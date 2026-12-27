@@ -3,15 +3,16 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  Position,
   ReactFlow,
   type Edge,
   type EdgeTypes,
   type Node,
+  type NodeHandle,
   type NodeTypes,
 } from '@xyflow/react';
 import {
   ArrowRight,
-  ArrowUp,
   Eye,
   EyeOff,
   GitBranch,
@@ -30,6 +31,7 @@ import {
   type FoldedBranchBadgeInfo,
 } from './CanvasGitNodes';
 import { GitRailEdge, type GitRailEdgeData } from './GitRailEdge';
+import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
 
@@ -39,6 +41,15 @@ const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2b
 const COL_STRIDE = 344;
 const FIRST_ROW_Y = 44;
 const ROW_STRIDE = 104;
+const NODE_W = 312;
+const NODE_H = 72;
+
+const COMMIT_NODE_MEASURED = { width: NODE_W, height: NODE_H };
+const COMMIT_NODE_HANDLES: NodeHandle[] = [
+  { id: 'rail-in', type: 'target', position: Position.Top, x: 15.5, y: 45.5, width: 1, height: 1 },
+  { id: 'rail-out', type: 'source', position: Position.Bottom, x: 15.5, y: 45.5, width: 1, height: 1 },
+];
+const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1.0 };
 
 const nodeTypes: NodeTypes = {
   commitQuestion: CommitQuestionNode,
@@ -87,7 +98,6 @@ export const CanvasView: React.FC = () => {
   const deleteThreadSubtree = useAppStore((s) => s.deleteThreadSubtree);
   const buildContextReport = useAppStore((s) => s.buildContextReport);
 
-  const [firstPrompt, setFirstPrompt] = useState('');
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{
@@ -268,7 +278,7 @@ export const CanvasView: React.FC = () => {
           isBranchStart: true,
           isBranchHead: true,
           questionIndexLabel: 'Q1',
-          questionText: '첫 질문 대기 중...',
+          questionText: 'Ask anything',
           isMergeCommit: false,
           isDraft: true,
           isStreaming: false,
@@ -295,7 +305,7 @@ export const CanvasView: React.FC = () => {
             isBranchHead: idx === tTurns.length - 1,
             questionIndexLabel: isMerge ? 'merge' : `Q${qCounter}`,
             questionText: isMerge
-              ? `${turn.mergedFromTitle ?? '하위 브랜치'} 결론 병합`
+              ? `Merged from ${turn.mergedFromTitle ?? 'child branch'}`
               : turn.userPrompt,
             isMergeCommit: isMerge,
             mergedFromThreadId: turn.mergedFromThreadId,
@@ -487,11 +497,18 @@ export const CanvasView: React.FC = () => {
     [setActiveThreadId]
   );
 
-  const handleHover = useCallback((threadId: string | null) => {
-    setHoveredBranchId(threadId);
+  const handleHoverEnter = useCallback((threadId: string) => {
+    setHoveredBranchId((prev) => (prev === threadId ? prev : threadId));
+  }, []);
+
+  const handleHoverLeave = useCallback((threadId: string) => {
+    setHoveredBranchId((prev) => (prev === threadId ? null : prev));
   }, []);
 
   // 5) React Flow Nodes
+  //    @xyflow/react v12에서 controlled nodes 재생성 시 measured/handles가 빠지면
+  //    매 렌더마다 노드가 1프레임 visibility:hidden 처리되어 mouseleave↔mouseenter 무한 진동이 발생하므로
+  //    고정 크기(312x64)와 핸들 좌표를 명시적으로 고정합니다.
   const nodes: Node[] = useMemo(() => {
     const hasHover = Boolean(hoveredBranchId);
     const rootId = visibleThreads[0]?.id;
@@ -536,7 +553,8 @@ export const CanvasView: React.FC = () => {
         onEnterFocus: handleEnterCommitFocus,
         onToggleCollapse: handleToggleCollapse,
         onContextMenuOpen: handleContextMenuOpen,
-        onHover: handleHover,
+        onHoverEnter: handleHoverEnter,
+        onHoverLeave: handleHoverLeave,
       };
 
       return {
@@ -546,6 +564,11 @@ export const CanvasView: React.FC = () => {
           x: item.lane * COL_STRIDE,
           y: FIRST_ROW_Y + rowIdx * ROW_STRIDE,
         },
+        width: NODE_W,
+        height: NODE_H,
+        measured: COMMIT_NODE_MEASURED,
+        handles: COMMIT_NODE_HANDLES,
+        zIndex: 10,
         draggable: false,
         data: commitData,
       };
@@ -564,7 +587,8 @@ export const CanvasView: React.FC = () => {
     handleEnterCommitFocus,
     handleToggleCollapse,
     handleContextMenuOpen,
-    handleHover,
+    handleHoverEnter,
+    handleHoverLeave,
   ]);
 
   // 6) React Flow Edges
@@ -590,7 +614,8 @@ export const CanvasView: React.FC = () => {
           isDimmed: hasHover && !edgeActive,
           isDashed: row.isDraft,
           laneOffset: row.lane % 3,
-          onHoverBranch: handleHover,
+          onHoverEnter: handleHoverEnter,
+          onHoverLeave: handleHoverLeave,
           onSelectBranch: (tid) => handleSelectCommit(tid, null),
         };
 
@@ -621,7 +646,8 @@ export const CanvasView: React.FC = () => {
           isDimmed: hasHover && !mergeActive,
           isDashed: true,
           laneOffset: mergeSource.lane % 3,
-          onHoverBranch: handleHover,
+          onHoverEnter: handleHoverEnter,
+          onHoverLeave: handleHoverLeave,
           onSelectBranch: (tid) => handleSelectCommit(tid, null),
         };
 
@@ -638,19 +664,10 @@ export const CanvasView: React.FC = () => {
     }
 
     return result;
-  }, [timelineRows, activeLineageRowIds, hoveredBranchId, handleHover, handleSelectCommit]);
+  }, [timelineRows, activeLineageRowIds, hoveredBranchId, handleHoverEnter, handleHoverLeave, handleSelectCommit]);
 
   const rootThread = allOrderedThreads[0] ?? null;
   const isBrandNewEmptyRoot = turns.length === 0 && rootThread !== null;
-
-  const handleFirstPromptSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!firstPrompt.trim() || !rootThread) return;
-    const p = firstPrompt.trim();
-    setFirstPrompt('');
-    enterThreadFocus(rootThread.id);
-    await sendPromptInThread(rootThread.id, p);
-  };
 
   const handleBranchSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -706,7 +723,7 @@ export const CanvasView: React.FC = () => {
           setPaneMenu({ x: e.clientX, y: e.clientY });
         }}
         fitView
-        fitViewOptions={{ padding: 0.25, maxZoom: 1.0 }}
+        fitViewOptions={FIT_VIEW_OPTIONS}
         minZoom={0.25}
         maxZoom={1.5}
         proOptions={{ hideAttribution: true }}
@@ -715,39 +732,21 @@ export const CanvasView: React.FC = () => {
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
 
-      {/* 새 빈 대화 첫 질문 입력창 */}
-      {isBrandNewEmptyRoot && (
+      {/* 새 빈 대화 첫 질문 입력창 (AGY / Codex 2-Tier Composer) */}
+      {isBrandNewEmptyRoot && rootThread && (
         <div className="absolute bottom-7 left-1/2 -translate-x-1/2 z-20 w-full max-w-xl px-4">
-          <form
-            onSubmit={handleFirstPromptSubmit}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-composer bg-surface border border-sage-hairline shadow-sm focus-within:border-zinc-400 transition-colors"
-          >
-            <input
-              type="text"
-              autoFocus
-              value={firstPrompt}
-              onChange={(e) => setFirstPrompt(e.target.value)}
-              onKeyDown={(e) => {
-                if (isIMEComposing(e) && e.key === 'Enter') {
-                  e.preventDefault();
-                }
-              }}
-              placeholder="첫 질문을 입력하세요..."
-              className="flex-1 bg-transparent text-sm text-ink placeholder:text-muted-light focus:outline-none py-1"
-            />
-            <button
-              type="submit"
-              disabled={!firstPrompt.trim()}
-              aria-label="전송"
-              className="w-8 h-8 rounded-pill bg-accent hover:bg-accent-hover text-on-accent flex items-center justify-center shrink-0 disabled:opacity-30 transition-colors"
-            >
-              <ArrowUp className="w-4 h-4" />
-            </button>
-          </form>
+          <ChatComposer
+            autoFocus
+            placeholder="Ask anything"
+            onSubmit={async (promptText, attached) => {
+              enterThreadFocus(rootThread.id);
+              await sendPromptInThread(rootThread.id, promptText, attached);
+            }}
+          />
         </div>
       )}
 
-      {/* 질문 커밋 우클릭 메뉴 */}
+      {/* Commit Right-Click Menu */}
       {contextMenu && menuThread && (
         <ContextMenu
           x={contextMenu.x}
@@ -756,13 +755,13 @@ export const CanvasView: React.FC = () => {
           items={[
             {
               id: 'open',
-              label: '열기',
+              label: 'Open',
               icon: <ArrowRight className="w-4 h-4 text-muted" />,
               onClick: () => handleEnterCommitFocus(menuThread.id, contextMenu.turnId),
             },
             {
               id: 'branch',
-              label: '여기서 분기',
+              label: 'Branch from here',
               disabled: !effectiveMenuTurnId,
               icon: <GitBranch className="w-4 h-4 text-leaf-green" />,
               onClick: () => {
@@ -778,7 +777,7 @@ export const CanvasView: React.FC = () => {
             },
             {
               id: 'merge',
-              label: '결론 병합',
+              label: 'Squash merge',
               disabled: !canMergeMenuThread,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(menuThread.id),
@@ -787,7 +786,7 @@ export const CanvasView: React.FC = () => {
               ? [
                   {
                     id: 'fold',
-                    label: '브랜치 접기',
+                    label: 'Collapse branch',
                     muted: true,
                     dividerBefore: true,
                     icon: <Minimize2 className="w-4 h-4" />,
@@ -800,8 +799,8 @@ export const CanvasView: React.FC = () => {
                   {
                     id: 'mute',
                     label: menuTurnObj.excludedFromContext
-                      ? '맥락에 다시 포함'
-                      : '맥락에서 제외',
+                      ? 'Include in context'
+                      : 'Exclude from context',
                     muted: true,
                     dividerBefore: menuThread.parentThreadId === null,
                     icon: menuTurnObj.excludedFromContext ? (
@@ -815,7 +814,7 @@ export const CanvasView: React.FC = () => {
               : []),
             {
               id: 'delete',
-              label: menuThread.parentThreadId === null ? '대화 삭제' : '브랜치 삭제',
+              label: menuThread.parentThreadId === null ? 'Delete chat' : 'Delete branch',
               danger: true,
               dividerBefore: true,
               icon: <Trash2 className="w-4 h-4 text-danger" />,
@@ -825,7 +824,7 @@ export const CanvasView: React.FC = () => {
         />
       )}
 
-      {/* 빈 캔버스 우클릭 메뉴 */}
+      {/* Empty Canvas Right-Click Menu */}
       {paneMenu && (
         <ContextMenu
           x={paneMenu.x}
@@ -834,28 +833,28 @@ export const CanvasView: React.FC = () => {
           items={[
             {
               id: 'fold-merged',
-              label: '병합된 브랜치 모두 접기',
+              label: 'Collapse merged branches',
               disabled: !hasAnyUnfoldedChildBranches,
               icon: <Minimize2 className="w-4 h-4 text-muted" />,
               onClick: () => void setAllBranchesCollapsed({ onlyMerged: true, collapsed: true }),
             },
             {
               id: 'fold-all',
-              label: '하위 브랜치 모두 접기',
+              label: 'Collapse all child branches',
               disabled: !hasAnyUnfoldedChildBranches,
               icon: <Minimize2 className="w-4 h-4 text-muted" />,
               onClick: () => void setAllBranchesCollapsed({ onlyMerged: false, collapsed: true }),
             },
             {
               id: 'unfold-all',
-              label: '접힌 브랜치 모두 펼치기',
+              label: 'Expand all branches',
               disabled: !hasAnyFoldedBranches,
               icon: <Maximize2 className="w-4 h-4 text-muted" />,
               onClick: () => void setAllBranchesCollapsed({ collapsed: false }),
             },
             {
               id: 'new-conversation',
-              label: '새 대화 만들기',
+              label: 'New Chat',
               dividerBefore: true,
               icon: <Plus className="w-4 h-4 text-ink" />,
               onClick: () => void createWorkspace(),
@@ -864,7 +863,7 @@ export const CanvasView: React.FC = () => {
         />
       )}
 
-      {/* 분기 질문 입력 모달 */}
+      {/* Branch Prompt Modal */}
       {branchModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4">
           <form
@@ -872,7 +871,7 @@ export const CanvasView: React.FC = () => {
             className="w-full max-w-md rounded-card bg-surface border border-sage-hairline shadow-xl p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">이 질문에서 새 브랜치 분기</span>
+              <span className="text-sm font-semibold text-ink">New branch from this commit</span>
               <button
                 type="button"
                 onClick={() => setBranchModal(null)}
@@ -886,7 +885,7 @@ export const CanvasView: React.FC = () => {
               rows={3}
               value={branchPrompt}
               onChange={(e) => setBranchPrompt(e.target.value)}
-              placeholder="분기할 질문을 입력하세요..."
+              placeholder="Ask in new branch"
               className="w-full rounded-pill bg-sage-subtle border border-sage-hairline p-3 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-ink resize-none"
               onKeyDown={(e) => {
                 if (isIMEComposing(e)) return;
@@ -902,14 +901,14 @@ export const CanvasView: React.FC = () => {
                 onClick={() => setBranchModal(null)}
                 className="px-3 py-1.5 rounded-pill text-xs text-muted hover:text-ink"
               >
-                취소
+                Cancel
               </button>
               <button
                 type="submit"
                 disabled={!branchPrompt.trim()}
                 className="px-3.5 py-1.5 rounded-pill bg-accent hover:bg-accent-hover disabled:opacity-30 text-xs font-semibold text-on-accent"
               >
-                분기
+                Branch
               </button>
             </div>
           </form>

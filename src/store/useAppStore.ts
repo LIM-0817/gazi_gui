@@ -2,6 +2,7 @@ import { contextFor, mergeInputs } from './context';
 import { create } from 'zustand';
 import { db } from '../db';
 import type {
+  ContextAttachment,
   ContextLineageReport,
   LLMProvider,
   ProviderSettings,
@@ -46,7 +47,7 @@ async function persistedContext(report: ContextLineageReport, append?: Turn) {
 }
 
 function contextChanged() {
-  window.alert('다른 작업으로 대화 맥락이 바뀌었습니다. 새로고침 후 다시 시도해 주세요.');
+  window.alert('Conversation context changed in another tab. Please reload and try again.');
 }
 
 const SETTINGS_STORAGE_KEY = 'branch_gui_provider_settings_v1';
@@ -73,7 +74,7 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   geminiApiKey: envGemini,
   geminiModel: 'gemini-2.5-flash',
   systemPrompt:
-    '당신은 명확하고 구조적인 답변을 제공하는 AI 어시스턴트입니다. 주어진 브랜치 컨텍스트에만 집중하여 정확하게 답변하세요.',
+    'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
 };
 
 function loadSettings(): ProviderSettings {
@@ -94,6 +95,12 @@ function saveSettingsToStorage(settings: ProviderSettings) {
   }
 }
 
+function formatPromptForLLM(prompt: string, attachments?: ContextAttachment[]): string {
+  if (!attachments || attachments.length === 0) return prompt;
+  const contextBlocks = attachments.map((att) => att.content).join('\n\n');
+  return `[Attached Context]\n${contextBlocks}\n\n[User Request]\n${prompt}`;
+}
+
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -106,6 +113,36 @@ let initPromise: Promise<void> | null = null;
 export interface WorkspaceSummaryMeta {
   branchCount: number;
   turnCount: number;
+}
+
+export interface NavSnapshot {
+  workspaceId: string;
+  viewMode: ViewMode;
+  activeThreadId: string | null;
+  focusedTurnId: string | null;
+}
+
+function pushNavSnapshot(
+  prev: { navHistory: NavSnapshot[]; navIndex: number },
+  nextSnap: NavSnapshot
+): { navHistory?: NavSnapshot[]; navIndex?: number } {
+  const cur = prev.navHistory[prev.navIndex];
+  if (
+    cur &&
+    cur.workspaceId === nextSnap.workspaceId &&
+    cur.viewMode === nextSnap.viewMode &&
+    cur.activeThreadId === nextSnap.activeThreadId &&
+    cur.focusedTurnId === nextSnap.focusedTurnId
+  ) {
+    return {};
+  }
+  const base = prev.navHistory.slice(0, prev.navIndex + 1);
+  const appended = [...base, nextSnap];
+  const capped = appended.length > 80 ? appended.slice(appended.length - 80) : appended;
+  return {
+    navHistory: capped,
+    navIndex: capped.length - 1,
+  };
 }
 
 interface AppState {
@@ -121,6 +158,10 @@ interface AppState {
   focusedTurnId: string | null;
   splitThreadId: string | null;
   hoveredThreadId: string | null;
+
+  navHistory: NavSnapshot[];
+  navIndex: number;
+  isSearchOpen: boolean;
 
   // Squash Merge Modal target child thread ID
   mergeModalThreadId: string | null;
@@ -147,10 +188,20 @@ interface AppState {
   setMergeModalThreadId: (threadId: string | null) => void;
 
   setSettingsOpen: (open: boolean) => void;
+  setSearchOpen: (open: boolean) => void;
   setContextInspectorOpen: (open: boolean, split?: boolean) => void;
   toggleRootSidebar: (open?: boolean) => void;
   toggleGitGraph: (open?: boolean) => void;
   updateSettings: (patch: Partial<ProviderSettings>) => void;
+
+  goBack: () => Promise<void>;
+  goForward: () => Promise<void>;
+  navigateToTarget: (opts: {
+    workspaceId: string;
+    threadId: string;
+    turnId?: string | null;
+    viewMode?: ViewMode;
+  }) => Promise<void>;
 
   branchFromTurnAndAsk: (opts: {
     parentThreadId: string;
@@ -160,7 +211,11 @@ interface AppState {
     prompt: string;
     openMode?: 'split' | 'focus' | 'stay';
   }) => Promise<string>;
-  sendPromptInThread: (threadId: string, prompt: string) => Promise<void>;
+  sendPromptInThread: (
+    threadId: string,
+    prompt: string,
+    attachments?: ContextAttachment[]
+  ) => Promise<void>;
   generateMergeSummaryDraft: (
     childThreadId: string,
     signal: AbortSignal,
@@ -178,6 +233,7 @@ interface AppState {
   toggleThreadCollapsed: (threadId: string, collapsed?: boolean) => Promise<void>;
   setAllBranchesCollapsed: (opts: { onlyMerged?: boolean; collapsed: boolean }) => Promise<void>;
   renameThread: (threadId: string, title: string) => Promise<void>;
+  updateThreadDescription: (threadId: string, description: string) => Promise<void>;
   deleteThreadSubtree: (threadId: string) => Promise<void>;
   updateThreadPosition: (threadId: string, position: { x: number; y: number }, manual?: boolean) => Promise<void>;
   autoLayoutThreads: (direction?: 'LR' | 'TB') => Promise<void>;
@@ -199,6 +255,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   focusedTurnId: null,
   splitThreadId: null,
   hoveredThreadId: null,
+  navHistory: [],
+  navIndex: -1,
+  isSearchOpen: false,
   mergeModalThreadId: null,
 
   settings: loadSettings(),
@@ -258,6 +317,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
       );
       const rootThread = laidOutThreads.find((t) => t.parentThreadId === null) ?? laidOutThreads[0] ?? null;
+      const initialSnap: NavSnapshot = {
+        workspaceId: firstId,
+        viewMode: 'canvas',
+        activeThreadId: rootThread?.id ?? null,
+        focusedTurnId: null,
+      };
       set({
         initialized: true,
         workspaces,
@@ -266,6 +331,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         turns,
         activeThreadId: rootThread?.id ?? null,
         viewMode: 'canvas',
+        navHistory: [initialSnap],
+        navIndex: 0,
       });
       } else {
         set({ initialized: true, workspaces: [] });
@@ -279,7 +346,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const trimmedPrompt = initialPrompt?.trim() ?? '';
     const finalTitle =
       title?.trim() ||
-      (trimmedPrompt ? summarizeTitle(trimmedPrompt) : `새 대화 ${get().workspaces.length + 1}`);
+      (trimmedPrompt ? summarizeTitle(trimmedPrompt) : `New Chat ${get().workspaces.length + 1}`);
 
     const ws: Workspace = {
       id: uid('ws'),
@@ -306,6 +373,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       await db.threads.add(rootThread);
     });
 
+    const nextViewMode: ViewMode = trimmedPrompt ? 'focus' : 'canvas';
     set((state) => ({
       workspaces: [ws, ...state.workspaces],
       activeWorkspaceId: ws.id,
@@ -315,8 +383,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeThreadId: rootThread.id,
       focusedTurnId: null,
       splitThreadId: null,
-      // 새 빈 대화를 만들었을 때는 바로 첫 질문을 입력할 수 있게 포커스/캔버스 지원 (질문이 있으면 포커스로, 없으면 캔버스에 루트 노드 표시)
-      viewMode: trimmedPrompt ? 'focus' : 'canvas',
+      viewMode: nextViewMode,
+      ...pushNavSnapshot(state, {
+        workspaceId: ws.id,
+        viewMode: nextViewMode,
+        activeThreadId: rootThread.id,
+        focusedTurnId: null,
+      }),
     }));
 
     await get().refreshWorkspaceMeta();
@@ -341,7 +414,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const rootThread: ThreadNode = {
         id: uid('th'),
         workspaceId,
-        title: ws?.title ?? '메인 스레드',
+        title: ws?.title ?? 'main',
         parentThreadId: null,
         forkFromTurnId: null,
         colorAccent: 'emerald',
@@ -361,7 +434,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const rootThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
 
     // 좌측 리스트에서 Root를 클릭하면 2D 캔버스 맵이 기본으로 열림!
-    set({
+    set((state) => ({
       activeWorkspaceId: workspaceId,
       mergeModalThreadId: null,
       threads,
@@ -370,7 +443,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       focusedTurnId: null,
       splitThreadId: null,
       viewMode: 'canvas',
-    });
+      ...pushNavSnapshot(state, {
+        workspaceId,
+        viewMode: 'canvas',
+        activeThreadId: rootThread?.id ?? null,
+        focusedTurnId: null,
+      }),
+    }));
   },
 
   renameWorkspace: async (workspaceId, title) => {
@@ -392,37 +471,226 @@ export const useAppStore = create<AppState>((set, get) => ({
       await db.workspaces.delete(workspaceId);
     });
     const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
-    set({ workspaces: remaining });
+    set((state) => {
+      const filteredHistory = state.navHistory.filter((h) => h.workspaceId !== workspaceId);
+      return {
+        workspaces: remaining,
+        navHistory: filteredHistory,
+        navIndex: Math.min(state.navIndex, filteredHistory.length - 1),
+      };
+    });
     await get().refreshWorkspaceMeta();
     if (remaining.length > 0) {
       await get().selectWorkspace(remaining[0].id);
     } else {
-      await get().createWorkspace('새 대화');
+      await get().createWorkspace('New Chat');
     }
   },
 
-  setViewMode: (mode) => set({ viewMode: mode }),
+  setViewMode: (mode) =>
+    set((state) => ({
+      viewMode: mode,
+      ...(state.activeWorkspaceId
+        ? pushNavSnapshot(state, {
+            workspaceId: state.activeWorkspaceId,
+            viewMode: mode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+          })
+        : {}),
+    })),
 
   enterThreadFocus: (threadId) =>
-    set({
+    set((state) => ({
       activeThreadId: threadId,
       focusedTurnId: null,
       splitThreadId: null,
       viewMode: 'focus',
-    }),
+      ...(state.activeWorkspaceId
+        ? pushNavSnapshot(state, {
+            workspaceId: state.activeWorkspaceId,
+            viewMode: 'focus',
+            activeThreadId: threadId,
+            focusedTurnId: null,
+          })
+        : {}),
+    })),
 
   setActiveThreadId: (threadId, turnId = null) =>
-    set({ activeThreadId: threadId, focusedTurnId: turnId }),
+    set((state) => ({
+      activeThreadId: threadId,
+      focusedTurnId: turnId,
+      ...(state.activeWorkspaceId
+        ? pushNavSnapshot(state, {
+            workspaceId: state.activeWorkspaceId,
+            viewMode: state.viewMode,
+            activeThreadId: threadId,
+            focusedTurnId: turnId,
+          })
+        : {}),
+    })),
   setSplitThreadId: (threadId) => set({ splitThreadId: threadId }),
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
   setMergeModalThreadId: (threadId) => set({ mergeModalThreadId: threadId }),
 
   setSettingsOpen: (open) => set({ isSettingsOpen: open }),
+  setSearchOpen: (open) => set({ isSearchOpen: open }),
   setContextInspectorOpen: (open, split = false) => set({ isContextInspectorOpen: open, inspectSplit: split }),
   toggleRootSidebar: (open) =>
     set((s) => ({ isRootSidebarOpen: open ?? !s.isRootSidebarOpen })),
   toggleGitGraph: (open) =>
     set((s) => ({ isGitGraphOpen: open ?? !s.isGitGraphOpen })),
+
+  goBack: async () => {
+    const { navHistory, navIndex, activeWorkspaceId } = get();
+    if (navIndex <= 0) return;
+    const targetIdx = navIndex - 1;
+    const snap = navHistory[targetIdx];
+    if (!snap) return;
+
+    if (snap.workspaceId !== activeWorkspaceId) {
+      const wsExists = get().workspaces.some((w) => w.id === snap.workspaceId);
+      if (!wsExists) return;
+      const [rawThreads, turns] = await Promise.all([
+        db.threads.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
+        db.turns.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
+      ]);
+      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
+      const threads = rawThreads.map((t) =>
+        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
+      );
+      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
+      const validThreadId =
+        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
+          ? snap.activeThreadId
+          : fallbackThread?.id ?? null;
+
+      set({
+        activeWorkspaceId: snap.workspaceId,
+        threads,
+        turns,
+        activeThreadId: validThreadId,
+        focusedTurnId: snap.focusedTurnId,
+        splitThreadId: null,
+        mergeModalThreadId: null,
+        viewMode: snap.viewMode,
+        navIndex: targetIdx,
+      });
+    } else {
+      const threads = get().threads;
+      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
+      const validThreadId =
+        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
+          ? snap.activeThreadId
+          : fallbackThread?.id ?? null;
+
+      set({
+        activeThreadId: validThreadId,
+        focusedTurnId: snap.focusedTurnId,
+        viewMode: snap.viewMode,
+        navIndex: targetIdx,
+      });
+    }
+  },
+
+  goForward: async () => {
+    const { navHistory, navIndex, activeWorkspaceId } = get();
+    if (navIndex >= navHistory.length - 1) return;
+    const targetIdx = navIndex + 1;
+    const snap = navHistory[targetIdx];
+    if (!snap) return;
+
+    if (snap.workspaceId !== activeWorkspaceId) {
+      const wsExists = get().workspaces.some((w) => w.id === snap.workspaceId);
+      if (!wsExists) return;
+      const [rawThreads, turns] = await Promise.all([
+        db.threads.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
+        db.turns.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
+      ]);
+      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
+      const threads = rawThreads.map((t) =>
+        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
+      );
+      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
+      const validThreadId =
+        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
+          ? snap.activeThreadId
+          : fallbackThread?.id ?? null;
+
+      set({
+        activeWorkspaceId: snap.workspaceId,
+        threads,
+        turns,
+        activeThreadId: validThreadId,
+        focusedTurnId: snap.focusedTurnId,
+        splitThreadId: null,
+        mergeModalThreadId: null,
+        viewMode: snap.viewMode,
+        navIndex: targetIdx,
+      });
+    } else {
+      const threads = get().threads;
+      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
+      const validThreadId =
+        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
+          ? snap.activeThreadId
+          : fallbackThread?.id ?? null;
+
+      set({
+        activeThreadId: validThreadId,
+        focusedTurnId: snap.focusedTurnId,
+        viewMode: snap.viewMode,
+        navIndex: targetIdx,
+      });
+    }
+  },
+
+  navigateToTarget: async ({ workspaceId, threadId, turnId = null, viewMode = 'focus' }) => {
+    const currentWsId = get().activeWorkspaceId;
+    if (workspaceId !== currentWsId) {
+      const [rawThreads, turns] = await Promise.all([
+        db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
+        db.turns.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
+      ]);
+      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
+      const threads = rawThreads.map((t) =>
+        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
+      );
+      const validThreadId = threads.some((t) => t.id === threadId)
+        ? threadId
+        : (threads.find((t) => t.parentThreadId === null) ?? threads[0])?.id ?? null;
+
+      set((state) => ({
+        activeWorkspaceId: workspaceId,
+        threads,
+        turns,
+        activeThreadId: validThreadId,
+        focusedTurnId: turnId,
+        splitThreadId: null,
+        mergeModalThreadId: null,
+        viewMode,
+        ...pushNavSnapshot(state, {
+          workspaceId,
+          viewMode,
+          activeThreadId: validThreadId,
+          focusedTurnId: turnId,
+        }),
+      }));
+    } else {
+      set((state) => ({
+        activeThreadId: threadId,
+        focusedTurnId: turnId,
+        splitThreadId: null,
+        viewMode,
+        ...pushNavSnapshot(state, {
+          workspaceId,
+          viewMode,
+          activeThreadId: threadId,
+          focusedTurnId: turnId,
+        }),
+      }));
+    }
+  },
 
   updateSettings: (patch) => {
     const current = get().settings;
@@ -448,7 +716,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   }) => {
     const state = get();
     const wsId = state.activeWorkspaceId;
-    if (!wsId) throw new Error('활성 대화가 없습니다.');
+    if (!wsId) throw new Error('No active session.');
 
     const parentThread = state.threads.find((t) => t.id === parentThreadId);
     const fork = state.buildContextReport(parentThreadId)?.ownTurns.find(t => t.id === forkFromTurnId);
@@ -467,7 +735,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const newThread: ThreadNode = {
       id: uid('th'),
       workspaceId: wsId,
-      title: summarizeTitle(prompt || anchorSnippet || '하위 분기 스레드'),
+      title: summarizeTitle(prompt || anchorSnippet || 'Child branch'),
       parentThreadId,
       forkFromTurnId,
       forkSnapshot: prefix,
@@ -512,6 +780,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             focusedTurnId: null,
             splitThreadId: null,
             viewMode: 'focus' as ViewMode,
+            ...pushNavSnapshot(prev, {
+              workspaceId: wsId,
+              viewMode: 'focus',
+              activeThreadId: newThread.id,
+              focusedTurnId: null,
+            }),
           }
         : openMode === 'split'
         ? { splitThreadId: newThread.id }
@@ -527,9 +801,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     return newThread.id;
   },
 
-  sendPromptInThread: async (threadId, prompt) => {
+  sendPromptInThread: async (threadId, prompt, attachments) => {
     const trimmed = prompt.trim();
-    if (!trimmed) return;
+    const hasAttachments = Boolean(attachments && attachments.length > 0);
+    if (!trimmed && !hasAttachments) return;
+
+    const displayPrompt =
+      trimmed ||
+      `Analyze attached context (${attachments!.map((a) => a.name).join(', ')})`;
 
     const state = get();
     const thread = state.threads.find((t) => t.id === threadId);
@@ -541,9 +820,11 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 업데이트
     if (threadTurns.length === 0) {
-      const autoTitle = summarizeTitle(trimmed);
+      const autoTitle = summarizeTitle(displayPrompt);
       if (
         thread.title.startsWith('새 대화') ||
+        thread.title.startsWith('New Chat') ||
+        thread.title === 'main' ||
         thread.title === '새 독립 스레드' ||
         thread.title === '하위 분기 스레드' ||
         thread.title === '메인 스레드'
@@ -567,11 +848,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     for (const { turn } of report.effectiveTurns) {
-      messages.push({role: 'user', content: turn.userPrompt});
-      messages.push({role: 'assistant', content: turn.assistantResponse});
+      messages.push({
+        role: 'user',
+        content: formatPromptForLLM(turn.userPrompt, turn.attachments),
+      });
+      messages.push({ role: 'assistant', content: turn.assistantResponse });
     }
-    messages.push({ role: 'user', content: trimmed });
-    const sourceTurnIds = report.effectiveTurns.map(item => item.turn.id);
+    messages.push({
+      role: 'user',
+      content: formatPromptForLLM(displayPrompt, attachments),
+    });
+    const sourceTurnIds = report.effectiveTurns.map((item) => item.turn.id);
 
     const now = Date.now();
     const newTurn: Turn = {
@@ -581,7 +868,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       index: threadTurns.length,
       kind: 'chat',
       sourceTurnIds,
-      userPrompt: trimmed,
+      userPrompt: displayPrompt,
+      ...(hasAttachments ? { attachments } : {}),
       assistantResponse: '',
       status: 'streaming',
       provider,
@@ -613,7 +901,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!current || current.ownTurns.at(-1)?.id !== newTurn.id ||
           current.effectiveTurns.length !== sourceTurnIds.length ||
           current.effectiveTurns.some(({turn}, i) => turn.id !== sourceTurnIds[i])) {
-        throw new Error('대화 맥락이 변경되었습니다. 다시 질문해 주세요.');
+        throw new Error('Conversation context changed. Please send your message again.');
       }
       await streamLLMResponse({
         provider,
@@ -641,7 +929,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
 
       controller.signal.throwIfAborted();
-      if (!accumulated.trim()) throw new Error('응답이 비어 있습니다.');
+      if (!accumulated.trim()) throw new Error('Empty response received.');
       await db.turns.update(newTurn.id, {
         assistantResponse: accumulated,
         status: 'done',
@@ -652,7 +940,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         ),
       }));
     } catch (err) {
-      const errorMessage = controller.signal.aborted ? '생성이 중단되었습니다.'
+      const errorMessage = controller.signal.aborted ? 'Generation stopped.'
         : err instanceof Error ? err.message : String(err);
       const failure = { status: 'error' as const, errorMessage, assistantResponse: accumulated };
       await db.turns.update(newTurn.id, failure);
@@ -665,16 +953,16 @@ export const useAppStore = create<AppState>((set, get) => ({
   generateMergeSummaryDraft: async (childThreadId, signal, onDelta) => {
     const state = get();
     const childThread = state.threads.find((t) => t.id === childThreadId);
-    if (!childThread) throw new Error('하위 브랜치를 찾을 수 없습니다.');
+    if (!childThread) throw new Error('Child branch not found.');
 
     const report = state.buildContextReport(childThreadId);
     const childTurns = mergeInputs(report);
     if (!report || !childThread.parentThreadId || !childTurns.length) {
-      throw new Error('병합할 수 있는 완료된 대화가 없습니다.');
+      throw new Error('No completed turns available to merge.');
     }
     if (!await persistedContext(report) ||
         JSON.stringify(mergeInputs(get().buildContextReport(childThreadId))) !== JSON.stringify(childTurns)) {
-      throw new Error('대화 맥락이 바뀌었습니다. 다시 요약해 주세요.');
+      throw new Error('Conversation context changed. Please regenerate the summary.');
     }
     signal.throwIfAborted();
     await summarizeBranchForMerge({
@@ -706,6 +994,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!parent) return;
     const parentTurns = parent.ownTurns;
 
+    // Compute DFS branch identifier (branch-1, branch-2, ...) and color at merge time as a persistent fallback
+    const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
+    const wsThreads = state.threads.filter((t) => t.workspaceId === parentThread.workspaceId);
+    const rootNode = wsThreads.find((t) => t.parentThreadId === null) ?? wsThreads[0];
+    let childBranchName = 'branch';
+    let childBranchColor = '#9b7bf7';
+    if (rootNode) {
+      const kidsMap = new Map<string, ThreadNode[]>();
+      for (const t of wsThreads) {
+        if (t.parentThreadId) {
+          const list = kidsMap.get(t.parentThreadId) ?? [];
+          list.push(t);
+          kidsMap.set(t.parentThreadId, list);
+        }
+      }
+      for (const list of kidsMap.values()) list.sort((a, b) => a.createdAt - b.createdAt);
+      const dfs: ThreadNode[] = [];
+      const walk = (n: ThreadNode) => {
+        dfs.push(n);
+        for (const k of kidsMap.get(n.id) ?? []) walk(k);
+      };
+      walk(rootNode);
+      const cIdx = dfs.findIndex((t) => t.id === childThread.id);
+      if (cIdx > 0) {
+        childBranchName = `branch-${cIdx}`;
+        childBranchColor = LANE_COLORS[cIdx % LANE_COLORS.length];
+      }
+    }
+
     const now = Date.now();
     const mergeTurn: Turn = {
       id: uid('turn'),
@@ -717,7 +1034,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       mergedFromThreadId: childThread.id,
       mergedFromTurnId: lastChildTurn?.id,
       mergedFromTitle: childThread.title,
-      userPrompt: `[결론 병합] "${childThread.title}"에서 도출된 핵심 결론`,
+      mergedFromBranchName: childBranchName,
+      mergedFromBranchColor: childBranchColor,
+      userPrompt: `[Squash Merge] Key conclusions from "${childThread.title}"`,
       assistantResponse: trimmed,
       status: 'done',
       provider: state.settings.activeProvider,
@@ -748,6 +1067,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             focusedTurnId: mergeTurn.id,
             splitThreadId:
               prev.splitThreadId === childThread.id ? null : prev.splitThreadId,
+            ...pushNavSnapshot(prev, {
+              workspaceId: parentThread.workspaceId,
+              viewMode: prev.viewMode,
+              activeThreadId: parentThread.id,
+              focusedTurnId: mergeTurn.id,
+            }),
           }
         : {}),
     }));
@@ -825,10 +1150,21 @@ export const useAppStore = create<AppState>((set, get) => ({
         t.id === threadId ? { ...t, title: trimmed, updatedAt: now } : t
       ),
     }));
-    // 만약 Root 스레드 제목을 바꾸면 좌측 대화 리스트 제목도 동기화
     if (thread && thread.parentThreadId === null) {
       await get().renameWorkspace(thread.workspaceId, trimmed);
     }
+  },
+
+  updateThreadDescription: async (threadId, description) => {
+    const trimmed = description.trim();
+    const nextDesc = trimmed.length > 0 ? trimmed : undefined;
+    const now = Date.now();
+    await db.threads.update(threadId, { description: nextDesc, updatedAt: now });
+    set((prev) => ({
+      threads: prev.threads.map((t) =>
+        t.id === threadId ? { ...t, description: nextDesc, updatedAt: now } : t
+      ),
+    }));
   },
 
   deleteThreadSubtree: async (threadId) => {
@@ -914,8 +1250,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
 export function summarizeTitle(text: string): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
-  if (!cleaned) return '새 대화';
-  return cleaned.length > 32 ? `${cleaned.slice(0, 32)}…` : cleaned;
+  if (!cleaned) return 'New Chat';
+  return cleaned.length > 44 ? cleaned.slice(0, 44).trimEnd() : cleaned;
 }
 
 /**

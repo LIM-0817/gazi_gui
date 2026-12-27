@@ -1,23 +1,35 @@
 import React from 'react';
-import { GitBranch, PanelLeft, Settings } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  GitBranch,
+  MessageSquare,
+  PanelLeft,
+  Search,
+  Workflow,
+} from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 
 export const TopBar: React.FC = () => {
   const viewMode = useAppStore((s) => s.viewMode);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
   const threads = useAppStore((s) => s.threads);
-  const settings = useAppStore((s) => s.settings);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
   const isGitGraphOpen = useAppStore((s) => s.isGitGraphOpen);
-  const getActiveModelId = useAppStore((s) => s.getActiveModelId);
+  const isSearchOpen = useAppStore((s) => s.isSearchOpen);
+  const navIndex = useAppStore((s) => s.navIndex);
+  const navHistoryLength = useAppStore((s) => s.navHistory.length);
 
   const setViewMode = useAppStore((s) => s.setViewMode);
-  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const toggleRootSidebar = useAppStore((s) => s.toggleRootSidebar);
   const toggleGitGraph = useAppStore((s) => s.toggleGitGraph);
+  const goBack = useAppStore((s) => s.goBack);
+  const goForward = useAppStore((s) => s.goForward);
 
-  const isDemo = settings.activeProvider === 'demo';
-  const modelLabel = isDemo ? 'Demo' : getActiveModelId();
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex >= 0 && navIndex < navHistoryLength - 1;
+
   const isMacElectron =
     typeof window !== 'undefined' &&
     Boolean(window.gaziDesktop?.isElectron) &&
@@ -29,14 +41,14 @@ export const TopBar: React.FC = () => {
         isMacElectron ? 'app-drag-region pl-[84px] pr-4' : 'px-4'
       }`}
     >
-      {/* Left: Session Sidebar Toggle + Brand */}
-      <div className="flex items-center gap-2">
+      {/* Left: Session Sidebar Toggle + Back (<) + Forward (>) + Search (Magnifier) */}
+      <div className="app-no-drag flex items-center gap-1">
         <button
           type="button"
           onClick={() => toggleRootSidebar()}
-          title={isRootSidebarOpen ? '세션 목록 접기' : '세션 목록 펼치기'}
-          aria-label={isRootSidebarOpen ? '세션 목록 접기' : '세션 목록 펼치기'}
-          className={`app-no-drag p-1.5 rounded-pill transition-colors ${
+          title={isRootSidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          aria-label={isRootSidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+          className={`p-1.5 rounded-pill transition-colors ${
             isRootSidebarOpen
               ? 'text-ink-secondary hover:text-ink hover:bg-sage-surface'
               : 'text-muted hover:text-ink hover:bg-sage-surface'
@@ -45,60 +57,79 @@ export const TopBar: React.FC = () => {
           <PanelLeft className="w-4 h-4" />
         </button>
 
-        <div className="flex items-center gap-0.5 pl-1">
-          {/* 오른쪽으로 밀착시킨 아래 방향 2갈래 포크(가지) 로고 아이콘 */}
-          <svg
-            width="14"
-            height="16"
-            viewBox="3 0 13 18"
-            fill="none"
-            className="text-ink shrink-0 translate-x-[1px]"
-            aria-hidden="true"
-          >
-            <path
-              d="M10 2.2V6.8M10 6.8C10 9.8 6.4 9.8 6.4 12.6V15.6M10 6.8C10 9.8 13.6 9.8 13.6 12.6V15.6"
-              stroke="currentColor"
-              strokeWidth="1.95"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span className="font-semibold text-sm text-ink tracking-tight">GaziGUI</span>
-        </div>
+        <div className="w-px h-3.5 bg-sage-hairline mx-1" aria-hidden="true" />
+
+        <button
+          type="button"
+          disabled={!canGoBack}
+          onClick={() => void goBack()}
+          title="Back (⌘[)"
+          aria-label="Back"
+          className="p-1.5 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface transition-colors disabled:opacity-30 disabled:pointer-events-none"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          disabled={!canGoForward}
+          onClick={() => void goForward()}
+          title="Forward (⌘])"
+          aria-label="Forward"
+          className="p-1.5 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface transition-colors disabled:opacity-30 disabled:pointer-events-none"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSearchOpen(!isSearchOpen)}
+          title="Search (⌘K)"
+          aria-label="Search"
+          className={`p-1.5 rounded-pill transition-colors ${
+            isSearchOpen
+              ? 'bg-sage-surface text-ink'
+              : 'text-ink-secondary hover:text-ink hover:bg-sage-surface'
+          }`}
+        >
+          <Search className="w-4 h-4" />
+        </button>
       </div>
 
-      {/* Right: Branch Graph Toggle (in Chat mode) + Mode Switcher + Settings */}
-      <div className="app-no-drag flex items-center gap-2.5">
+      {/* Right: Branch Graph Toggle (Icon) + Mode Switcher (Icons) + Settings */}
+      <div className="app-no-drag flex items-center gap-2">
         {viewMode === 'focus' && (
           <button
             type="button"
             onClick={() => toggleGitGraph()}
-            title={isGitGraphOpen ? '브랜치 그래프 접기' : '브랜치 그래프 펼치기'}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-pill border text-xs font-medium transition-colors ${
+            title={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
+            aria-label={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
+            className={`p-1.5 rounded-pill border transition-colors ${
               isGitGraphOpen
                 ? 'bg-sage-surface border-sage-hairline text-ink'
-                : 'bg-surface border-sage-hairline text-muted hover:text-ink hover:bg-sage-subtle'
+                : 'bg-surface border-transparent text-muted hover:text-ink hover:bg-sage-surface'
             }`}
           >
-            <GitBranch className="w-3.5 h-3.5" />
-            <span>브랜치 그래프</span>
+            <GitBranch className="w-4 h-4" />
           </button>
         )}
 
         <nav
-          aria-label="뷰 전환"
+          aria-label="Switch view"
           className="flex items-center gap-0.5 p-0.5 rounded-pill bg-sage-surface border border-sage-hairline"
         >
           <button
             type="button"
             onClick={() => setViewMode('canvas')}
-            className={`px-3 py-1 rounded-md text-xs font-medium transition-colors ${
+            title="Canvas"
+            aria-label="Canvas view"
+            className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors ${
               viewMode === 'canvas'
                 ? 'bg-accent text-on-accent shadow-2xs'
                 : 'text-muted hover:text-ink'
             }`}
           >
-            캔버스
+            <Workflow className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"
@@ -110,26 +141,17 @@ export const TopBar: React.FC = () => {
                 setViewMode('focus');
               }
             }}
-            className={`px-3 py-1 rounded-md text-xs font-medium transition-colors disabled:opacity-40 ${
+            title="Chat"
+            aria-label="Chat view"
+            className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors disabled:opacity-40 ${
               viewMode === 'focus'
                 ? 'bg-accent text-on-accent shadow-2xs'
                 : 'text-muted hover:text-ink'
             }`}
           >
-            채팅
+            <MessageSquare className="w-3.5 h-3.5" />
           </button>
         </nav>
-
-        <button
-          type="button"
-          aria-label="설정"
-          title="LLM 프로바이더 및 API 키 설정"
-          onClick={() => setSettingsOpen(true)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface transition-colors"
-        >
-          <span className="font-mono text-[11px] max-w-[130px] truncate">{modelLabel}</span>
-          <Settings className="w-4 h-4 shrink-0" />
-        </button>
       </div>
     </header>
   );

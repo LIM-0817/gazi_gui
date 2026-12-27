@@ -20,6 +20,7 @@ export interface ThreadNode {
   id: string;
   workspaceId: string;
   title: string;
+  description?: string;
   parentThreadId: string | null; // null이면 이 대화의 메인 Root 스레드
   forkFromTurnId: string | null; // 부모 스레드의 어느 Turn에서 갈라졌는지
   forkSnapshot?: string; // Immutable prefix at the time of a streaming fork
@@ -32,6 +33,14 @@ export interface ThreadNode {
   updatedAt: number;
 }
 
+export interface ContextAttachment {
+  id: string;
+  kind: 'file' | 'folder';
+  name: string;
+  metaLabel?: string;
+  content: string;
+}
+
 export interface Turn {
   id: string;
   workspaceId: string;
@@ -41,7 +50,10 @@ export interface Turn {
   mergedFromThreadId?: string;   // 병합 원본 하위 스레드 ID
   mergedFromTurnId?: string;     // 병합 시점 하위 스레드의 마지막 Turn ID (Git Graph 병합선 연결용)
   mergedFromTitle?: string;      // 병합 원본 하위 스레드 제목
+  mergedFromBranchName?: string; // 병합 시점 하위 브랜치 식별자 (예: branch-3)
+  mergedFromBranchColor?: string;
   userPrompt: string;
+  attachments?: ContextAttachment[];
   assistantResponse: string;
   status: 'streaming' | 'done' | 'error';
   errorMessage?: string;

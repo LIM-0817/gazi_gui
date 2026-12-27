@@ -144,7 +144,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
           threadTitle: t.title,
           branchShortName,
           lane,
-          label: '새 질문 대기 중...',
+          label: 'Ask anything',
           turnIndex: 0,
           isBranchHead: true,
           isDraft: true,
@@ -163,7 +163,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             lane,
             label:
               turn.kind === 'merge'
-                ? `병합: ${turn.mergedFromTitle ?? '하위 결론'}`
+                ? `Merged: ${turn.mergedFromTitle ?? 'child branch'}`
                 : turn.userPrompt,
             turnIndex: idx,
             isBranchHead: idx === tTurns.length - 1,
@@ -236,14 +236,14 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
       {/* Minimal Header & Branch Chips */}
       <div className="px-4 py-3 border-b border-sage-hairline-light flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-muted uppercase tracking-wider">
-            브랜치 그래프
+          <span className="text-xs font-semibold text-ink-secondary tracking-tight">
+            Graph
           </span>
           <button
             type="button"
             onClick={() => toggleGitGraph(false)}
-            title="브랜치 그래프 접기"
-            aria-label="브랜치 그래프 접기"
+            title="Collapse graph"
+            aria-label="Collapse graph"
             className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
           >
             <PanelLeftClose className="w-3.5 h-3.5" />
@@ -260,7 +260,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                 type="button"
                 onClick={() => setActiveThreadId(branch.id)}
                 title={branch.title}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-mono text-[11px] transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-branch text-xs transition-colors ${
                   isCurrent
                     ? 'border-accent bg-accent text-on-accent font-medium'
                     : 'border-sage-hairline bg-surface text-muted hover:text-ink hover:border-zinc-400'
@@ -462,7 +462,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                   {row.label}
                 </span>
                 <span
-                  className={`font-mono text-[11px] truncate ${
+                  className={`font-branch text-xs truncate ${
                     isSelectedHead ? 'text-accent-ink' : 'text-muted'
                   }`}
                 >
@@ -489,7 +489,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
           items={[
             {
               id: 'branch-here',
-              label: '여기서 분기',
+              label: 'Branch from here',
               disabled: rowMenu.row.isDraft,
               icon: <GitBranch className="w-4 h-4 text-leaf-green" />,
               onClick: () => {
@@ -505,7 +505,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             {
               id: 'split-open',
               label:
-                rowMenu.row.threadId === splitThreadId ? '우측 나란히 보기 닫기' : '우측에 나란히 열기',
+                rowMenu.row.threadId === splitThreadId ? 'Close split view' : 'Open in split view',
               disabled: rowMenu.row.threadId === currentThreadId,
               icon: <Columns2 className="w-4 h-4 text-muted" />,
               onClick: () =>
@@ -515,14 +515,14 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             },
             {
               id: 'merge',
-              label: '결론만 부모로 병합',
+              label: 'Squash merge to parent',
               disabled: rowMenu.row.lane === 0 || rowMenu.row.isDraft,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(rowMenu.row.threadId),
             },
             {
               id: 'delete-branch',
-              label: '브랜치 삭제',
+              label: 'Delete branch',
               danger: true,
               dividerBefore: true,
               disabled: rowMenu.row.lane === 0,
@@ -541,7 +541,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             className="w-full max-w-md rounded-card bg-surface border border-sage-hairline shadow-xl p-5 space-y-3.5"
           >
             <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">이 커밋에서 새 브랜치 분기</span>
+              <span className="text-sm font-semibold text-ink">New branch from this commit</span>
               <button
                 type="button"
                 onClick={() => setBranchModal(null)}
@@ -555,7 +555,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
               rows={3}
               value={branchPrompt}
               onChange={(e) => setBranchPrompt(e.target.value)}
-              placeholder="분기할 질문을 입력하세요..."
+              placeholder="Ask in new branch"
               className="w-full rounded-pill bg-sage-subtle border border-sage-hairline p-3 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-accent-border resize-none"
               onKeyDown={(e) => {
                 if (isIMEComposing(e)) return;
@@ -571,14 +571,14 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                 onClick={() => setBranchModal(null)}
                 className="px-3 py-1.5 rounded-pill text-xs text-muted hover:text-ink"
               >
-                취소
+                Cancel
               </button>
               <button
                 type="submit"
                 disabled={!branchPrompt.trim()}
                 className="px-3.5 py-1.5 rounded-pill bg-accent hover:bg-accent-hover disabled:opacity-30 text-xs font-semibold text-on-accent"
               >
-                분기
+                Branch
               </button>
             </div>
           </form>

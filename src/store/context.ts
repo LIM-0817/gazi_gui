@@ -118,13 +118,13 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
       const frozen = atFork && original.status === 'streaming' && validSource(original.id, child);
       if (!valid(original) && !frozen) continue;
       let turn = original.kind === 'merge'
-        ? {...original, userPrompt: '[하위 브랜치에서 확정한 결론]'} : original;
+        ? {...original, userPrompt: '[Merged branch conclusion]'} : original;
       if (atFork) {
         const text = snapshot ?? original.assistantResponse;
         if (!text.trim() || !original.assistantResponse.startsWith(text)) continue;
         if (child.anchorSnippet) {
           if (!text.includes(child.anchorSnippet)) continue;
-          turn = {...turn, userPrompt: '[선택한 구절]', assistantResponse: child.anchorSnippet};
+          turn = {...turn, userPrompt: '[Selected snippet]', assistantResponse: child.anchorSnippet};
         } else {
           turn = {...turn, assistantResponse: text};
         }

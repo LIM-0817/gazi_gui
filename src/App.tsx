@@ -5,17 +5,22 @@ import { CanvasView } from './components/CanvasView';
 import { FocusChatView } from './components/FocusChatView';
 import { SettingsModal } from './components/SettingsModal';
 import { SquashMergeModal } from './components/SquashMergeModal';
+import { SearchModal } from './components/SearchModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { useAppStore } from './store/useAppStore';
 
 export const App: React.FC = () => {
-  const workspaceId = useAppStore(s => s.activeWorkspaceId);
+  const workspaceId = useAppStore((s) => s.activeWorkspaceId);
   const initialized = useAppStore((s) => s.initialized);
   const viewMode = useAppStore((s) => s.viewMode);
   const isSettingsOpen = useAppStore((s) => s.isSettingsOpen);
+  const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
+  const setSearchOpen = useAppStore((s) => s.setSearchOpen);
+  const goBack = useAppStore((s) => s.goBack);
+  const goForward = useAppStore((s) => s.goForward);
 
   useEffect(() => {
     void init();
@@ -24,7 +29,40 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === 'Escape' && viewMode === 'focus' && !isSettingsOpen && !mergeModalThreadId) {
+
+      // ⌘K / Ctrl+K: 전역 검색 열기/닫기
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen(!useAppStore.getState().isSearchOpen);
+        return;
+      }
+
+      // ⌘,: 설정 열기/닫기
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault();
+        useAppStore.getState().setSettingsOpen(!useAppStore.getState().isSettingsOpen);
+        return;
+      }
+
+      // ⌘[ / ⌘]: 뒤로가기 / 앞으로 가기
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key === '[') {
+        e.preventDefault();
+        void goBack();
+        return;
+      }
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key === ']') {
+        e.preventDefault();
+        void goForward();
+        return;
+      }
+
+      if (
+        e.key === 'Escape' &&
+        viewMode === 'focus' &&
+        !isSettingsOpen &&
+        !isSearchOpen &&
+        !mergeModalThreadId
+      ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
           (document.activeElement as HTMLElement).blur();
@@ -35,12 +73,12 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, isSettingsOpen, mergeModalThreadId, setViewMode]);
+  }, [viewMode, isSettingsOpen, isSearchOpen, mergeModalThreadId, setViewMode, setSearchOpen, goBack, goForward]);
 
   if (!initialized) {
     return (
       <div className="h-screen w-screen bg-white flex items-center justify-center text-sm text-slate-400">
-        대화 워크스페이스 불러오는 중...
+        Loading workspace
       </div>
     );
   }
@@ -60,6 +98,7 @@ export const App: React.FC = () => {
         <ContextInspectorDrawer />
       </main>
 
+      <SearchModal />
       <SettingsModal />
       <SquashMergeModal key={mergeModalThreadId} />
     </div>

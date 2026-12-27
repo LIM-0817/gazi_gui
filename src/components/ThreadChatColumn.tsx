@@ -2,22 +2,27 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
-  ArrowUp,
+  ChevronDown,
+  ChevronUp,
   Columns2,
   Eye,
   EyeOff,
+  FileText,
+  Folder,
   GitBranch,
   GitMerge,
   Loader2,
   Maximize2,
   ShieldCheck,
-  Square,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import type { Turn } from '../types';
+import type { ThreadNode, Turn } from '../types';
+import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
+
+const LANE_COLORS = ['#38b865', '#4f9cf9', '#9b7bf7', '#f09a3e', '#ec6fa8', '#2bb8a8'];
 
 interface ThreadChatColumnProps {
   threadId: string;
@@ -35,24 +40,20 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const threads = useAppStore((s) => s.threads);
   const turns = useAppStore((s) => s.turns);
   const focusedTurnId = useAppStore((s) => s.focusedTurnId);
-  const isContextInspectorOpen = useAppStore((s) => s.isContextInspectorOpen && Boolean(s.inspectSplit && s.splitThreadId) === isSplitPane);
+  const isContextInspectorOpen = useAppStore(
+    (s) => s.isContextInspectorOpen && Boolean(s.inspectSplit && s.splitThreadId) === isSplitPane
+  );
 
   const buildContextReport = useAppStore((s) => s.buildContextReport);
   const sendPromptInThread = useAppStore((s) => s.sendPromptInThread);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
-  const renameThread = useAppStore((s) => s.renameThread);
-  const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
 
-  const [inputPrompt, setInputPrompt] = useState('');
-  const [showInheritedTurns, setShowInheritedTurns] = useState(false);
-  const [editingTitle, setEditingTitle] = useState(false);
-  const [titleDraft, setTitleDraft] = useState('');
+  const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
 
-  // Right-click menu on any message or selected text
   const [turnContextMenu, setTurnContextMenu] = useState<{
     x: number;
     y: number;
@@ -61,7 +62,6 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     selectedSnippet?: string;
   } | null>(null);
 
-  // Quiet inline branch composer triggered from right-click "이 부분에서 분기"
   const [branchComposer, setBranchComposer] = useState<{
     sourceThreadId: string;
     turnId: string;
@@ -78,10 +78,109 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     [buildContextReport, threadId, threads, turns]
   );
 
-  const branchIndex = useMemo(() => {
-    const idx = threads.findIndex((t) => t.id === threadId);
-    return idx <= 0 ? 0 : idx;
+  const { currentBranchName, currentBranchColor, branchMetaById } = useMemo(() => {
+    const metaMap = new Map<string, { name: string; color: string }>();
+    const threadMap = new Map(threads.map((t) => [t.id, t]));
+    let root = threadMap.get(threadId);
+    const seen = new Set<string>();
+    while (root?.parentThreadId && threadMap.has(root.parentThreadId) && !seen.has(root.id)) {
+      seen.add(root.id);
+      root = threadMap.get(root.parentThreadId);
+    }
+
+    if (!root) {
+      return {
+        currentBranchName: 'main',
+        currentBranchColor: LANE_COLORS[0],
+        branchMetaById: metaMap,
+      };
+    }
+
+    const childrenByParent = new Map<string, ThreadNode[]>();
+    for (const t of threads) {
+      if (t.parentThreadId) {
+        const list = childrenByParent.get(t.parentThreadId) ?? [];
+        list.push(t);
+        childrenByParent.set(t.parentThreadId, list);
+      }
+    }
+    for (const list of childrenByParent.values()) {
+      list.sort((a, b) => a.createdAt - b.createdAt);
+    }
+
+    const collected: ThreadNode[] = [];
+    const visit = (node: ThreadNode) => {
+      collected.push(node);
+      const kids = childrenByParent.get(node.id) ?? [];
+      for (const k of kids) visit(k);
+    };
+    visit(root);
+
+    collected.forEach((t, idx) => {
+      metaMap.set(t.id, {
+        name: idx === 0 ? 'main' : `branch-${idx}`,
+        color: LANE_COLORS[idx % LANE_COLORS.length],
+      });
+    });
+
+    const cur = metaMap.get(threadId);
+    return {
+      currentBranchName: cur?.name ?? 'main',
+      currentBranchColor: cur?.color ?? LANE_COLORS[0],
+      branchMetaById: metaMap,
+    };
   }, [threads, threadId]);
+
+  // Direct child branches forked from THIS thread, grouped by forkFromTurnId
+  const childForksByTurnId = useMemo(() => {
+    const byTurn = new Map<string, ThreadNode[]>();
+    const withoutTurn: ThreadNode[] = [];
+    const ownTurnIds = new Set((report?.ownTurns ?? []).map((t) => t.id));
+
+    const directChildren = threads
+      .filter((t) => t.parentThreadId === threadId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+    for (const child of directChildren) {
+      if (child.forkFromTurnId && ownTurnIds.has(child.forkFromTurnId)) {
+        const list = byTurn.get(child.forkFromTurnId) ?? [];
+        list.push(child);
+        byTurn.set(child.forkFromTurnId, list);
+      } else {
+        withoutTurn.push(child);
+      }
+    }
+    return { byTurn, withoutTurn };
+  }, [threads, threadId, report]);
+
+  // Merges WHERE THIS thread was the source child branch (e.g., branch-3 merged into branch-2),
+  // so branch-3's chat window displays the exact same Merged: branch-3 -> branch-2 log in branch-2's color!
+  const outgoingMergesByTurnId = useMemo(() => {
+    const byTurn = new Map<string, Turn[]>();
+    const trailing: Turn[] = [];
+    const ownTurns = report?.ownTurns ?? [];
+    const ownTurnIds = new Set(ownTurns.map((t) => t.id));
+    const lastOwnTurnId = ownTurns[ownTurns.length - 1]?.id ?? null;
+
+    const outgoing = turns
+      .filter((t) => t.kind === 'merge' && t.mergedFromThreadId === threadId)
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+    for (const mTurn of outgoing) {
+      const anchorId =
+        mTurn.mergedFromTurnId && ownTurnIds.has(mTurn.mergedFromTurnId)
+          ? mTurn.mergedFromTurnId
+          : lastOwnTurnId;
+      if (anchorId) {
+        const list = byTurn.get(anchorId) ?? [];
+        list.push(mTurn);
+        byTurn.set(anchorId, list);
+      } else {
+        trailing.push(mTurn);
+      }
+    }
+    return { byTurn, trailing };
+  }, [turns, threadId, report]);
 
   useEffect(() => {
     setTurnContextMenu(null);
@@ -99,7 +198,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   if (!thread || !report) {
     return (
       <div className="flex-1 flex items-center justify-center text-xs text-muted bg-surface">
-        스레드를 찾을 수 없습니다.
+        Branch not found
       </div>
     );
   }
@@ -107,11 +206,6 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const parentThread = thread.parentThreadId
     ? threads.find((t) => t.id === thread.parentThreadId)
     : null;
-
-  const inheritedTurnCount = report.inheritedSegments.reduce(
-    (acc, seg) => acc + seg.includedTurns.length,
-    0
-  );
 
   const activeStreamingTurn = report.ownTurns.find((t) => t.status === 'streaming') ?? null;
   const canMergeCurrentThread = parentThread !== null && report.ownTurns.length > 0;
@@ -121,8 +215,12 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     e.stopPropagation();
     const selection = window.getSelection();
     const answer = e.currentTarget.querySelector('.markdown-body');
-    const sel = selection && answer?.contains(selection.anchorNode) && answer.contains(selection.focusNode)
-      ? selection.toString().trim() : '';
+    const sel =
+      selection &&
+      answer?.contains(selection.anchorNode) &&
+      answer.contains(selection.focusNode)
+        ? selection.toString().trim()
+        : '';
     setTurnContextMenu({
       x: e.clientX,
       y: e.clientY,
@@ -148,340 +246,391 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     });
   };
 
-  const handleBottomSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!inputPrompt.trim()) return;
-    const p = inputPrompt.trim();
-    setInputPrompt('');
-    await sendPromptInThread(threadId, p);
-  };
+  /**
+   * Renders "Branched: branch-2 -> branch-3" using the COUNTERPART branch's color:
+   * - In branch-2 (parent) window -> uses branch-3's color
+   * - In branch-3 (child) window  -> uses branch-2's color
+   */
+  const renderBranchLog = (
+    key: string,
+    fromBranchName: string,
+    toBranchName: string,
+    accentColor: string
+  ) => (
+    <section
+      key={key}
+      style={{ borderLeftColor: accentColor }}
+      className="border-l-2 pl-4 py-1 flex flex-col gap-1.5"
+    >
+      <div
+        style={{ color: accentColor }}
+        className="flex items-center gap-2 text-xs font-medium"
+      >
+        <GitBranch className="w-3.5 h-3.5 shrink-0" />
+        <span>
+          Branched:{' '}
+          <span className="font-branch text-[13px]">
+            {fromBranchName} {'->'} {toBranchName}
+          </span>
+        </span>
+      </div>
+    </section>
+  );
 
-  const renderTurn = (turn: Turn) => {
-    const childBranches = threads.filter(
-      (t) => t.parentThreadId === turn.threadId && t.forkFromTurnId === turn.id
-    );
-    const isBranchingHere = branchComposer?.turnId === turn.id;
+  /**
+   * Renders "Merged: branch-3 -> branch-2" + collapsible Conclusion toggle
+   * using the COUNTERPART branch's color:
+   * - In branch-2 (target/parent) window -> uses branch-3's color
+   * - In branch-3 (source/child) window  -> uses branch-2's color
+   */
+  const renderMergeLog = (
+    turn: Turn,
+    accentColor: string,
+    allowContextMenu: boolean,
+    keyOverride?: string
+  ) => {
+    const sourceMeta = turn.mergedFromThreadId
+      ? branchMetaById.get(turn.mergedFromThreadId)
+      : undefined;
+    const targetMeta = branchMetaById.get(turn.threadId);
 
-    // Squash Merge 결론 요약 블록 (보더리스 에디토리얼 콜아웃)
-    if (turn.kind === 'merge') {
-      return (
-        <section
-          key={turn.id}
-          data-turn-id={turn.id}
-          onContextMenu={(e) => handleTurnRightClick(e, turn)}
-          className={`border-l-2 border-merge-mint pl-4 py-1 flex flex-col gap-2 transition-opacity ${
-            turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
-          }`}
+    const sourceBranchName = sourceMeta?.name ?? turn.mergedFromBranchName ?? 'branch';
+    const targetBranchName = targetMeta?.name ?? 'main';
+    const expandKey = keyOverride ?? turn.id;
+    const isMergeExpanded = Boolean(expandedMergeIds[expandKey]);
+
+    return (
+      <section
+        key={expandKey}
+        data-turn-id={allowContextMenu ? turn.id : undefined}
+        onContextMenu={allowContextMenu ? (e) => handleTurnRightClick(e, turn) : undefined}
+        style={{ borderLeftColor: accentColor }}
+        className={`border-l-2 pl-4 py-1 flex flex-col gap-1.5 transition-opacity ${
+          allowContextMenu && turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
+        }`}
+      >
+        <div
+          style={{ color: accentColor }}
+          className="flex items-center gap-2 text-xs font-medium"
         >
-          <div className="flex items-center gap-2 text-xs text-merge-mint font-medium">
-            <GitMerge className="w-3.5 h-3.5" />
-            <span>병합된 결론 · {turn.mergedFromTitle ?? '하위 브랜치'}</span>
-            {turn.mergedFromThreadId && threads.some((t) => t.id === turn.mergedFromThreadId) && (
-              <button
-                type="button"
-                onClick={() => setActiveThreadId(turn.mergedFromThreadId!)}
-                className="text-muted hover:text-ink underline underline-offset-2 font-normal"
-              >
-                원본 보기
-              </button>
-            )}
-            {turn.excludedFromContext && (
-              <span className="text-muted-light">· 맥락 제외됨</span>
-            )}
-          </div>
-          <div className="markdown-body">
+          <GitMerge className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Merged:{' '}
+            <span className="font-branch text-[13px]">
+              {sourceBranchName} {'->'} {targetBranchName}
+            </span>
+          </span>
+          {allowContextMenu && turn.excludedFromContext && (
+            <span className="text-muted-light font-normal">· Excluded from context</span>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() =>
+            setExpandedMergeIds((prev) => ({
+              ...prev,
+              [expandKey]: !prev[expandKey],
+            }))
+          }
+          aria-expanded={isMergeExpanded}
+          aria-label={isMergeExpanded ? 'Hide conclusion' : 'Show conclusion'}
+          className="self-start inline-flex items-center gap-1 px-2 py-0.5 -ml-2 rounded-md text-xs text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+        >
+          {isMergeExpanded ? (
+            <ChevronUp className="w-3.5 h-3.5" />
+          ) : (
+            <ChevronDown className="w-3.5 h-3.5" />
+          )}
+          <span>Conclusion</span>
+        </button>
+
+        {isMergeExpanded && (
+          <div className="markdown-body pt-1">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
           </div>
-        </section>
+        )}
+      </section>
+    );
+  };
+
+  const renderTurnWithBranchEvents = (turn: Turn) => {
+    const isBranchingHere = branchComposer?.turnId === turn.id;
+    const forkedChildrenHere = childForksByTurnId.byTurn.get(turn.id) ?? [];
+    const outgoingMergesHere = outgoingMergesByTurnId.byTurn.get(turn.id) ?? [];
+
+    // Combine child forks & outgoing merges anchored to this turn in chronological order
+    const postTurnEvents: Array<
+      | { kind: 'fork'; createdAt: number; child: ThreadNode }
+      | { kind: 'outMerge'; createdAt: number; mergeTurn: Turn }
+    > = [
+      ...forkedChildrenHere.map((child) => ({
+        kind: 'fork' as const,
+        createdAt: child.createdAt,
+        child,
+      })),
+      ...outgoingMergesHere.map((mergeTurn) => ({
+        kind: 'outMerge' as const,
+        createdAt: mergeTurn.createdAt,
+        mergeTurn,
+      })),
+    ].sort((a, b) => a.createdAt - b.createdAt);
+
+    const trailingLogs = postTurnEvents.map((ev) => {
+      if (ev.kind === 'fork') {
+        // Viewing parent (e.g. branch-2), branched into child (e.g. branch-3) -> use child's color!
+        const childMeta = branchMetaById.get(ev.child.id);
+        return renderBranchLog(
+          `fork_out_${ev.child.id}`,
+          currentBranchName,
+          childMeta?.name ?? 'branch',
+          childMeta?.color ?? LANE_COLORS[1]
+        );
+      }
+      // Viewing source child (e.g. branch-3), merged into target parent (e.g. branch-2) -> use target parent's color!
+      const targetMeta = branchMetaById.get(ev.mergeTurn.threadId);
+      return renderMergeLog(
+        ev.mergeTurn,
+        targetMeta?.color ?? LANE_COLORS[0],
+        false,
+        `merge_out_${ev.mergeTurn.id}`
+      );
+    });
+
+    if (turn.kind === 'merge') {
+      // Viewing target parent (e.g. branch-2), merged from source child (e.g. branch-3) -> use source child's color!
+      const sourceColor =
+        (turn.mergedFromThreadId
+          ? branchMetaById.get(turn.mergedFromThreadId)?.color
+          : undefined) ??
+        turn.mergedFromBranchColor ??
+        '#9b7bf7';
+
+      return (
+        <React.Fragment key={turn.id}>
+          {renderMergeLog(turn, sourceColor, true)}
+          {trailingLogs}
+        </React.Fragment>
       );
     }
 
     return (
-      <div
-        key={turn.id}
-        data-turn-id={turn.id}
-        onContextMenu={(e) => handleTurnRightClick(e, turn)}
-        className={`flex flex-col gap-5 transition-opacity ${
-          turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
-        }`}
-      >
-        {/* User Prompt (Quiet Codex-style right block) */}
-        <section className="flex flex-col items-end gap-1">
-          <div className="max-w-xl px-4 py-3 rounded-composer bg-sage-surface border border-sage-hairline-light">
-            <p className="text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
-              {turn.userPrompt}
-            </p>
-          </div>
-          {turn.excludedFromContext && (
-            <span className="text-[11px] text-muted-light px-1">맥락에서 제외됨</span>
-          )}
-        </section>
+      <React.Fragment key={turn.id}>
+        <div
+          data-turn-id={turn.id}
+          onContextMenu={(e) => handleTurnRightClick(e, turn)}
+          className={`flex flex-col gap-5 transition-opacity ${
+            turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
+          }`}
+        >
+          <section className="flex flex-col items-end gap-1.5">
+            {turn.attachments && turn.attachments.length > 0 && (
+              <div className="flex flex-wrap justify-end gap-1.5 max-w-xl">
+                {turn.attachments.map((att) => (
+                  <span
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sage-subtle border border-sage-hairline text-xs text-ink-secondary"
+                  >
+                    {att.kind === 'folder' ? (
+                      <Folder className="w-3.5 h-3.5 text-muted shrink-0" />
+                    ) : (
+                      <FileText className="w-3.5 h-3.5 text-muted shrink-0" />
+                    )}
+                    <span className="truncate max-w-[180px] font-medium text-ink">{att.name}</span>
+                    {att.metaLabel && (
+                      <span className="text-[11px] text-muted">{att.metaLabel}</span>
+                    )}
+                  </span>
+                ))}
+              </div>
+            )}
+            <div className="max-w-xl px-4 py-3 rounded-composer bg-sage-surface border border-sage-hairline-light">
+              <p className="text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
+                {turn.userPrompt}
+              </p>
+            </div>
+            {turn.excludedFromContext && (
+              <span className="text-[11px] text-muted-light px-1">Excluded from context</span>
+            )}
+          </section>
 
-        {/* Assistant Response (Clean open typography directly on white) */}
-        <section className="relative flex flex-col gap-3 pr-2 select-text">
-          {turn.status === 'error' ? (
-            <>
-              {turn.assistantResponse && (
-                <div className="markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+          <section className="relative flex flex-col gap-3 pr-2 select-text">
+            {turn.status === 'error' ? (
+              <>
+                {turn.assistantResponse && (
+                  <div className="markdown-body">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+                  </div>
+                )}
+                <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger">
+                  {turn.errorMessage ?? 'Failed to generate response'}
                 </div>
-              )}
-              <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger">
-                {turn.errorMessage ?? '응답 중 오류가 발생했습니다.'}
+              </>
+            ) : turn.assistantResponse ? (
+              <div className="markdown-body">
+                <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
               </div>
-            </>
-          ) : turn.assistantResponse ? (
-            <div className="markdown-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
-            </div>
-          ) : (
-            <div className="flex items-center gap-2 text-xs text-muted py-1">
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-ink" />
-              <span>생각 중...</span>
-            </div>
-          )}
-
-          {/* Subtle Branch Reference Links if forked from here */}
-          {childBranches.length > 0 && (
-            <div className="flex flex-wrap items-center gap-3 pt-1">
-              {childBranches.map((cb) => (
-                <button
-                  key={cb.id}
-                  type="button"
-                  onClick={() => setActiveThreadId(cb.id)}
-                  className="inline-flex items-center gap-1 font-mono text-[11px] text-muted hover:text-accent-ink transition-colors"
-                >
-                  <GitBranch className="w-3 h-3 text-leaf-green" />
-                  <span className="truncate max-w-[220px]">{cb.title}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </section>
-
-          {/* Minimal Inline Branch Input (only shown after choosing '이 부분에서 분기' from right-click menu) */}
-        {isBranchingHere && (
-          <div className="rounded-composer border border-zinc-300 bg-sage-subtle p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between text-xs text-ink font-medium">
-              <span className="truncate">
-                {branchComposer?.snippet
-                  ? `"${branchComposer.snippet}" 구절에서 분기`
-                  : '이 답변 시점에서 새 브랜치 분기'}
-              </span>
-              <button
-                type="button"
-                onClick={() => setBranchComposer(null)}
-                className="p-0.5 text-muted hover:text-ink"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div className="flex items-end gap-2">
-              <textarea
-                autoFocus
-                rows={1}
-                value={branchDraft}
-                onChange={(e) => setBranchDraft(e.target.value)}
-                placeholder="분기할 질문을 입력하세요 (Enter: 분기 이동)..."
-                className="flex-1 rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-accent-border resize-none"
-                onKeyDown={(e) => {
-                  if (isIMEComposing(e)) return;
-                  if (e.key === 'Enter' && !e.shiftKey) {
-                    e.preventDefault();
-                    void submitBranch('focus');
-                  }
-                }}
-              />
-              {!isSplitPane && (
-                <button
-                  type="button"
-                  disabled={!branchDraft.trim()}
-                  onClick={() => void submitBranch('split')}
-                  title="우측에 나란히 열기"
-                  className="h-9 px-2.5 rounded-pill border border-sage-hairline bg-surface hover:bg-accent-tint text-muted hover:text-accent-ink disabled:opacity-40 flex items-center gap-1 text-xs transition-colors"
-                >
-                  <Columns2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                disabled={!branchDraft.trim()}
-                onClick={() => void submitBranch('focus')}
-                className="h-9 px-3.5 rounded-pill bg-accent hover:bg-accent-hover text-on-accent disabled:opacity-30 text-xs font-semibold transition-colors"
-              >
-                분기
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  };
-
-  return (
-    <main className="flex-1 flex flex-col min-w-0 h-full bg-surface relative">
-      {/* Scrollable Open Reading Stream */}
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-8 py-8">
-        <div className="max-w-2xl mx-auto flex flex-col gap-8">
-          {/* Quiet Thread Breadcrumb & Title */}
-          <div className="flex items-start justify-between gap-3 pb-4 border-b border-sage-hairline-light">
-            <div className="flex flex-col gap-1 min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] text-muted">
-                {parentThread ? (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setActiveThreadId(parentThread.id)}
-                      className="hover:text-ink transition-colors truncate max-w-[220px]"
-                    >
-                      {parentThread.title}
-                    </button>
-                    <span>/</span>
-                    <span className="font-mono text-ink-secondary">branch-{branchIndex}</span>
-                  </>
-                ) : (
-                  <span className="font-mono text-muted">main</span>
-                )}
-
-                {inheritedTurnCount > 0 && (
-                  <>
-                    <span>·</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowInheritedTurns((v) => !v)}
-                      className="hover:text-ink underline underline-offset-2"
-                    >
-                      {showInheritedTurns
-                        ? '상위 맥락 접기'
-                        : `상위 맥락 ${inheritedTurnCount}개 보기`}
-                    </button>
-                  </>
-                )}
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-muted py-1">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-ink" />
+                <span>Thinking</span>
               </div>
+            )}
+          </section>
 
-              {editingTitle ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void renameThread(thread.id, titleDraft);
-                    setEditingTitle(false);
-                  }}
-                >
-                  <input
-                    autoFocus
-                    value={titleDraft}
-                    onChange={(e) => setTitleDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (isIMEComposing(e) && e.key === 'Enter') {
-                        e.preventDefault();
-                      }
-                    }}
-                    onBlur={() => {
-                      void renameThread(thread.id, titleDraft);
-                      setEditingTitle(false);
-                    }}
-                    className="w-full bg-surface border-b border-accent-border py-0.5 text-[15px] font-semibold text-ink focus:outline-none"
-                  />
-                </form>
-              ) : (
-                <h1
-                  onClick={() => {
-                    setTitleDraft(thread.title);
-                    setEditingTitle(true);
-                  }}
-                  title="클릭하여 제목 변경"
-                  className="text-[15px] font-semibold text-ink tracking-tight truncate cursor-pointer"
-                >
-                  {thread.title}
-                </h1>
-              )}
-            </div>
-
-            {isSplitPane && (
-              <div className="flex items-center gap-1 shrink-0">
+          {isBranchingHere && (
+            <div className="rounded-composer border border-zinc-300 bg-sage-subtle p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between text-xs text-ink font-medium">
+                <span className="truncate">
+                  {branchComposer?.snippet
+                    ? `Branch from "${branchComposer.snippet}"`
+                    : 'New branch from this response'}
+                </span>
                 <button
                   type="button"
-                  onClick={() => onPromoteSplitToPrimary?.(thread.id)}
-                  title="메인 화면으로 확대"
-                  className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
-                >
-                  <Maximize2 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onCloseSplit}
-                  title="닫기"
-                  className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
+                  onClick={() => setBranchComposer(null)}
+                  className="p-0.5 text-muted hover:text-ink"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-            )}
-          </div>
 
-          {/* Optional Expanded Inherited Turns */}
-          {showInheritedTurns && report.inheritedSegments.length > 0 && (
-            <div className="flex flex-col gap-6 pb-6 border-b border-dashed border-sage-hairline opacity-80">
-              {report.inheritedSegments.flatMap((seg) =>
-                seg.includedTurns.map((t) => renderTurn(t))
-              )}
+              <div className="flex items-end gap-2">
+                <textarea
+                  autoFocus
+                  rows={1}
+                  value={branchDraft}
+                  onChange={(e) => setBranchDraft(e.target.value)}
+                  placeholder="Ask in new branch"
+                  className="flex-1 rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-accent-border resize-none"
+                  onKeyDown={(e) => {
+                    if (isIMEComposing(e)) return;
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void submitBranch('focus');
+                    }
+                  }}
+                />
+                {!isSplitPane && (
+                  <button
+                    type="button"
+                    disabled={!branchDraft.trim()}
+                    onClick={() => void submitBranch('split')}
+                    title="Open in split view"
+                    className="h-9 px-2.5 rounded-pill border border-sage-hairline bg-surface hover:bg-accent-tint text-muted hover:text-accent-ink disabled:opacity-40 flex items-center gap-1 text-xs transition-colors"
+                  >
+                    <Columns2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!branchDraft.trim()}
+                  onClick={() => void submitBranch('focus')}
+                  className="h-9 px-3.5 rounded-pill bg-accent hover:bg-accent-hover text-on-accent disabled:opacity-30 text-xs font-semibold transition-colors"
+                >
+                  Branch
+                </button>
+              </div>
             </div>
           )}
+        </div>
 
-          {/* Own Turns */}
+        {trailingLogs}
+      </React.Fragment>
+    );
+  };
+
+  const parentMeta = parentThread ? branchMetaById.get(parentThread.id) : undefined;
+
+  return (
+    <main className="flex-1 flex flex-col min-w-0 h-full bg-surface relative">
+      {isSplitPane && (
+        <div className="absolute top-2.5 right-4 z-20 flex items-center gap-0.5 rounded-full bg-surface/90 backdrop-blur-md border border-sage-hairline px-1 py-0.5 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => onPromoteSplitToPrimary?.(thread.id)}
+            title="Expand to main view"
+            className="p-1 rounded-full text-muted hover:text-ink hover:bg-sage-surface"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={onCloseSplit}
+            title="Close split view"
+            className="p-1 rounded-full text-muted hover:text-ink hover:bg-sage-surface"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable Open Reading Stream */}
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-8 py-8">
+        <div className="max-w-2xl mx-auto flex flex-col gap-8">
+          {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 -> branch-3 in parent's color */}
+          {parentThread &&
+            renderBranchLog(
+              `fork_in_${thread.id}`,
+              parentMeta?.name ?? 'main',
+              currentBranchName,
+              parentMeta?.color ?? LANE_COLORS[0]
+            )}
+
+          {/* Any child forks created when this thread had no turns */}
+          {childForksByTurnId.withoutTurn.map((child) => {
+            const childMeta = branchMetaById.get(child.id);
+            return renderBranchLog(
+              `fork_out_init_${child.id}`,
+              currentBranchName,
+              childMeta?.name ?? 'branch',
+              childMeta?.color ?? LANE_COLORS[1]
+            );
+          })}
+
           {report.ownTurns.length === 0 ? (
-            <p className="text-sm text-muted-light py-8">
-              질문을 입력해 대화를 시작하세요. 답변 위에서 우클릭하면 언제든 분기하거나 결론을 병합할 수 있습니다.
+            <p className="text-sm text-muted-light py-6">
+              Ask a question below to begin. Right-click any response to branch or merge conclusions.
             </p>
           ) : (
-            report.ownTurns.map((turn) => renderTurn(turn))
+            report.ownTurns.map((turn) => renderTurnWithBranchEvents(turn))
           )}
+
+          {/* Fallback outgoing merges if no turns matched */}
+          {outgoingMergesByTurnId.trailing.map((mTurn) => {
+            const targetMeta = branchMetaById.get(mTurn.threadId);
+            return renderMergeLog(
+              mTurn,
+              targetMeta?.color ?? LANE_COLORS[0],
+              false,
+              `merge_out_tail_${mTurn.id}`
+            );
+          })}
         </div>
       </div>
 
-      {/* Simple Single Bottom Prompt Input */}
-      <div className="px-8 pb-6 pt-2 bg-surface shrink-0">
-        <form onSubmit={handleBottomSubmit} className="max-w-2xl mx-auto">
-          <div className="flex items-end gap-2 px-4 py-2.5 rounded-composer border border-sage-hairline bg-surface focus-within:border-zinc-400 transition-colors">
-            <textarea
-              rows={1}
-              value={inputPrompt}
-              onChange={(e) => setInputPrompt(e.target.value)}
-              placeholder="후속 질문을 입력하세요..."
-              className="flex-1 bg-transparent border-0 p-1 text-sm text-ink placeholder:text-muted-light focus:outline-none resize-none max-h-36"
-              onKeyDown={(e) => {
-                if (isIMEComposing(e)) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleBottomSubmit(e);
-                }
-              }}
-            />
-            {activeStreamingTurn ? (
-              <button
-                type="button"
-                aria-label="생성 중단"
-                onClick={() => stopStreamingTurn(activeStreamingTurn.id)}
-                className="w-8 h-8 rounded-pill bg-danger-surface hover:bg-rose-100 border border-danger/30 text-danger flex items-center justify-center shrink-0 transition-colors"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-              </button>
-            ) : (
-              <button
-                type="submit"
-                aria-label="전송"
-                disabled={!inputPrompt.trim()}
-                className="w-8 h-8 rounded-pill bg-accent hover:bg-accent-hover text-on-accent flex items-center justify-center shrink-0 disabled:opacity-25 transition-colors"
-              >
-                <ArrowUp className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        </form>
+      {/* AGY / Codex 2-Tier Bottom Prompt Composer with Top-Left Branch Tag */}
+      <div className="px-8 pb-6 pt-5 bg-surface shrink-0">
+        <div className="max-w-2xl mx-auto">
+          <ChatComposer
+            placeholder="Ask anything"
+            branchBadge={{
+              name: currentBranchName,
+              color: currentBranchColor,
+            }}
+            isStreaming={Boolean(activeStreamingTurn)}
+            onStopStreaming={
+              activeStreamingTurn
+                ? () => stopStreamingTurn(activeStreamingTurn.id)
+                : undefined
+            }
+            onSubmit={(promptText, attached) =>
+              sendPromptInThread(threadId, promptText, attached)
+            }
+          />
+        </div>
       </div>
 
-      {/* Clean Right-Click Context Menu on Messages / Selected Text */}
       {turnContextMenu && (
         <ContextMenu
           x={turnContextMenu.x}
@@ -490,15 +639,17 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           items={[
             {
               id: 'branch',
-              label: turnContextMenu.selectedSnippet ? '선택한 부분에서 분기' : '이 부분에서 분기',
+              label: turnContextMenu.selectedSnippet ? 'Branch from selection' : 'Branch from here',
               icon: <GitBranch className="w-4 h-4 text-leaf-green" />,
               onClick: () => {
                 setBranchComposer({
                   sourceThreadId: turnContextMenu.sourceThreadId,
                   turnId: turnContextMenu.turn.id,
                   snippet: turnContextMenu.selectedSnippet,
-                  forkSnapshot: turnContextMenu.turn.status === 'streaming'
-                    ? turnContextMenu.turn.assistantResponse : undefined,
+                  forkSnapshot:
+                    turnContextMenu.turn.status === 'streaming'
+                      ? turnContextMenu.turn.assistantResponse
+                      : undefined,
                 });
                 setBranchDraft('');
                 window.getSelection()?.removeAllRanges();
@@ -506,7 +657,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             },
             {
               id: 'merge',
-              label: '결론만 부모로 병합',
+              label: 'Squash merge to parent',
               disabled: !canMergeCurrentThread,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(thread.id),
@@ -514,8 +665,8 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             {
               id: 'mute',
               label: turnContextMenu.turn.excludedFromContext
-                ? '맥락에 다시 포함'
-                : '맥락에서 제외',
+                ? 'Include in context'
+                : 'Exclude from context',
               muted: true,
               dividerBefore: true,
               icon: turnContextMenu.turn.excludedFromContext ? (
@@ -527,7 +678,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             },
             {
               id: 'inspector',
-              label: isContextInspectorOpen ? '맥락 경로 패널 닫기' : '맥락 경로 확인',
+              label: isContextInspectorOpen ? 'Close context inspector' : 'Inspect context',
               muted: true,
               icon: <ShieldCheck className="w-4 h-4" />,
               onClick: () => setContextInspectorOpen(!isContextInspectorOpen, isSplitPane),

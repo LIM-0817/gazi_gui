@@ -37,7 +37,8 @@ export interface CommitQuestionNodeData extends Record<string, unknown> {
   onEnterFocus: (threadId: string, turnId: string | null) => void;
   onToggleCollapse: (threadId: string) => void;
   onContextMenuOpen: (e: React.MouseEvent, threadId: string, turnId: string | null) => void;
-  onHover: (threadId: string | null) => void;
+  onHoverEnter: (threadId: string) => void;
+  onHoverLeave: (threadId: string) => void;
 }
 
 /**
@@ -52,8 +53,8 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
 
   return (
     <div
-      onMouseEnter={() => d.onHover(d.threadId)}
-      onMouseLeave={() => d.onHover(null)}
+      onMouseEnter={() => d.onHoverEnter(d.threadId)}
+      onMouseLeave={() => d.onHoverLeave(d.threadId)}
       onClick={(e) => {
         e.stopPropagation();
         d.onSelect(d.threadId, d.turnId);
@@ -67,23 +68,23 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         e.stopPropagation();
         d.onContextMenuOpen(e, d.threadId, d.turnId);
       }}
-      className={`group relative w-[312px] h-[64px] pt-[12px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
+      className={`group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
         d.isDimmed ? 'opacity-30' : d.isMuted ? 'opacity-45' : 'opacity-100'
       }`}
     >
-      {/* Commit Dot Exact Handles at (16, 38) */}
+      {/* Commit Dot Exact Handles at (16, 46) */}
       <Handle
         type="target"
         id="rail-in"
         position={Position.Top}
-        style={{ left: 16, top: 38, transform: 'translate(-50%, -50%)' }}
+        style={{ left: 16, top: 46, transform: 'translate(-50%, -50%)' }}
         className="!w-1 !h-1 !bg-transparent !border-0 !opacity-0 !min-w-0 !min-h-0"
       />
       <Handle
         type="source"
         id="rail-out"
         position={Position.Bottom}
-        style={{ left: 16, top: 38, transform: 'translate(-50%, -50%)' }}
+        style={{ left: 16, top: 46, transform: 'translate(-50%, -50%)' }}
         className="!w-1 !h-1 !bg-transparent !border-0 !opacity-0 !min-w-0 !min-h-0"
       />
 
@@ -134,7 +135,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
       {/* Monochrome Question Pill */}
       <div
         title={d.questionText}
-        className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-all ${
+        className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-colors duration-150 ${
           d.isHoveredBranch
             ? 'bg-surface border-zinc-900 ring-2 ring-zinc-900/12 shadow-sm'
             : d.isSelected
@@ -146,21 +147,21 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
       >
         {/* Inline Branch Name Tag on the First Commit of Each Branch */}
         {d.isBranchStart && (
-          <div className="absolute -top-2.5 left-2.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs">
+          <div className="absolute -top-[19px] left-2.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-surface border border-sage-hairline shadow-2xs">
             <span
               style={{ backgroundColor: d.laneColor }}
               className="w-1.5 h-1.5 rounded-full shrink-0"
             />
-            <span className="font-mono text-[10px] font-medium text-ink">
+            <span className="font-branch text-[12px] font-normal text-ink">
               {d.branchName}
             </span>
             {d.isMergedBranch && (
-              <span className="font-mono text-[9px] text-muted">merged</span>
+              <span className="font-branch text-[11px] text-muted">merged</span>
             )}
             {d.canCollapseBranch && (
               <button
                 type="button"
-                title="이 브랜치 레인 접기"
+                title="Collapse branch"
                 onClick={(e) => {
                   e.stopPropagation();
                   d.onToggleCollapse(d.threadId);
@@ -186,12 +187,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         {d.isMergeCommit && d.mergedFoldedSource && (
           <button
             type="button"
-            title={`접힌 ${d.mergedFoldedSource.branchName} 펼치기`}
+            title={`Expand ${d.mergedFoldedSource.branchName}`}
             onClick={(e) => {
               e.stopPropagation();
               d.onToggleCollapse(d.mergedFoldedSource!.threadId);
             }}
-            className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface hover:bg-accent-tint-strong border border-sage-hairline font-mono text-[10px] text-ink-secondary transition-colors"
+            className="shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface hover:bg-accent-tint-strong border border-sage-hairline font-branch text-[12px] text-ink-secondary transition-colors"
           >
             <span
               style={{ backgroundColor: d.mergedFoldedSource.color }}
@@ -216,8 +217,8 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
                   e.stopPropagation();
                   d.onToggleCollapse(fb.threadId);
                 }}
-                title={`클릭하여 ${fb.branchName} (${fb.threadTitle}) 펼치기`}
-                className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-zinc-400 shadow-2xs font-mono text-[10px] text-ink-secondary hover:text-ink transition-all"
+                title={`Expand ${fb.branchName} (${fb.threadTitle})`}
+                className="inline-flex items-center gap-1 h-5 px-2 rounded-full bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-zinc-400 shadow-2xs font-branch text-[12px] text-ink-secondary hover:text-ink transition-all"
               >
                 <Plus className="w-2.5 h-2.5 text-muted" />
                 <span

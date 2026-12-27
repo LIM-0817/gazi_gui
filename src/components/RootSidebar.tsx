@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { PanelLeftClose, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
@@ -14,7 +14,7 @@ export const RootSidebar: React.FC = () => {
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
-  const toggleRootSidebar = useAppStore((s) => s.toggleRootSidebar);
+  const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
@@ -33,28 +33,16 @@ export const RootSidebar: React.FC = () => {
         splitThreadId ? 'w-52' : 'w-60'
       } shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 z-20 select-none`}
     >
-      <div className="flex items-center gap-1.5">
-        <button
-          type="button"
-          onClick={() => void createWorkspace()}
-          className="flex-1 flex items-center gap-2 px-3 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-ink text-xs font-medium transition-colors"
-        >
-          <Plus className="w-4 h-4 text-ink-secondary" />
-          <span>새 대화</span>
-        </button>
+      <button
+        type="button"
+        onClick={() => void createWorkspace()}
+        className="w-full flex items-center gap-2 px-3 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-ink text-xs font-medium transition-colors"
+      >
+        <Plus className="w-4 h-4 text-ink-secondary" />
+        <span>New Chat</span>
+      </button>
 
-        <button
-          type="button"
-          onClick={() => toggleRootSidebar(false)}
-          title="세션 목록 접기"
-          aria-label="세션 목록 접기"
-          className="p-2 rounded-pill text-muted hover:text-ink hover:bg-sage-surface transition-colors shrink-0"
-        >
-          <PanelLeftClose className="w-4 h-4" />
-        </button>
-      </div>
-
-      <nav aria-label="대화 목록" className="flex-1 overflow-y-auto flex flex-col gap-0.5">
+      <nav aria-label="Chat list" className="flex-1 overflow-y-auto flex flex-col gap-0.5">
         {workspaces.map((ws) => {
           const isActive = ws.id === activeWorkspaceId;
           const isEditing = editingId === ws.id;
@@ -117,6 +105,19 @@ export const RootSidebar: React.FC = () => {
         })}
       </nav>
 
+      <div className="pt-2 border-t border-sage-hairline">
+        <button
+          type="button"
+          onClick={() => setSettingsOpen(true)}
+          title="Settings (⌘,)"
+          aria-label="Settings"
+          className="w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-xs font-medium transition-colors"
+        >
+          <Settings className="w-4 h-4 shrink-0" />
+          <span>Settings</span>
+        </button>
+      </div>
+
       {contextMenu && (
         <ContextMenu
           x={contextMenu.x}
@@ -125,7 +126,7 @@ export const RootSidebar: React.FC = () => {
           items={[
             {
               id: 'rename',
-              label: '이름 변경',
+              label: 'Rename',
               icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
               onClick: () => {
                 setEditDraft(contextMenu.title);
@@ -134,7 +135,7 @@ export const RootSidebar: React.FC = () => {
             },
             {
               id: 'delete',
-              label: '삭제',
+              label: 'Delete',
               danger: true,
               dividerBefore: true,
               icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,

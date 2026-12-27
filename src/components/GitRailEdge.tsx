@@ -10,7 +10,8 @@ export interface GitRailEdgeData extends Record<string, unknown> {
   isDimmed: boolean;
   isDashed?: boolean;
   laneOffset?: number;
-  onHoverBranch?: (threadId: string | null) => void;
+  onHoverEnter?: (threadId: string) => void;
+  onHoverLeave?: (threadId: string) => void;
   onSelectBranch?: (threadId: string) => void;
 }
 
@@ -73,8 +74,8 @@ export const GitRailEdge: React.FC<EdgeProps> = memo(
 
     return (
       <g
-        onMouseEnter={() => d.onHoverBranch?.(d.branchThreadId)}
-        onMouseLeave={() => d.onHoverBranch?.(null)}
+        onMouseEnter={() => d.onHoverEnter?.(d.branchThreadId)}
+        onMouseLeave={() => d.onHoverLeave?.(d.branchThreadId)}
         onClick={(e) => {
           e.stopPropagation();
           d.onSelectBranch?.(d.branchThreadId);
