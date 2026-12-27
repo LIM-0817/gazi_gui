@@ -22,7 +22,6 @@ import {
   Pencil,
   Plus,
   Trash2,
-  X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn } from '../types';
@@ -34,7 +33,6 @@ import {
 import { GitRailEdge, type GitRailEdgeData } from './GitRailEdge';
 import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
-import { isIMEComposing } from '../utils/ime';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 const COL_STRIDE = 344;
@@ -112,13 +110,6 @@ export const CanvasView: React.FC = () => {
     threadId: string;
   } | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
-
-  const [branchModal, setBranchModal] = useState<{
-    parentThreadId: string;
-    forkFromTurnId: string;
-    forkSnapshot?: string;
-  } | null>(null);
-  const [branchPrompt, setBranchPrompt] = useState('');
 
   // 1) 전체 트리 DFS 순서 및 브랜치 식별자(사용자 지정 이름 또는 main, branch-1, branch-2...) 부여
   const { allOrderedThreads, branchIdentityMap, childrenByParent } = useMemo(() => {
@@ -672,22 +663,6 @@ export const CanvasView: React.FC = () => {
   const rootThread = allOrderedThreads[0] ?? null;
   const isBrandNewEmptyRoot = turns.length === 0 && rootThread !== null;
 
-  const handleBranchSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!branchModal || !branchPrompt.trim()) return;
-    const modal = branchModal;
-    const p = branchPrompt.trim();
-    setBranchModal(null);
-    setBranchPrompt('');
-    await branchFromTurnAndAsk({
-      parentThreadId: modal.parentThreadId,
-      forkFromTurnId: modal.forkFromTurnId,
-      forkSnapshot: modal.forkSnapshot,
-      prompt: p,
-      openMode: 'focus',
-    });
-  };
-
   const menuThread = contextMenu
     ? threads.find((t) => t.id === contextMenu.threadId) ?? null
     : null;
@@ -782,12 +757,13 @@ export const CanvasView: React.FC = () => {
               onClick: () => {
                 if (!effectiveMenuTurnId) return;
                 const source = menuTurnObj;
-                setBranchModal({
-                  forkSnapshot: source?.status === 'streaming' ? source.assistantResponse : undefined,
+                void branchFromTurnAndAsk({
                   parentThreadId: menuThread.id,
                   forkFromTurnId: effectiveMenuTurnId,
+                  forkSnapshot: source?.status === 'streaming' ? source.assistantResponse : undefined,
+                  prompt: '',
+                  openMode: 'focus',
                 });
-                setBranchPrompt('');
               },
             },
             {
@@ -893,58 +869,6 @@ export const CanvasView: React.FC = () => {
             },
           ]}
         />
-      )}
-
-      {/* Branch Prompt Modal */}
-      {branchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4">
-          <form
-            onSubmit={handleBranchSubmit}
-            className="w-full max-w-md rounded-card bg-surface border border-sage-hairline shadow-xl p-5 space-y-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">New branch from this commit</span>
-              <button
-                type="button"
-                onClick={() => setBranchModal(null)}
-                className="p-1 rounded-pill text-muted hover:text-ink"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <textarea
-              autoFocus
-              rows={3}
-              value={branchPrompt}
-              onChange={(e) => setBranchPrompt(e.target.value)}
-              placeholder="Ask in new branch"
-              className="w-full rounded-pill bg-sage-subtle border border-sage-hairline p-3 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-ink resize-none"
-              onKeyDown={(e) => {
-                if (isIMEComposing(e)) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleBranchSubmit(e);
-                }
-              }}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setBranchModal(null)}
-                className="px-3 py-1.5 rounded-pill text-xs text-muted hover:text-ink"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!branchPrompt.trim()}
-                className="px-3.5 py-1.5 rounded-pill bg-accent hover:bg-accent-hover disabled:opacity-30 text-xs font-semibold text-on-accent"
-              >
-                Branch
-              </button>
-            </div>
-          </form>
-        </div>
       )}
     </div>
   );

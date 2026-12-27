@@ -1,9 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2, X } from 'lucide-react';
+import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
-import { isIMEComposing } from '../utils/ime';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 const LANE_STROKES = LANE_COLORS;
@@ -57,13 +56,6 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
     y: number;
     threadId: string;
   } | null>(null);
-
-  const [branchModal, setBranchModal] = useState<{
-    parentThreadId: string;
-    forkFromTurnId: string;
-    forkSnapshot?: string;
-  } | null>(null);
-  const [branchPrompt, setBranchPrompt] = useState('');
 
   const { treeThreads, branchIdentityMap } = useMemo(() => {
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
@@ -192,22 +184,6 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
 
   const svgWidth = Math.max(44, PAD_X * 2 + (laneCount - 1) * LANE_W);
   const svgHeight = Math.max(ROW_H, rows.length * ROW_H);
-
-  const handleQuickBranchSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!branchModal || !branchPrompt.trim()) return;
-    const modal = branchModal;
-    const p = branchPrompt.trim();
-    setBranchModal(null);
-    setBranchPrompt('');
-    await branchFromTurnAndAsk({
-      parentThreadId: modal.parentThreadId,
-      forkFromTurnId: modal.forkFromTurnId,
-      forkSnapshot: modal.forkSnapshot,
-      prompt: p,
-      openMode: 'focus',
-    });
-  };
 
   return (
     <aside className="w-64 shrink-0 h-full bg-surface border-r border-sage-hairline flex flex-col select-none">
@@ -500,13 +476,14 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
               disabled: rowMenu.row.isDraft,
               icon: <GitBranch className="w-4 h-4 text-leaf-green" />,
               onClick: () => {
-                const source = turns.find(t => t.id === rowMenu.row.id);
-                setBranchModal({
-                  forkSnapshot: source?.status === 'streaming' ? source.assistantResponse : undefined,
+                const source = turns.find((t) => t.id === rowMenu.row.id);
+                void branchFromTurnAndAsk({
                   parentThreadId: rowMenu.row.threadId,
                   forkFromTurnId: rowMenu.row.id,
+                  forkSnapshot: source?.status === 'streaming' ? source.assistantResponse : undefined,
+                  prompt: '',
+                  openMode: 'focus',
                 });
-                setBranchPrompt('');
               },
             },
             {
@@ -538,58 +515,6 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             },
           ]}
         />
-      )}
-
-      {/* Minimal Branch Modal */}
-      {branchModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-2xs p-4">
-          <form
-            onSubmit={handleQuickBranchSubmit}
-            className="w-full max-w-md rounded-card bg-surface border border-sage-hairline shadow-xl p-5 space-y-3.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-semibold text-ink">New branch from this commit</span>
-              <button
-                type="button"
-                onClick={() => setBranchModal(null)}
-                className="p-1 rounded-pill text-muted hover:text-ink"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <textarea
-              autoFocus
-              rows={3}
-              value={branchPrompt}
-              onChange={(e) => setBranchPrompt(e.target.value)}
-              placeholder="Ask in new branch"
-              className="w-full rounded-pill bg-sage-subtle border border-sage-hairline p-3 text-sm text-ink placeholder:text-muted-light focus:outline-none focus:border-accent-border resize-none"
-              onKeyDown={(e) => {
-                if (isIMEComposing(e)) return;
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleQuickBranchSubmit(e);
-                }
-              }}
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setBranchModal(null)}
-                className="px-3 py-1.5 rounded-pill text-xs text-muted hover:text-ink"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={!branchPrompt.trim()}
-                className="px-3.5 py-1.5 rounded-pill bg-accent hover:bg-accent-hover disabled:opacity-30 text-xs font-semibold text-on-accent"
-              >
-                Branch
-              </button>
-            </div>
-          </form>
-        </div>
       )}
     </aside>
   );
