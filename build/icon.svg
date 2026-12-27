@@ -1,43 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" fill="none">
   <defs>
-    <linearGradient id="bgGrad" x1="512" y1="96" x2="512" y2="928" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFFFFF"/>
-      <stop offset="100%" stop-color="#F7F7F9"/>
+    <linearGradient id="bgGrad" x1="100" y1="100" x2="924" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34BC68" />
+      <stop offset="48%" stop-color="#48A0CE" />
+      <stop offset="100%" stop-color="#916CF6" />
     </linearGradient>
-    <linearGradient id="branchGrad" x1="512" y1="452" x2="660" y2="750" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38B865"/>
-      <stop offset="45%" stop-color="#4EA2C6"/>
-      <stop offset="100%" stop-color="#9572F7"/>
-    </linearGradient>
-    <filter id="cardShadow" x="56" y="68" width="912" height="912" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#09090B" flood-opacity="0.14"/>
+    <filter id="forkShadow" x="250" y="200" width="524" height="660" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#0F172A" flood-opacity="0.16" />
     </filter>
   </defs>
-
-  <rect
-    x="100"
-    y="100"
-    width="824"
-    height="824"
-    rx="186"
-    fill="url(#bgGrad)"
-    stroke="#E4E4E7"
-    stroke-width="8"
-    filter="url(#cardShadow)"
-  />
-
-  <path
-    d="M512 452C512 574 660 574 660 692V764"
-    stroke="url(#branchGrad)"
-    stroke-width="94"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
-  <path
-    d="M512 268V452C512 574 364 574 364 692V764"
-    stroke="#38B865"
-    stroke-width="94"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bgGrad)" />
+  <g filter="url(#forkShadow)" stroke="#FFFFFF" stroke-width="94" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M512 268V452" />
+    <path d="M512 452C512 574 364 574 364 692V764" />
+    <path d="M512 452C512 574 660 574 660 692V764" />
+  </g>
 </svg>
