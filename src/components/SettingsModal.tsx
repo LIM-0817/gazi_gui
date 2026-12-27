@@ -42,11 +42,11 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
-  const providers: Array<{ id: LLMProvider; title: string; badge: string }> = [
-    { id: 'openai', title: 'OpenAI / Compatible', badge: 'GPT-4.1 · GPT-4o · Ollama' },
-    { id: 'anthropic', title: 'Anthropic Claude', badge: 'Claude Sonnet 4 · 3.7' },
-    { id: 'gemini', title: 'Google Gemini', badge: 'Gemini 2.5 Pro · Flash' },
-    { id: 'demo', title: 'Demo Simulator', badge: 'Offline context isolation demo' },
+  const providers: Array<{ id: LLMProvider; title: string }> = [
+    { id: 'openai', title: 'OpenAI / Compatible' },
+    { id: 'anthropic', title: 'Anthropic Claude' },
+    { id: 'gemini', title: 'Google Gemini' },
+    { id: 'demo', title: 'Demo Simulator' },
   ];
 
   const themeOptions: Array<{ id: ThemeMode; label: string; icon: React.ReactNode }> = [
@@ -127,16 +127,13 @@ export const SettingsModal: React.FC = () => {
                       updateSettings({ activeProvider: p.id });
                       setTestState({ status: 'idle' });
                     }}
-                    className={`text-left p-3 rounded-xl border transition-all flex items-start justify-between ${
+                    className={`text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between ${
                       selected
                         ? 'bg-sage-surface border-ink text-ink'
                         : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
                     }`}
                   >
-                    <div>
-                      <div className="text-xs font-semibold">{p.title}</div>
-                      <div className="text-[11px] opacity-75 mt-0.5">{p.badge}</div>
-                    </div>
+                    <div className="text-xs font-semibold">{p.title}</div>
                     {selected && <Check className="w-4 h-4 text-ink shrink-0" />}
                   </button>
                 );
