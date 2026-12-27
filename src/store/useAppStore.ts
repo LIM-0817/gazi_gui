@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import {
   fetchProviderModels,
+  generateChatTitle,
   getProviderCredentialFingerprint,
   isProviderConfigured,
   streamLLMResponse,
@@ -1003,7 +1004,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       .filter((t) => t.threadId === threadId)
       .sort((a, b) => a.index - b.index);
 
-    // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 업데이트
+    // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 요약 업데이트
+    let pendingTitleAutoUpdate: { fallbackTitle: string; isRoot: boolean } | null = null;
     if (threadTurns.length === 0) {
       const autoTitle = summarizeTitle(displayPrompt);
       if (
@@ -1018,6 +1020,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await get().renameThread(threadId, autoTitle);
         if (thread.parentThreadId === null) {
           await get().renameWorkspace(thread.workspaceId, autoTitle);
+          pendingTitleAutoUpdate = { fallbackTitle: autoTitle, isRoot: true };
         }
       }
     }
@@ -1027,6 +1030,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     const settings = get().settings;
     const provider = settings.activeProvider;
     const modelId = get().getActiveModelId(provider);
+
+    if (pendingTitleAutoUpdate?.isRoot && provider !== 'demo') {
+      const { fallbackTitle } = pendingTitleAutoUpdate;
+      const targetWsId = thread.workspaceId;
+      void generateChatTitle({
+        userPrompt: displayPrompt,
+        settings,
+        provider,
+        modelId,
+      }).then(async (generated) => {
+        if (!generated || generated === fallbackTitle) return;
+        const currentWs = get().workspaces.find((w) => w.id === targetWsId);
+        // Respect manual user rename if it happened while title was generating
+        if (currentWs && currentWs.title !== fallbackTitle) return;
+        await get().renameWorkspace(targetWsId, generated);
+        await get().renameThread(threadId, generated);
+      });
+    }
 
     const messages: ChatMessagePayload[] = [];
     if (settings.systemPrompt.trim()) {
@@ -1449,9 +1470,36 @@ export const useAppStore = create<AppState>((set, get) => ({
 }));
 
 export function summarizeTitle(text: string): string {
-  const cleaned = text.replace(/\s+/g, ' ').trim();
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) ?? '';
+  let cleaned = firstLine
+    .replace(/[`*_#>\[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
   if (!cleaned) return 'New Chat';
-  return cleaned.length > 44 ? cleaned.slice(0, 44).trimEnd() : cleaned;
+
+  // Strip common conversational filler prefixes/suffixes for cleaner immediate titles
+  cleaned = cleaned
+    .replace(/^(혹시|저기|안녕|안녕하세요|질문 있는데|궁금한 게 있는데|그냥)\s+/i, '')
+    .replace(
+      /^(can you|could you|please|how do i|how to|what is|what are|explain|tell me about)\s+/i,
+      ''
+    )
+    .replace(
+      /\s*(에\s*대해(서)?\s*)?(좀\s*)?(알려\s*줘|알려주세요|설명해\s*줘|설명해주세요|정리해\s*줘|정리해주세요|추천해\s*줘|추천해주세요|비교해\s*줘|비교해주세요|어떻게\s*해\??|뭐야\??|인가요\??|할 수 있나\??|궁금해|부탁해)\s*[?!.]*$/i,
+      ''
+    )
+    .replace(/[?!.]+$/, '')
+    .trim();
+
+  if (!cleaned) {
+    cleaned = firstLine.replace(/\s+/g, ' ').trim();
+  }
+  return cleaned.length > 34 ? cleaned.slice(0, 34).trimEnd() : cleaned;
 }
 
 /**

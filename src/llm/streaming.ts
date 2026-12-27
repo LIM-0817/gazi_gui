@@ -549,3 +549,76 @@ export async function summarizeBranchForMerge(opts: {
     onDelta,
   });
 }
+
+function sanitizeGeneratedTitle(raw: string): string {
+  // Strip <think>...</think> blocks emitted by reasoning models (e.g., Qwen3, DeepSeek-R1)
+  let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  // If an unclosed <think> tag remains, discard it
+  if (text.toLowerCase().includes('<think>')) {
+    text = text.replace(/<think>[\s\S]*/gi, '').trim();
+  }
+  // Take first non-empty line
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0) ?? '';
+
+  const cleaned = firstLine
+    .replace(/^(title|제목)\s*[:：-]\s*/i, '')
+    .replace(/^["'`“”‘’*#\-•\s]+/, '')
+    .replace(/["'`“”‘’*.?!:;]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return '';
+  return cleaned.length > 40 ? cleaned.slice(0, 40).trimEnd() : cleaned;
+}
+
+/**
+ * Generates a concise sidebar title summarizing the user's first prompt.
+ */
+export async function generateChatTitle(opts: {
+  userPrompt: string;
+  settings: ProviderSettings;
+  provider: LLMProvider;
+  modelId: string;
+}): Promise<string | null> {
+  const { userPrompt, settings, provider, modelId } = opts;
+  if (provider === 'demo' || !isProviderConfigured(provider, settings)) {
+    return null;
+  }
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  let rawOutput = '';
+
+  try {
+    await streamLLMResponse({
+      provider,
+      modelId,
+      settings,
+      signal: ctrl.signal,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'Summarize the user message into a concise chat title (2 to 5 words, max 32 characters). Match the language of the user message. Output ONLY the plain title with no quotes, no markdown, no reasoning, and no trailing punctuation.',
+        },
+        {
+          role: 'user',
+          content: userPrompt.slice(0, 600),
+        },
+      ],
+      onDelta: (delta) => {
+        rawOutput += delta;
+      },
+    });
+    const title = sanitizeGeneratedTitle(rawOutput);
+    return title || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
