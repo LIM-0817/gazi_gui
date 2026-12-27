@@ -576,22 +576,40 @@ function sanitizeGeneratedTitle(raw: string): string {
 }
 
 /**
- * Generates a concise sidebar title summarizing the user's first prompt.
+ * Generates a concise sidebar title summarizing the user's first prompt (and optional reply snippet).
  */
 export async function generateChatTitle(opts: {
   userPrompt: string;
+  assistantSnippet?: string;
   settings: ProviderSettings;
   provider: LLMProvider;
   modelId: string;
 }): Promise<string | null> {
-  const { userPrompt, settings, provider, modelId } = opts;
+  const { userPrompt, assistantSnippet, settings, provider, modelId } = opts;
   if (provider === 'demo' || !isProviderConfigured(provider, settings)) {
     return null;
   }
 
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 12000);
+  const timer = setTimeout(() => ctrl.abort(), 30000);
   let rawOutput = '';
+
+  const isQwen3 = modelId.toLowerCase().includes('qwen3');
+  const snippet = assistantSnippet
+    ? assistantSnippet
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 240)
+    : '';
+
+  const userContent = [
+    `User question: ${userPrompt.slice(0, 500)}`,
+    snippet ? `Assistant summary: ${snippet}` : '',
+    isQwen3 ? '/no_think' : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   try {
     await streamLLMResponse({
@@ -603,11 +621,11 @@ export async function generateChatTitle(opts: {
         {
           role: 'system',
           content:
-            'Summarize the user message into a concise chat title (2 to 5 words, max 32 characters). Match the language of the user message. Output ONLY the plain title with no quotes, no markdown, no reasoning, and no trailing punctuation.',
+            'Create a short, concise chat title (2 to 5 words, max 30 characters) that summarizes the topic of the conversation. Do NOT copy the question verbatim. Match the language of the user question (Korean if Korean, English if English). Output ONLY the plain title with no quotes, no markdown, and no trailing punctuation.',
         },
         {
           role: 'user',
-          content: userPrompt.slice(0, 600),
+          content: userContent,
         },
       ],
       onDelta: (delta) => {
@@ -617,7 +635,8 @@ export async function generateChatTitle(opts: {
     const title = sanitizeGeneratedTitle(rawOutput);
     return title || null;
   } catch {
-    return null;
+    const partial = sanitizeGeneratedTitle(rawOutput);
+    return partial || null;
   } finally {
     clearTimeout(timer);
   }

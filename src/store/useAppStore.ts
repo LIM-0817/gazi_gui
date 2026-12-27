@@ -1004,49 +1004,35 @@ export const useAppStore = create<AppState>((set, get) => ({
       .filter((t) => t.threadId === threadId)
       .sort((a, b) => a.index - b.index);
 
-    // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 요약 업데이트
-    let pendingTitleAutoUpdate: { fallbackTitle: string; isRoot: boolean } | null = null;
-    if (threadTurns.length === 0) {
-      const autoTitle = summarizeTitle(displayPrompt);
-      if (
-        thread.title.startsWith('새 대화') ||
-        thread.title.startsWith('New Chat') ||
-        thread.title === 'Child branch' ||
-        thread.title === 'main' ||
-        thread.title === '새 독립 스레드' ||
-        thread.title === '하위 분기 스레드' ||
-        thread.title === '메인 스레드'
-      ) {
-        await get().renameThread(threadId, autoTitle);
-        if (thread.parentThreadId === null) {
-          await get().renameWorkspace(thread.workspaceId, autoTitle);
-          pendingTitleAutoUpdate = { fallbackTitle: autoTitle, isRoot: true };
-        }
-      }
-    }
-
     const report = get().buildContextReport(threadId);
     if (!report || report.ownTurns.length !== threadTurns.length) return contextChanged();
     const settings = get().settings;
     const provider = settings.activeProvider;
     const modelId = get().getActiveModelId(provider);
 
-    if (pendingTitleAutoUpdate?.isRoot && provider !== 'demo') {
-      const { fallbackTitle } = pendingTitleAutoUpdate;
-      const targetWsId = thread.workspaceId;
-      void generateChatTitle({
-        userPrompt: displayPrompt,
-        settings,
-        provider,
-        modelId,
-      }).then(async (generated) => {
-        if (!generated || generated === fallbackTitle) return;
-        const currentWs = get().workspaces.find((w) => w.id === targetWsId);
-        // Respect manual user rename if it happened while title was generating
-        if (currentWs && currentWs.title !== fallbackTitle) return;
-        await get().renameWorkspace(targetWsId, generated);
-        await get().renameThread(threadId, generated);
-      });
+    // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 요약 업데이트 대상 판별
+    const isDefaultTitle =
+      thread.title.startsWith('새 대화') ||
+      thread.title.startsWith('New Chat') ||
+      thread.title === 'Child branch' ||
+      thread.title === 'main' ||
+      thread.title === '새 독립 스레드' ||
+      thread.title === '하위 분기 스레드' ||
+      thread.title === '메인 스레드';
+
+    const shouldAutoSummarizeRoot =
+      threadTurns.length === 0 && thread.parentThreadId === null && isDefaultTitle;
+    const initialWsTitleBeforeSend =
+      get().workspaces.find((w) => w.id === thread.workspaceId)?.title ?? thread.title;
+
+    if (threadTurns.length === 0 && isDefaultTitle) {
+      if (!shouldAutoSummarizeRoot || provider === 'demo') {
+        const fallbackTitle = summarizeTitle(displayPrompt);
+        await get().renameThread(threadId, fallbackTitle);
+        if (thread.parentThreadId === null) {
+          await get().renameWorkspace(thread.workspaceId, fallbackTitle);
+        }
+      }
     }
 
     const messages: ChatMessagePayload[] = [];
@@ -1146,6 +1132,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           t.id === newTurn.id ? { ...t, assistantResponse: accumulated, status: 'done' } : t
         ),
       }));
+
+      // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (Ollama 등 단일 동시성 로컬 LLM 큐 충돌 방지)
+      if (shouldAutoSummarizeRoot && provider !== 'demo') {
+        const targetWsId = thread.workspaceId;
+        void generateChatTitle({
+          userPrompt: displayPrompt,
+          assistantSnippet: accumulated,
+          settings,
+          provider,
+          modelId,
+        }).then(async (generated) => {
+          const finalTitle = generated || summarizeTitle(displayPrompt);
+          const currentWs = get().workspaces.find((w) => w.id === targetWsId);
+          // 사용자가 수동으로 이름을 바꾼 경우 덮어쓰지 않음
+          if (currentWs && currentWs.title !== initialWsTitleBeforeSend) return;
+          await get().renameWorkspace(targetWsId, finalTitle);
+          await get().renameThread(threadId, finalTitle);
+        });
+      }
     } catch (err) {
       const errorMessage = controller.signal.aborted ? 'Generation stopped.'
         : err instanceof Error ? err.message : String(err);
