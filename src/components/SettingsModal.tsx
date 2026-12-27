@@ -168,17 +168,32 @@ export const SettingsModal: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-medium text-ink">Base URL</label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      updateSettings({
-                        openaiBaseUrl: 'http://localhost:11434/v1',
-                      })
-                    }
-                    className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
-                  >
-                    Use local Ollama
-                  </button>
+                  <div className="flex items-center gap-2.5">
+                    {settings.openaiBaseUrl.trim() !== 'https://api.openai.com/v1' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateSettings({
+                            openaiBaseUrl: 'https://api.openai.com/v1',
+                          })
+                        }
+                        className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateSettings({
+                          openaiBaseUrl: 'http://localhost:11434/v1',
+                        })
+                      }
+                      className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
+                    >
+                      Use local Ollama
+                    </button>
+                  </div>
                 </div>
                 <input
                   type="text"

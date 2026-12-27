@@ -15,7 +15,7 @@ import {
 import type { ContextAttachment, LLMProvider } from '../types';
 import { isIMEComposing } from '../utils/ime';
 import { useAppStore } from '../store/useAppStore';
-import { isProviderConfigured, PROVIDER_MODELS } from '../llm/streaming';
+import { isLocalOpenAIEndpoint, isProviderConfigured, PROVIDER_MODELS } from '../llm/streaming';
 
 const IGNORED_SEGMENTS = new Set([
   'node_modules',
@@ -213,6 +213,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     for (const provider of remoteProviders) {
       if (!isProviderConfigured(provider, settings)) continue;
       const fetched = providerModels[provider];
+
+      if (provider === 'openai' && isLocalOpenAIEndpoint(settings)) {
+        if (!fetched || fetched.length === 0) continue;
+        groups.push({
+          provider,
+          label: 'Local LLM',
+          models: fetched,
+        });
+        continue;
+      }
+
       const baseList = fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[provider].models;
       const currentSaved =
         provider === 'openai'
@@ -221,7 +232,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           ? settings.anthropicModel.trim()
           : settings.geminiModel.trim();
       const merged =
-        currentSaved && !baseList.includes(currentSaved)
+        currentSaved && !baseList.includes(currentSaved) && currentSaved !== 'llama3.2'
           ? [currentSaved, ...baseList]
           : baseList;
       groups.push({
@@ -233,9 +244,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     return groups;
   }, [settings, providerModels]);
 
-  const effectiveProvider: LLMProvider = isProviderConfigured(settings.activeProvider, settings)
-    ? settings.activeProvider
-    : 'demo';
+  const isActiveLocalReachable =
+    settings.activeProvider !== 'openai' ||
+    !isLocalOpenAIEndpoint(settings) ||
+    Boolean(providerModels.openai && providerModels.openai.length > 0);
+
+  const effectiveProvider: LLMProvider =
+    isProviderConfigured(settings.activeProvider, settings) && isActiveLocalReachable
+      ? settings.activeProvider
+      : 'demo';
 
   const activeModelDisplay = useMemo(() => {
     if (effectiveProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';

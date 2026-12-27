@@ -38,6 +38,11 @@ export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: strin
   },
 };
 
+export function isLocalOpenAIEndpoint(settings: ProviderSettings): boolean {
+  const baseUrl = settings.openaiBaseUrl.trim();
+  return Boolean(baseUrl) && !baseUrl.includes('api.openai.com') && !settings.openaiApiKey.trim();
+}
+
 export function isProviderConfigured(provider: LLMProvider, settings: ProviderSettings): boolean {
   if (provider === 'demo') return true;
   if (provider === 'openai') {
@@ -132,6 +137,9 @@ export async function fetchProviderModels(
         .map((item) => item.id);
 
       const deduped = Array.from(new Set(filtered));
+      if (!isOfficialOpenAI) {
+        return deduped.slice(0, 40);
+      }
       return deduped.length > 0 ? deduped.slice(0, 40) : PROVIDER_MODELS.openai.models;
     }
 
@@ -180,7 +188,14 @@ export async function fetchProviderModels(
     }
 
     return [];
-  } catch {
+  } catch (err) {
+    if (provider === 'openai' && isLocalOpenAIEndpoint(settings)) {
+      return [];
+    }
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('HTTP 401') || msg.includes('HTTP 403')) {
+      return [];
+    }
     return PROVIDER_MODELS[provider].models;
   } finally {
     clearTimeout(timer);
