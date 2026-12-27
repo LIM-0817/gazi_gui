@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  ArrowRight,
   ChevronDown,
   ChevronUp,
   Columns2,
@@ -225,8 +226,35 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     });
   };
 
+  const renderBranchLink = (branchName: string, targetId?: string) => {
+    const canNavigate = Boolean(targetId && branchMetaById.has(targetId));
+    if (!canNavigate || !targetId) {
+      return <span className="font-branch text-[13px]">{branchName}</span>;
+    }
+    const isCurrent = targetId === thread.id;
+    return (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          if (!isCurrent) {
+            setActiveThreadId(targetId);
+          }
+        }}
+        title={isCurrent ? branchName : `Switch to ${branchName}`}
+        className={`font-branch text-[13px] rounded px-1 -mx-1 transition-colors ${
+          isCurrent
+            ? 'cursor-default'
+            : 'cursor-pointer hover:underline underline-offset-2 hover:bg-sage-surface/70'
+        }`}
+      >
+        {branchName}
+      </button>
+    );
+  };
+
   /**
-   * Renders "Branched: branch-2 -> branch-3" using the COUNTERPART branch's color:
+   * Renders "Branched: branch-2 → branch-3" using the COUNTERPART branch's color:
    * - In branch-2 (parent) window -> uses branch-3's color
    * - In branch-3 (child) window  -> uses branch-2's color
    */
@@ -234,7 +262,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     key: string,
     fromBranchName: string,
     toBranchName: string,
-    accentColor: string
+    accentColor: string,
+    fromThreadId?: string,
+    toThreadId?: string
   ) => (
     <section
       key={key}
@@ -246,18 +276,18 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
         className="flex items-center gap-2 text-xs font-medium"
       >
         <GitBranch className="w-3.5 h-3.5 shrink-0" />
-        <span>
-          Branched:{' '}
-          <span className="font-branch text-[13px]">
-            {fromBranchName} {'->'} {toBranchName}
-          </span>
+        <span className="inline-flex items-center gap-1.5 flex-wrap">
+          <span>Branched:</span>
+          {renderBranchLink(fromBranchName, fromThreadId)}
+          <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          {renderBranchLink(toBranchName, toThreadId)}
         </span>
       </div>
     </section>
   );
 
   /**
-   * Renders "Merged: branch-3 -> branch-2" + collapsible Conclusion toggle
+   * Renders "Merged: branch-3 → branch-2" + collapsible Conclusion toggle
    * using the COUNTERPART branch's color:
    * - In branch-2 (target/parent) window -> uses branch-3's color
    * - In branch-3 (source/child) window  -> uses branch-2's color
@@ -293,11 +323,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           className="flex items-center gap-2 text-xs font-medium"
         >
           <GitMerge className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            Merged:{' '}
-            <span className="font-branch text-[13px]">
-              {sourceBranchName} {'->'} {targetBranchName}
-            </span>
+          <span className="inline-flex items-center gap-1.5 flex-wrap">
+            <span>Merged:</span>
+            {renderBranchLink(sourceBranchName, turn.mergedFromThreadId)}
+            <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            {renderBranchLink(targetBranchName, turn.threadId)}
           </span>
           {allowContextMenu && turn.excludedFromContext && (
             <span className="text-muted-light font-normal">· Excluded from context</span>
@@ -363,7 +393,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           `fork_out_${ev.child.id}`,
           currentBranchName,
           childMeta?.name ?? 'branch',
-          childMeta?.color ?? LANE_COLORS[1]
+          childMeta?.color ?? LANE_COLORS[1],
+          thread.id,
+          ev.child.id
         );
       }
       // Viewing source child (e.g. branch-3), merged into target parent (e.g. branch-2) -> use target parent's color!
@@ -547,13 +579,15 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       {/* Scrollable Open Reading Stream */}
       <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-8 py-8">
         <div className="max-w-2xl mx-auto flex flex-col gap-8">
-          {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 -> branch-3 in parent's color */}
+          {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 → branch-3 in parent's color */}
           {parentThread &&
             renderBranchLog(
               `fork_in_${thread.id}`,
               parentMeta?.name ?? 'main',
               currentBranchName,
-              parentMeta?.color ?? LANE_COLORS[0]
+              parentMeta?.color ?? LANE_COLORS[0],
+              parentThread.id,
+              thread.id
             )}
 
           {/* Any child forks created when this thread had no turns */}
@@ -563,7 +597,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               `fork_out_init_${child.id}`,
               currentBranchName,
               childMeta?.name ?? 'branch',
-              childMeta?.color ?? LANE_COLORS[1]
+              childMeta?.color ?? LANE_COLORS[1],
+              thread.id,
+              child.id
             );
           })}
 
