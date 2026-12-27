@@ -16,6 +16,7 @@ import type { ContextAttachment, LLMProvider } from '../types';
 import { isIMEComposing } from '../utils/ime';
 import { useAppStore } from '../store/useAppStore';
 import { isLocalOpenAIEndpoint, isProviderConfigured, PROVIDER_MODELS } from '../llm/streaming';
+import { ModelBrandIcon } from './ModelBrandIcon';
 
 const IGNORED_SEGMENTS = new Set([
   'node_modules',
@@ -631,12 +632,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               }}
               title="Select model"
               aria-label="Select model"
-              className={`h-6 max-w-[200px] px-2.5 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`h-6 max-w-[216px] px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                 isModelPickerOpen
                   ? 'bg-sage-surface border-muted text-ink'
                   : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
               }`}
             >
+              <ModelBrandIcon
+                provider={effectiveProvider}
+                modelId={activeModelDisplay}
+                className="w-3.5 h-3.5 shrink-0"
+              />
               <span className="truncate">{activeModelDisplay}</span>
               <ChevronDown
                 className={`w-3 h-3 text-muted shrink-0 transition-transform ${
@@ -692,7 +698,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                                   : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
                               }`}
                             >
-                              <span className="truncate">{modelId}</span>
+                              <span className="flex items-center gap-2 min-w-0">
+                                <ModelBrandIcon
+                                  provider={group.provider}
+                                  modelId={modelId}
+                                  className="w-3.5 h-3.5 shrink-0"
+                                />
+                                <span className="truncate">{modelId}</span>
+                              </span>
                               {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
                             </button>
                           );
@@ -716,7 +729,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                         : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
                     }`}
                   >
-                    <span className="truncate">Demo Simulator</span>
+                    <span className="flex items-center gap-2 min-w-0">
+                      <ModelBrandIcon
+                        provider="demo"
+                        modelId="demo"
+                        className="w-3.5 h-3.5 shrink-0"
+                      />
+                      <span className="truncate">Demo Simulator</span>
+                    </span>
                     {effectiveProvider === 'demo' && (
                       <Check className="w-3.5 h-3.5 text-ink shrink-0" />
                     )}
