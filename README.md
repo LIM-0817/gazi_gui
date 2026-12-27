@@ -15,6 +15,7 @@
   <img src="https://img.shields.io/badge/React_Flow-v12-FF0072?style=flat-square" alt="React Flow v12" />
   <img src="https://img.shields.io/badge/Tailwind_CSS-v4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white" alt="Tailwind CSS v4" />
   <img src="https://img.shields.io/badge/BYOK-OpenAI_%7C_Anthropic_%7C_Gemini-38B865?style=flat-square" alt="BYOK" />
+  <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 License" />
 </p>
 
 <br />
@@ -217,3 +218,10 @@ gazi_gui/
         ├── branchIdentity.ts    # Branch colors, labels & numbering
         └── layout.ts            # Top-down Git swimlane auto-layout
 ```
+
+---
+
+## License
+
+GaziGUI is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. See [LICENSE](LICENSE) for full details.
+

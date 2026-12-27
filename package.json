@@ -3,6 +3,7 @@
   "productName": "GaziGUI",
   "description": "GaziGUI — Context-isolated non-linear branching LLM workspace",
   "author": "LIM-0817",
+  "license": "AGPL-3.0-only",
   "private": true,
   "version": "0.1.0",
   "type": "module",
