@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { PROVIDER_MODELS, testLLMConnection } from '../llm/streaming';
+import { testLLMConnection } from '../llm/streaming';
 import type { LLMProvider, ThemeMode } from '../types';
 
 export const SettingsModal: React.FC = () => {
@@ -165,46 +165,28 @@ export const SettingsModal: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-ink mb-1">Model ID</label>
-                  <input
-                    list="openai-models"
-                    value={settings.openaiModel}
-                    onChange={(e) => updateSettings({ openaiModel: e.target.value })}
-                    placeholder="gpt-4.1-mini"
-                    className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
-                  />
-                  <datalist id="openai-models">
-                    {PROVIDER_MODELS.openai.models.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-medium text-ink">Base URL</label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateSettings({
+                        openaiBaseUrl: 'http://localhost:11434/v1',
+                      })
+                    }
+                    className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
+                  >
+                    Use local Ollama
+                  </button>
                 </div>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-medium text-ink">Base URL</label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        updateSettings({
-                          openaiBaseUrl: 'http://localhost:11434/v1',
-                          openaiModel: 'llama3.2',
-                        })
-                      }
-                      className="text-[10px] text-muted hover:text-ink underline underline-offset-2"
-                    >
-                      Use local Ollama
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={settings.openaiBaseUrl}
-                    onChange={(e) => updateSettings({ openaiBaseUrl: e.target.value })}
-                    placeholder="https://api.openai.com/v1"
-                    className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
-                  />
-                </div>
+                <input
+                  type="text"
+                  value={settings.openaiBaseUrl}
+                  onChange={(e) => updateSettings({ openaiBaseUrl: e.target.value })}
+                  placeholder="https://api.openai.com/v1"
+                  className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
+                />
               </div>
             </div>
           )}
@@ -231,21 +213,6 @@ export const SettingsModal: React.FC = () => {
                   className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
               </div>
-              <div>
-                <label className="block text-xs font-medium text-ink mb-1">Claude Model ID</label>
-                <input
-                  list="anthropic-models"
-                  value={settings.anthropicModel}
-                  onChange={(e) => updateSettings({ anthropicModel: e.target.value })}
-                  placeholder="claude-sonnet-4-20250514"
-                  className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
-                />
-                <datalist id="anthropic-models">
-                  {PROVIDER_MODELS.anthropic.models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
-              </div>
             </div>
           )}
 
@@ -270,21 +237,6 @@ export const SettingsModal: React.FC = () => {
                   placeholder="AIzaSy"
                   className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-ink mb-1">Gemini Model ID</label>
-                <input
-                  list="gemini-models"
-                  value={settings.geminiModel}
-                  onChange={(e) => updateSettings({ geminiModel: e.target.value })}
-                  placeholder="gemini-2.5-flash"
-                  className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-2 text-xs text-ink focus:outline-none focus:border-ink"
-                />
-                <datalist id="gemini-models">
-                  {PROVIDER_MODELS.gemini.models.map((m) => (
-                    <option key={m} value={m} />
-                  ))}
-                </datalist>
               </div>
             </div>
           )}
