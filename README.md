@@ -126,6 +126,10 @@ Switch seamlessly between the 2D Canvas and a distraction-free Focus Chat paired
 
 ## Getting Started
 
+### Download macOS App
+
+Download the latest Apple Silicon installer from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (`GaziGUI-0.1.0-arm64.dmg`) and drag **GaziGUI** into your Applications folder.
+
 ### Prerequisites
 
 - **Node.js 20+** and **npm**
@@ -136,35 +140,6 @@ Switch seamlessly between the 2D Canvas and a distraction-free Focus Chat paired
 git clone https://github.com/LIM-0817/gazi_gui.git
 cd gazi_gui
 npm install
-```
-
-### 2. Run in Browser (Web Dev Mode)
-
-```bash
-npm run dev
-```
-
-Open `http://localhost:5173` in your browser.
-
-### 3. Run as Desktop App (Electron)
-
-```bash
-# Development mode (connects to Vite dev server)
-npm run dev
-npm run electron:dev
-
-# Or build & launch production Electron bundle
-npm run electron:start
-```
-
-### 4. Build macOS `.app` & `.dmg`
-
-```bash
-# Build .app directory only
-npm run app:dir
-
-# Build distributable macOS .app and .dmg in release/
-npm run app:build
 ```
 
 ---

@@ -82,13 +82,27 @@ const DEFAULT_SETTINGS: ProviderSettings = {
     'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
 };
 
+function sanitizeActiveProvider(settings: ProviderSettings): ProviderSettings {
+  if (settings.activeProvider === 'demo' || isProviderConfigured(settings.activeProvider, settings)) {
+    return settings;
+  }
+  const fallback: LLMProvider = isProviderConfigured('openai', settings)
+    ? 'openai'
+    : isProviderConfigured('anthropic', settings)
+    ? 'anthropic'
+    : isProviderConfigured('gemini', settings)
+    ? 'gemini'
+    : 'demo';
+  return { ...settings, activeProvider: fallback };
+}
+
 function loadSettings(): ProviderSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (!raw) return sanitizeActiveProvider(DEFAULT_SETTINGS);
+    return sanitizeActiveProvider({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) });
   } catch {
-    return DEFAULT_SETTINGS;
+    return sanitizeActiveProvider(DEFAULT_SETTINGS);
   }
 }
 
@@ -554,10 +568,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
   setSettingsOpen: (open) => {
-    set({ isSettingsOpen: open });
     if (!open) {
+      const sanitized = sanitizeActiveProvider(get().settings);
+      if (sanitized.activeProvider !== get().settings.activeProvider) {
+        saveSettingsToStorage(sanitized);
+        set({ settings: sanitized, isSettingsOpen: false });
+      } else {
+        set({ isSettingsOpen: false });
+      }
       void get().refreshAvailableModels(false);
+      return;
     }
+    set({ isSettingsOpen: true });
   },
   setSearchOpen: (open) => set({ isSearchOpen: open }),
   setContextInspectorOpen: (open, split = false) => set({ isContextInspectorOpen: open, inspectSplit: split }),

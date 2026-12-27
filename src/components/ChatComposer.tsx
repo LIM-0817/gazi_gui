@@ -233,14 +233,18 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     return groups;
   }, [settings, providerModels]);
 
+  const effectiveProvider: LLMProvider = isProviderConfigured(settings.activeProvider, settings)
+    ? settings.activeProvider
+    : 'demo';
+
   const activeModelDisplay = useMemo(() => {
-    if (settings.activeProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
-    if (settings.activeProvider === 'anthropic') {
+    if (effectiveProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
+    if (effectiveProvider === 'anthropic') {
       return settings.anthropicModel || 'claude-sonnet-4-20250514';
     }
-    if (settings.activeProvider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
+    if (effectiveProvider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
     return 'Demo';
-  }, [settings]);
+  }, [effectiveProvider, settings]);
 
   const isAnyModelLoading = Boolean(
     loadingProviderModels.openai || loadingProviderModels.anthropic || loadingProviderModels.gemini
@@ -658,7 +662,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                         </div>
                         {group.models.map((modelId) => {
                           const isSelected =
-                            settings.activeProvider === group.provider &&
+                            effectiveProvider === group.provider &&
                             activeModelDisplay === modelId;
                           return (
                             <button
@@ -690,13 +694,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                     type="button"
                     onClick={() => handleSelectModel('demo', 'context-isolation-simulator')}
                     className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
-                      settings.activeProvider === 'demo'
+                      effectiveProvider === 'demo'
                         ? 'bg-sage-surface text-ink font-medium'
                         : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
                     }`}
                   >
                     <span className="truncate">Demo Simulator</span>
-                    {settings.activeProvider === 'demo' && (
+                    {effectiveProvider === 'demo' && (
                       <Check className="w-3.5 h-3.5 text-ink shrink-0" />
                     )}
                   </button>
