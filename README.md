@@ -130,7 +130,7 @@ Switch seamlessly between the 2D Canvas and a distraction-free Focus Chat paired
 1. Download **`GaziGUI-0.1.0-arm64.dmg`** from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
-   - *(If macOS shows an unidentified developer notice on first launch, right-click `GaziGUI.app` and select **Open**.)*
+   - *(Since GaziGUI is an open-source app signed with a local ad-hoc signature rather than a paid Apple notarization certificate, macOS Gatekeeper may show a warning on first launch. Open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/GaziGUI.app` once in Terminal.)*
 4. Start chatting immediately in **Demo** mode, or open **Settings** in the bottom-left sidebar to register your API key and pick any available model from the composer toggle.
 
 ---
