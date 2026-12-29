@@ -66,6 +66,7 @@ const CLAUDE_CLI_MODELS = [
 
 const BUILTIN_SLASH_COMMANDS = {
   'codex-cli': [
+    { command: '/resume', description: 'Resume a previous session from this workspace', takesArgs: false },
     { command: '/review', description: 'Run Codex repository review for bugs, risks, and regressions', takesArgs: true },
     { command: '/plan', description: 'Inspect codebase and propose an implementation plan first', takesArgs: true },
     { command: '/init', description: 'Generate starter AGENTS.md instructions for this workspace', takesArgs: false },
@@ -74,6 +75,7 @@ const BUILTIN_SLASH_COMMANDS = {
     { command: '/mention', description: 'Focus analysis on specific files or symbols in the workspace', takesArgs: true },
   ],
   'agy-cli': [
+    { command: '/resume', description: 'Resume a previous session from this workspace', takesArgs: false },
     { command: '/plan', description: 'Switch to step-by-step plan mode (--mode plan) before editing', takesArgs: true },
     { command: '/goal', description: 'Thorough autonomous execution until the goal is achieved', takesArgs: true },
     { command: '/boost', description: 'Deep strategic thinking, multiple perspectives, and verification', takesArgs: true },
@@ -84,6 +86,7 @@ const BUILTIN_SLASH_COMMANDS = {
     { command: '/learn', description: 'Persist a workflow convention or lesson for future tasks', takesArgs: true },
   ],
   'claude-cli': [
+    { command: '/resume', description: 'Resume a previous session from this workspace', takesArgs: false },
     { command: '/init', description: 'Initialize repository with a tailored CLAUDE.md guide', takesArgs: false },
     { command: '/review', description: 'Review uncommitted changes and recent code edits', takesArgs: true },
     { command: '/plan', description: 'Draft a step-by-step plan before modifying files', takesArgs: true },
@@ -1450,6 +1453,1351 @@ function abortAllCLIStreams() {
   }
 }
 
+function unwrapGaziPromptText(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return '';
+  const userReqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
+  if (userReqMatch) {
+    text = userReqMatch[1].trim();
+  }
+  const currentReqIdx = text.lastIndexOf('\n[Current User Request]\n');
+  if (currentReqIdx !== -1) {
+    text = text.slice(currentReqIdx + '\n[Current User Request]\n'.length).trim();
+  } else if (text.startsWith('[Isolated Branch Context') || text.startsWith('[Merged Conclusions')) {
+    const altMatch = text.match(/\[Current User Request\]\s*([\s\S]*)$/i);
+    if (altMatch) text = altMatch[1].trim();
+  }
+  if (text.startsWith('[Attached Context]')) {
+    const attachIdx = text.lastIndexOf('\n[User Request]\n');
+    if (attachIdx !== -1) {
+      text = text.slice(attachIdx + '\n[User Request]\n'.length).trim();
+    }
+  }
+  return text;
+}
+
+function summarizeSessionHeading(rawText, fallback = 'Untitled session') {
+  const clean = unwrapGaziPromptText(rawText);
+  const firstLine =
+    clean
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) || '';
+  const stripped = firstLine.replace(/[`*_#>\[\]]/g, '').replace(/\s+/g, ' ').trim();
+  if (!stripped) return fallback;
+  return stripped.length > 84 ? stripped.slice(0, 84).trimEnd() : stripped;
+}
+
+function normalizeLocalWorkspacePath(rawPath) {
+  const home = os.homedir();
+  let p = String(rawPath || '').trim();
+  if (!p || p === '~') {
+    p = home;
+  } else if (p.startsWith('~/')) {
+    p = path.join(home, p.slice(2));
+  }
+  p = p.replace(/\/+$/, '') || '/';
+  try {
+    return fs.realpathSync(p).replace(/\/+$/, '') || '/';
+  } catch {
+    return path.resolve(p).replace(/\/+$/, '') || '/';
+  }
+}
+
+function fileUriToLocalPath(uri) {
+  const str = String(uri || '').trim();
+  if (!str.startsWith('file://')) return str;
+  try {
+    const parsed = new URL(str);
+    return decodeURIComponent(parsed.pathname);
+  } catch {
+    return decodeURIComponent(str.replace(/^file:\/\//, ''));
+  }
+}
+
+function isSyntheticCodexUserText(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  if (
+    t.startsWith('<environment_context>') ||
+    t.startsWith('<permissions instructions>') ||
+    t.startsWith('<collaboration_mode>') ||
+    t.startsWith('<INSTRUCTIONS>') ||
+    t.startsWith('# AGENTS.md instructions') ||
+    t.startsWith('<turn_aborted>') ||
+    t.startsWith('<subagent_notification>')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function extractCodexMessageText(payload, expectedRole) {
+  if (!payload || payload.type !== 'message' || payload.role !== expectedRole) return '';
+  const content = Array.isArray(payload.content) ? payload.content : [];
+  const targetType = expectedRole === 'user' ? 'input_text' : 'output_text';
+  const parts = [];
+  for (const item of content) {
+    if (item && (item.type === targetType || item.type === 'text') && typeof item.text === 'string') {
+      parts.push(item.text);
+    }
+  }
+  const joined = parts.join('\n').trim();
+  if (expectedRole === 'user' && isSyntheticCodexUserText(joined)) {
+    return '';
+  }
+  return expectedRole === 'user' ? unwrapGaziPromptText(joined) : joined;
+}
+
+function extractClaudeUserText(obj) {
+  if (!obj || obj.type !== 'user' || obj.isSidechain || obj.isMeta) return '';
+  const content = obj.message?.content;
+  let raw = '';
+  if (typeof content === 'string') {
+    raw = content.trim();
+  } else if (Array.isArray(content)) {
+    const hasToolResult = content.some((b) => b && b.type === 'tool_result');
+    const textParts = content
+      .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text.trim())
+      .filter(Boolean);
+    if (hasToolResult && textParts.length === 0) return '';
+    raw = textParts.join('\n').trim();
+  }
+  if (!raw) return '';
+  if (
+    raw.startsWith('<command-name>') ||
+    raw.startsWith('<local-command-') ||
+    raw.startsWith('[Request interrupted')
+  ) {
+    return '';
+  }
+  return unwrapGaziPromptText(raw);
+}
+
+function extractClaudeAssistantText(obj) {
+  if (!obj || obj.type !== 'assistant' || obj.isSidechain) return '';
+  const content = obj.message?.content;
+  if (typeof content === 'string') return content.trim();
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+    .map((b) => b.text.trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+}
+
+function walkCodexJsonlFiles(rootDir, maxDepth = 4) {
+  const results = [];
+  const visit = (dir, depth) => {
+    if (depth > maxDepth) return;
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(fullPath, depth + 1);
+      } else if (entry.isFile() && entry.name.endsWith('.jsonl')) {
+        try {
+          const st = fs.statSync(fullPath);
+          results.push({ fullPath, name: entry.name, mtimeMs: st.mtimeMs });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  visit(rootDir, 0);
+  results.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return results;
+}
+
+function listLocalCodexSessions(normTarget, includeAllWorkspaces) {
+  const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
+  const files = walkCodexJsonlFiles(codexRoot, 4).slice(0, 220);
+  const sessions = [];
+
+  for (const file of files) {
+    let raw;
+    try {
+      raw = fs.readFileSync(file.fullPath, 'utf8');
+    } catch {
+      continue;
+    }
+    const lines = raw.split(/\r?\n/);
+    let sessionId = '';
+    let sessionCwd = '';
+    const nameMatch = file.name.match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i);
+    if (nameMatch) sessionId = nameMatch[1];
+
+    // Quick pass on early lines to grab session_meta before full scan
+    for (let i = 0; i < Math.min(lines.length, 15); i++) {
+      const l = lines[i].trim();
+      if (!l.startsWith('{')) continue;
+      try {
+        const obj = JSON.parse(l);
+        if (obj.type === 'session_meta' && obj.payload) {
+          sessionId = obj.payload.session_id || obj.payload.id || sessionId;
+          sessionCwd = obj.payload.cwd || sessionCwd;
+          break;
+        }
+        if (obj.type === 'turn_context' && obj.payload?.cwd && !sessionCwd) {
+          sessionCwd = obj.payload.cwd;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const sameWorkspace = Boolean(sessionCwd) && normalizeLocalWorkspacePath(sessionCwd) === normTarget;
+    if (!includeAllWorkspaces && !sameWorkspace) continue;
+
+    let firstPrompt = '';
+    let lastPrompt = '';
+    let turnCount = 0;
+
+    for (const line of lines) {
+      const l = line.trim();
+      if (!l.startsWith('{')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (!sessionCwd && obj.type === 'turn_context' && obj.payload?.cwd) {
+        sessionCwd = obj.payload.cwd;
+      }
+      if (obj.type === 'response_item' && obj.payload?.role === 'user') {
+        const txt = extractCodexMessageText(obj.payload, 'user');
+        if (txt) {
+          turnCount += 1;
+          if (!firstPrompt) firstPrompt = txt;
+          lastPrompt = txt;
+        }
+      }
+    }
+
+    if (!sessionId || turnCount === 0) continue;
+    const finalSame = Boolean(sessionCwd) && normalizeLocalWorkspacePath(sessionCwd) === normTarget;
+    if (!includeAllWorkspaces && !finalSame) continue;
+
+    sessions.push({
+      sessionId,
+      title: summarizeSessionHeading(firstPrompt, `Session ${sessionId.slice(0, 8)}`),
+      preview: lastPrompt && lastPrompt !== firstPrompt ? summarizeSessionHeading(lastPrompt, '') : undefined,
+      cwd: sessionCwd || undefined,
+      updatedAt: Math.round(file.mtimeMs),
+      turnCount,
+      sameWorkspace: finalSame,
+    });
+    if (sessions.length >= 60) break;
+  }
+
+  return sessions;
+}
+
+function listLocalClaudeSessions(normTarget, includeAllWorkspaces) {
+  const projectsRoot = path.join(os.homedir(), '.claude', 'projects');
+  let projDirs;
+  try {
+    projDirs = fs.readdirSync(projectsRoot, { withFileTypes: true }).filter((d) => d.isDirectory());
+  } catch {
+    return [];
+  }
+
+  const candidateFiles = [];
+  for (const pd of projDirs) {
+    const pdPath = path.join(projectsRoot, pd.name);
+    let entries;
+    try {
+      entries = fs.readdirSync(pdPath, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jsonl') || entry.name.startsWith('agent-')) continue;
+      const fullPath = path.join(pdPath, entry.name);
+      try {
+        const st = fs.statSync(fullPath);
+        candidateFiles.push({
+          fullPath,
+          sessionId: entry.name.slice(0, -6),
+          mtimeMs: st.mtimeMs,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  candidateFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const sessions = [];
+
+  for (const file of candidateFiles.slice(0, 220)) {
+    let raw;
+    try {
+      raw = fs.readFileSync(file.fullPath, 'utf8');
+    } catch {
+      continue;
+    }
+
+    let sessionId = file.sessionId;
+    let sessionCwd = '';
+    let aiTitle = '';
+    let firstPrompt = '';
+    let lastPrompt = '';
+    let turnCount = 0;
+
+    for (const line of raw.split(/\r?\n/)) {
+      const l = line.trim();
+      if (!l.startsWith('{')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (!sessionId && typeof obj.sessionId === 'string') sessionId = obj.sessionId;
+      if (!sessionCwd && typeof obj.cwd === 'string' && obj.cwd.trim()) {
+        sessionCwd = obj.cwd.trim();
+        if (!includeAllWorkspaces && normalizeLocalWorkspacePath(sessionCwd) !== normTarget) {
+          sessionCwd = '__MISMATCH__';
+          break;
+        }
+      }
+      if (obj.type === 'ai-title' && typeof obj.aiTitle === 'string' && obj.aiTitle.trim()) {
+        aiTitle = obj.aiTitle.trim();
+      } else if (obj.type === 'user') {
+        const txt = extractClaudeUserText(obj);
+        if (txt) {
+          turnCount += 1;
+          if (!firstPrompt) firstPrompt = txt;
+          lastPrompt = txt;
+        }
+      }
+    }
+
+    if (sessionCwd === '__MISMATCH__' || !sessionId || (turnCount === 0 && !aiTitle)) continue;
+    const sameWorkspace = Boolean(sessionCwd) && normalizeLocalWorkspacePath(sessionCwd) === normTarget;
+    if (!includeAllWorkspaces && !sameWorkspace) continue;
+
+    sessions.push({
+      sessionId,
+      title: aiTitle || summarizeSessionHeading(firstPrompt, `Session ${sessionId.slice(0, 8)}`),
+      preview: summarizeSessionHeading(lastPrompt || firstPrompt, ''),
+      cwd: sessionCwd || undefined,
+      updatedAt: Math.round(file.mtimeMs),
+      turnCount: turnCount || undefined,
+      sameWorkspace,
+    });
+    if (sessions.length >= 60) break;
+  }
+
+  return sessions;
+}
+
+function readAgyTranscriptTurnsLocal(sessionId) {
+  const logsDir = path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    sessionId,
+    '.system_generated',
+    'logs'
+  );
+  const compactPath = path.join(logsDir, 'transcript.jsonl');
+  if (!fs.existsSync(compactPath)) return [];
+
+  let fullByStep = null;
+  const loadFullMap = () => {
+    if (fullByStep !== null) return fullByStep;
+    fullByStep = new Map();
+    const fullPath = path.join(logsDir, 'transcript_full.jsonl');
+    try {
+      if (fs.existsSync(fullPath)) {
+        const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+        for (const line of lines) {
+          const t = line.trim();
+          if (!t.startsWith('{')) continue;
+          try {
+            const obj = JSON.parse(t);
+            if (typeof obj.step_index === 'number') {
+              fullByStep.set(obj.step_index, obj);
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return fullByStep;
+  };
+
+  const turns = [];
+  let currentTurn = null;
+  const rawLines = fs.readFileSync(compactPath, 'utf8').split(/\r?\n/);
+
+  for (const line of rawLines) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(t);
+    } catch {
+      continue;
+    }
+
+    if (
+      (obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE') &&
+      Array.isArray(obj.truncated_fields) &&
+      obj.truncated_fields.includes('content') &&
+      typeof obj.step_index === 'number'
+    ) {
+      const fullObj = loadFullMap().get(obj.step_index);
+      if (fullObj && typeof fullObj.content === 'string') {
+        obj = fullObj;
+      }
+    }
+
+    if (obj.type === 'USER_INPUT' && typeof obj.content === 'string') {
+      const promptText = unwrapGaziPromptText(obj.content);
+      if (!promptText) continue;
+      if (currentTurn && (currentTurn.assistantParts.length > 0 || currentTurn.userPrompt)) {
+        turns.push({
+          userPrompt: currentTurn.userPrompt,
+          assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+          createdAt: currentTurn.createdAt,
+        });
+      }
+      const ts = obj.created_at ? Date.parse(obj.created_at) : NaN;
+      currentTurn = {
+        userPrompt: promptText,
+        assistantParts: [],
+        createdAt: Number.isFinite(ts) ? ts : undefined,
+      };
+    } else if (
+      obj.type === 'PLANNER_RESPONSE' &&
+      typeof obj.content === 'string' &&
+      obj.content.trim()
+    ) {
+      if (!currentTurn) {
+        const ts = obj.created_at ? Date.parse(obj.created_at) : NaN;
+        currentTurn = {
+          userPrompt: 'Continued conversation',
+          assistantParts: [],
+          createdAt: Number.isFinite(ts) ? ts : undefined,
+        };
+      }
+      currentTurn.assistantParts.push(obj.content.trim());
+    }
+  }
+
+  if (currentTurn && currentTurn.userPrompt) {
+    turns.push({
+      userPrompt: currentTurn.userPrompt,
+      assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+      createdAt: currentTurn.createdAt,
+    });
+  }
+
+  return turns;
+}
+
+function listLocalAgySessions(normTarget, includeAllWorkspaces) {
+  const agyRoot = path.join(os.homedir(), '.gemini', 'antigravity-cli');
+  const convDir = path.join(agyRoot, 'conversations');
+  const summariesDbPath = path.join(agyRoot, 'conversation_summaries.db');
+  const sessions = [];
+  const seenIds = new Set();
+
+  let DatabaseSync = null;
+  try {
+    DatabaseSync = require('node:sqlite').DatabaseSync;
+  } catch {
+    DatabaseSync = null;
+  }
+
+  if (DatabaseSync && fs.existsSync(summariesDbPath)) {
+    let dbConn = null;
+    try {
+      dbConn = new DatabaseSync(summariesDbPath, { open: true, readOnly: true });
+      const stmt = dbConn.prepare(
+        'SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200'
+      );
+      const rows = stmt.all();
+      for (const row of rows) {
+        const cid = String(row.conversation_id || '').trim();
+        if (!cid || Number(row.nesting_depth || 0) > 0 || Number(row.step_count || 0) <= 0) continue;
+        const dbFile = path.join(convDir, `${cid}.db`);
+        if (!fs.existsSync(dbFile)) continue;
+
+        let workspacePaths = [];
+        try {
+          const parsedUris = JSON.parse(String(row.workspace_uris || '[]'));
+          if (Array.isArray(parsedUris)) {
+            workspacePaths = parsedUris.map(fileUriToLocalPath).filter(Boolean);
+          }
+        } catch {
+          workspacePaths = [];
+        }
+
+        const sameWorkspace =
+          workspacePaths.length > 0 &&
+          workspacePaths.some((wp) => normalizeLocalWorkspacePath(wp) === normTarget);
+        if (!includeAllWorkspaces && !sameWorkspace) continue;
+
+        let updatedAt = row.last_modified_time ? Date.parse(String(row.last_modified_time)) : NaN;
+        if (!Number.isFinite(updatedAt)) {
+          try {
+            updatedAt = fs.statSync(dbFile).mtimeMs;
+          } catch {
+            updatedAt = Date.now();
+          }
+        }
+
+        const cleanTitle = String(row.title || '').trim();
+        const cleanPreview = unwrapGaziPromptText(String(row.preview || ''));
+        let transcriptTurns = [];
+        try {
+          transcriptTurns = readAgyTranscriptTurnsLocal(cid);
+        } catch {
+          transcriptTurns = [];
+        }
+        const firstTurnPrompt = transcriptTurns[0]?.userPrompt || '';
+        const heading =
+          cleanTitle ||
+          summarizeSessionHeading(
+            firstTurnPrompt || cleanPreview,
+            `Conversation ${cid.slice(0, 8)}`
+          );
+
+        seenIds.add(cid);
+        sessions.push({
+          sessionId: cid,
+          title: heading,
+          preview: summarizeSessionHeading(
+            transcriptTurns[transcriptTurns.length - 1]?.userPrompt || cleanPreview,
+            ''
+          ),
+          cwd: workspacePaths[0] || undefined,
+          updatedAt: Math.round(updatedAt),
+          turnCount: transcriptTurns.length > 0 ? transcriptTurns.length : undefined,
+          sameWorkspace,
+        });
+        if (sessions.length >= 60) break;
+      }
+    } catch {
+      // fallback below
+    } finally {
+      try {
+        dbConn?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (sessions.length === 0 && fs.existsSync(convDir)) {
+    let entries = [];
+    try {
+      entries = fs
+        .readdirSync(convDir)
+        .filter((f) => f.endsWith('.db'))
+        .map((f) => {
+          const full = path.join(convDir, f);
+          return { cid: f.slice(0, -3), full, mtimeMs: fs.statSync(full).mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, 120);
+    } catch {
+      entries = [];
+    }
+
+    for (const item of entries) {
+      if (seenIds.has(item.cid)) continue;
+      let workspacePath = '';
+      if (DatabaseSync) {
+        let c = null;
+        try {
+          c = new DatabaseSync(item.full, { open: true, readOnly: true });
+          const r = c.prepare("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").get();
+          if (r?.data) {
+            const buf = Buffer.from(r.data);
+            const idx = buf.indexOf('file:///');
+            if (idx > 0) {
+              const strLen = buf[idx - 1];
+              const candidate = buf.subarray(idx, idx + strLen).toString('utf8');
+              if (candidate.startsWith('file:///')) {
+                workspacePath = fileUriToLocalPath(candidate);
+              }
+            }
+          }
+        } catch {
+          // ignore
+        } finally {
+          try {
+            c?.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const sameWorkspace =
+        Boolean(workspacePath) && normalizeLocalWorkspacePath(workspacePath) === normTarget;
+      if (!includeAllWorkspaces && !sameWorkspace) continue;
+
+      const turns = readAgyTranscriptTurnsLocal(item.cid);
+      sessions.push({
+        sessionId: item.cid,
+        title: summarizeSessionHeading(
+          turns[0]?.userPrompt || '',
+          `Conversation ${item.cid.slice(0, 8)}`
+        ),
+        preview: turns.length > 1 ? summarizeSessionHeading(turns[turns.length - 1].userPrompt, '') : undefined,
+        cwd: workspacePath || undefined,
+        updatedAt: Math.round(item.mtimeMs),
+        turnCount: turns.length || undefined,
+        sameWorkspace,
+      });
+      if (sessions.length >= 60) break;
+    }
+  }
+
+  return sessions;
+}
+
+function loadLocalCLISessionTurns(provider, sessionId) {
+  const cleanId = String(sessionId || '').trim();
+  if (!cleanId || !/^[a-zA-Z0-9._-]+$/.test(cleanId)) {
+    return { ok: false, error: 'Invalid session ID.', turns: [] };
+  }
+
+  if (provider === 'agy-cli') {
+    try {
+      const turns = readAgyTranscriptTurnsLocal(cleanId);
+      return { ok: true, error: null, turns };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err), turns: [] };
+    }
+  }
+
+  if (provider === 'codex-cli') {
+    const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
+    const files = walkCodexJsonlFiles(codexRoot, 4);
+    let targetFile = files.find((f) => f.name.endsWith(`${cleanId}.jsonl`))?.fullPath || null;
+
+    if (!targetFile) {
+      for (const f of files.slice(0, 220)) {
+        try {
+          const head = fs.readFileSync(f.fullPath, 'utf8').slice(0, 2048);
+          if (head.includes(cleanId)) {
+            targetFile = f.fullPath;
+            break;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (!targetFile) {
+      return { ok: true, error: null, turns: [] };
+    }
+
+    const turns = [];
+    let currentTurn = null;
+    const lines = fs.readFileSync(targetFile, 'utf8').split(/\r?\n/);
+
+    for (const line of lines) {
+      const l = line.trim();
+      if (!l.startsWith('{')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (obj.type !== 'response_item' || obj.payload?.type !== 'message') continue;
+      if (obj.payload.role === 'user') {
+        const txt = extractCodexMessageText(obj.payload, 'user');
+        if (!txt) continue;
+        if (currentTurn && currentTurn.userPrompt) {
+          turns.push({
+            userPrompt: currentTurn.userPrompt,
+            assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+            createdAt: currentTurn.createdAt,
+          });
+        }
+        const metaTs = obj.payload?.internal_chat_message_metadata_passthrough?.create_time;
+        const createdAt = typeof metaTs === 'number' ? Math.round(metaTs * 1000) : undefined;
+        currentTurn = { userPrompt: txt, assistantParts: [], createdAt };
+      } else if (obj.payload.role === 'assistant') {
+        const txt = extractCodexMessageText(obj.payload, 'assistant');
+        if (!txt) continue;
+        if (!currentTurn) {
+          currentTurn = { userPrompt: 'Continued conversation', assistantParts: [] };
+        }
+        currentTurn.assistantParts.push(txt);
+      }
+    }
+
+    if (currentTurn && currentTurn.userPrompt) {
+      turns.push({
+        userPrompt: currentTurn.userPrompt,
+        assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+        createdAt: currentTurn.createdAt,
+      });
+    }
+
+    return { ok: true, error: null, turns };
+  }
+
+  if (provider === 'claude-cli') {
+    const projectsRoot = path.join(os.homedir(), '.claude', 'projects');
+    let targetFile = null;
+    try {
+      for (const pd of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+        if (!pd.isDirectory()) continue;
+        const candidate = path.join(projectsRoot, pd.name, `${cleanId}.jsonl`);
+        if (fs.existsSync(candidate)) {
+          targetFile = candidate;
+          break;
+        }
+      }
+    } catch {
+      targetFile = null;
+    }
+
+    if (!targetFile) {
+      return { ok: true, error: null, turns: [] };
+    }
+
+    const turns = [];
+    let currentTurn = null;
+    const lines = fs.readFileSync(targetFile, 'utf8').split(/\r?\n/);
+
+    for (const line of lines) {
+      const l = line.trim();
+      if (!l.startsWith('{')) continue;
+      let obj;
+      try {
+        obj = JSON.parse(l);
+      } catch {
+        continue;
+      }
+      if (obj.type === 'user') {
+        const txt = extractClaudeUserText(obj);
+        if (!txt) continue;
+        if (currentTurn && currentTurn.userPrompt) {
+          turns.push({
+            userPrompt: currentTurn.userPrompt,
+            assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+            createdAt: currentTurn.createdAt,
+          });
+        }
+        const ts = obj.timestamp ? Date.parse(String(obj.timestamp)) : NaN;
+        currentTurn = {
+          userPrompt: txt,
+          assistantParts: [],
+          createdAt: Number.isFinite(ts) ? ts : undefined,
+        };
+      } else if (obj.type === 'assistant') {
+        const txt = extractClaudeAssistantText(obj);
+        if (!txt) continue;
+        if (!currentTurn) {
+          currentTurn = { userPrompt: 'Continued conversation', assistantParts: [] };
+        }
+        currentTurn.assistantParts.push(txt);
+      }
+    }
+
+    if (currentTurn && currentTurn.userPrompt) {
+      turns.push({
+        userPrompt: currentTurn.userPrompt,
+        assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
+        createdAt: currentTurn.createdAt,
+      });
+    }
+
+    return { ok: true, error: null, turns };
+  }
+
+  return { ok: false, error: `Unsupported CLI provider: ${provider}`, turns: [] };
+}
+
+const REMOTE_SESSION_PYTHON_SCRIPT = `
+import sys, os, json, glob, re, sqlite3
+from urllib.parse import urlparse, unquote
+from datetime import datetime
+
+mode = sys.argv[1]
+provider = sys.argv[2]
+arg3 = sys.argv[3] if len(sys.argv) > 3 else ""
+include_all = (sys.argv[4] == "1") if len(sys.argv) > 4 else False
+home = os.path.expanduser("~")
+
+def norm_path(p):
+    s = (p or "").strip()
+    if not s or s == "~":
+        s = home
+    elif s.startswith("~/"):
+        s = os.path.join(home, s[2:])
+    s = s.rstrip("/") or "/"
+    try:
+        return os.path.realpath(s).rstrip("/") or "/"
+    except Exception:
+        return os.path.abspath(s).rstrip("/") or "/"
+
+def uri_to_path(u):
+    s = (u or "").strip()
+    if not s.startswith("file://"):
+        return s
+    try:
+        return unquote(urlparse(s).path)
+    except Exception:
+        return unquote(s[7:])
+
+def unwrap_prompt(raw):
+    t = (raw or "").strip()
+    if not t:
+        return ""
+    m = re.search(r"<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>", t, re.I)
+    if m:
+        t = m.group(1).strip()
+    idx = t.rfind("\\n[Current User Request]\\n")
+    if idx != -1:
+        t = t[idx + len("\\n[Current User Request]\\n"):].strip()
+    elif t.startswith("[Isolated Branch Context") or t.startswith("[Merged Conclusions"):
+        m2 = re.search(r"\\[Current User Request\\]\\s*([\\s\\S]*)$", t, re.I)
+        if m2:
+            t = m2.group(1).strip()
+    if t.startswith("[Attached Context]"):
+        aidx = t.rfind("\\n[User Request]\\n")
+        if aidx != -1:
+            t = t[aidx + len("\\n[User Request]\\n"):].strip()
+    return t
+
+def summarize(raw, fb="Untitled session"):
+    c = unwrap_prompt(raw)
+    line = ""
+    for l in c.splitlines():
+        if l.strip():
+            line = l.strip()
+            break
+    s = re.sub(r"[\\\`*_#>\\[\\]]", "", line)
+    s = re.sub(r"\\s+", " ", s).strip()
+    if not s:
+        return fb
+    return s[:84].rstrip()
+
+def is_synth_codex(t):
+    s = (t or "").strip()
+    if not s:
+        return True
+    prefixes = (
+        "<environment_context>",
+        "<permissions instructions>",
+        "<collaboration_mode>",
+        "<INSTRUCTIONS>",
+        "# AGENTS.md instructions",
+        "<turn_aborted>",
+        "<subagent_notification>",
+    )
+    return s.startswith(prefixes)
+
+def codex_msg(payload, role):
+    if not isinstance(payload, dict) or payload.get("type") != "message" or payload.get("role") != role:
+        return ""
+    ttype = "input_text" if role == "user" else "output_text"
+    parts = []
+    for item in (payload.get("content") or []):
+        if isinstance(item, dict) and item.get("type") in (ttype, "text") and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+    joined = "\\n".join(parts).strip()
+    if role == "user":
+        if is_synth_codex(joined):
+            return ""
+        return unwrap_prompt(joined)
+    return joined
+
+def claude_user(obj):
+    if not isinstance(obj, dict) or obj.get("type") != "user" or obj.get("isSidechain") or obj.get("isMeta"):
+        return ""
+    msg = obj.get("message") or {}
+    content = msg.get("content")
+    raw = ""
+    if isinstance(content, str):
+        raw = content.strip()
+    elif isinstance(content, list):
+        has_tr = any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
+        tparts = [b.get("text", "").strip() for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+        tparts = [x for x in tparts if x]
+        if has_tr and not tparts:
+            return ""
+        raw = "\\n".join(tparts).strip()
+    if not raw or raw.startswith(("<command-name>", "<local-command-", "[Request interrupted")):
+        return ""
+    return unwrap_prompt(raw)
+
+def claude_asst(obj):
+    if not isinstance(obj, dict) or obj.get("type") != "assistant" or obj.get("isSidechain"):
+        return ""
+    msg = obj.get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+    tparts = [b.get("text", "").strip() for b in content if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)]
+    return "\\n\\n".join([x for x in tparts if x]).strip()
+
+def agy_turns(sid):
+    ldir = os.path.join(home, ".gemini", "antigravity-cli", "brain", sid, ".system_generated", "logs")
+    cpath = os.path.join(ldir, "transcript.jsonl")
+    if not os.path.isfile(cpath):
+        return []
+    full_map = None
+    def get_full():
+        nonlocal full_map
+        if full_map is not None:
+            return full_map
+        full_map = {}
+        fpath = os.path.join(ldir, "transcript_full.jsonl")
+        if os.path.isfile(fpath):
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        ln = ln.strip()
+                        if ln.startswith("{"):
+                            try:
+                                o = json.loads(ln)
+                                if isinstance(o.get("step_index"), int):
+                                    full_map[o["step_index"]] = o
+                            except Exception:
+                                pass
+            except Exception:
+                pass
+        return full_map
+
+    turns = []
+    cur = None
+    with open(cpath, "r", encoding="utf-8", errors="replace") as fh:
+        for ln in fh:
+            ln = ln.strip()
+            if not ln.startswith("{"):
+                continue
+            try:
+                o = json.loads(ln)
+            except Exception:
+                continue
+            if o.get("type") in ("USER_INPUT", "PLANNER_RESPONSE") and "content" in (o.get("truncated_fields") or []):
+                fo = get_full().get(o.get("step_index"))
+                if fo and isinstance(fo.get("content"), str):
+                    o = fo
+            if o.get("type") == "USER_INPUT" and isinstance(o.get("content"), str):
+                pt = unwrap_prompt(o["content"])
+                if not pt:
+                    continue
+                if cur and cur["userPrompt"]:
+                    turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+                cur = {"userPrompt": pt, "parts": []}
+            elif o.get("type") == "PLANNER_RESPONSE" and isinstance(o.get("content"), str) and o["content"].strip():
+                if not cur:
+                    cur = {"userPrompt": "Continued conversation", "parts": []}
+                cur["parts"].append(o["content"].strip())
+    if cur and cur["userPrompt"]:
+        turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+    return turns
+
+if mode == "list":
+    target = norm_path(arg3)
+    out = []
+    if provider == "codex-cli":
+        root = os.path.join(home, ".codex", "sessions")
+        files = []
+        if os.path.isdir(root):
+            for dp, _, fns in os.walk(root):
+                for fn in fns:
+                    if fn.endswith(".jsonl"):
+                        fp = os.path.join(dp, fn)
+                        try:
+                            files.append((os.path.getmtime(fp), fp, fn))
+                        except Exception:
+                            pass
+        files.sort(reverse=True)
+        for mtime, fp, fn in files[:200]:
+            sid = ""
+            m = re.search(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$", fn, re.I)
+            if m:
+                sid = m.group(1)
+            scwd = ""
+            first_p = ""
+            last_p = ""
+            tcnt = 0
+            mismatch = False
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    for idx, ln in enumerate(fh):
+                        ln = ln.strip()
+                        if not ln.startswith("{"):
+                            continue
+                        try:
+                            o = json.loads(ln)
+                        except Exception:
+                            continue
+                        if o.get("type") == "session_meta" and isinstance(o.get("payload"), dict):
+                            p = o["payload"]
+                            sid = p.get("session_id") or p.get("id") or sid
+                            scwd = p.get("cwd") or scwd
+                            if scwd and not include_all and norm_path(scwd) != target:
+                                mismatch = True
+                                break
+                        elif o.get("type") == "turn_context" and isinstance(o.get("payload"), dict) and not scwd:
+                            scwd = o["payload"].get("cwd") or ""
+                            if scwd and not include_all and norm_path(scwd) != target:
+                                mismatch = True
+                                break
+                        elif o.get("type") == "response_item" and isinstance(o.get("payload"), dict) and o["payload"].get("role") == "user":
+                            txt = codex_msg(o["payload"], "user")
+                            if txt:
+                                tcnt += 1
+                                if not first_p:
+                                    first_p = txt
+                                last_p = txt
+            except Exception:
+                continue
+            if mismatch or not sid or tcnt == 0:
+                continue
+            same = bool(scwd) and norm_path(scwd) == target
+            if not include_all and not same:
+                continue
+            out.append({
+                "sessionId": sid,
+                "title": summarize(first_p, "Session " + sid[:8]),
+                "preview": summarize(last_p, "") if last_p and last_p != first_p else None,
+                "cwd": scwd or None,
+                "updatedAt": int(mtime * 1000),
+                "turnCount": tcnt,
+                "sameWorkspace": same,
+            })
+            if len(out) >= 60:
+                break
+    elif provider == "claude-cli":
+        proot = os.path.join(home, ".claude", "projects")
+        files = []
+        if os.path.isdir(proot):
+            for pd in os.listdir(proot):
+                pdp = os.path.join(proot, pd)
+                if not os.path.isdir(pdp):
+                    continue
+                for fn in os.listdir(pdp):
+                    if fn.endswith(".jsonl") and not fn.startswith("agent-"):
+                        fp = os.path.join(pdp, fn)
+                        try:
+                            files.append((os.path.getmtime(fp), fp, fn[:-6]))
+                        except Exception:
+                            pass
+        files.sort(reverse=True)
+        for mtime, fp, sid in files[:200]:
+            scwd = ""
+            ait = ""
+            first_p = ""
+            last_p = ""
+            tcnt = 0
+            mismatch = False
+            try:
+                with open(fp, "r", encoding="utf-8", errors="replace") as fh:
+                    for ln in fh:
+                        ln = ln.strip()
+                        if not ln.startswith("{"):
+                            continue
+                        try:
+                            o = json.loads(ln)
+                        except Exception:
+                            continue
+                        if not scwd and isinstance(o.get("cwd"), str) and o["cwd"].strip():
+                            scwd = o["cwd"].strip()
+                            if not include_all and norm_path(scwd) != target:
+                                mismatch = True
+                                break
+                        if o.get("type") == "ai-title" and isinstance(o.get("aiTitle"), str) and o["aiTitle"].strip():
+                            ait = o["aiTitle"].strip()
+                        elif o.get("type") == "user":
+                            txt = claude_user(o)
+                            if txt:
+                                tcnt += 1
+                                if not first_p:
+                                    first_p = txt
+                                last_p = txt
+            except Exception:
+                continue
+            if mismatch or not sid or (tcnt == 0 and not ait):
+                continue
+            same = bool(scwd) and norm_path(scwd) == target
+            if not include_all and not same:
+                continue
+            out.append({
+                "sessionId": sid,
+                "title": ait or summarize(first_p, "Session " + sid[:8]),
+                "preview": summarize(last_p or first_p, ""),
+                "cwd": scwd or None,
+                "updatedAt": int(mtime * 1000),
+                "turnCount": tcnt or None,
+                "sameWorkspace": same,
+            })
+            if len(out) >= 60:
+                break
+    elif provider == "agy-cli":
+        aroot = os.path.join(home, ".gemini", "antigravity-cli")
+        cdir = os.path.join(aroot, "conversations")
+        sdb = os.path.join(aroot, "conversation_summaries.db")
+        if os.path.isfile(sdb):
+            conn = None
+            try:
+                try:
+                    conn = sqlite3.connect(sdb)
+                except Exception:
+                    conn = sqlite3.connect(f"file:{sdb}?immutable=1", uri=True)
+                rows = conn.execute("SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200").fetchall()
+                for cid, title, preview, scnt, lmod, wuris, ndepth in rows:
+                    cid = (cid or "").strip()
+                    if not cid or int(ndepth or 0) > 0 or int(scnt or 0) <= 0:
+                        continue
+                    dbf = os.path.join(cdir, cid + ".db")
+                    if not os.path.isfile(dbf):
+                        continue
+                    wps = []
+                    try:
+                        wps = [uri_to_path(u) for u in json.loads(wuris or "[]") if u]
+                    except Exception:
+                        wps = []
+                    same = any(norm_path(wp) == target for wp in wps)
+                    if not include_all and not same:
+                        continue
+                    try:
+                        mtime_ms = int(os.path.getmtime(dbf) * 1000)
+                    except Exception:
+                        mtime_ms = 0
+                    tlist = agy_turns(cid)
+                    fp = tlist[0]["userPrompt"] if tlist else ""
+                    lp = tlist[-1]["userPrompt"] if tlist else ""
+                    cprev = unwrap_prompt(preview or "")
+                    out.append({
+                        "sessionId": cid,
+                        "title": (title or "").strip() or summarize(fp or cprev, "Conversation " + cid[:8]),
+                        "preview": summarize(lp or cprev, ""),
+                        "cwd": wps[0] if wps else None,
+                        "updatedAt": mtime_ms,
+                        "turnCount": len(tlist) if tlist else None,
+                        "sameWorkspace": same,
+                    })
+                    if len(out) >= 60:
+                        break
+            except Exception:
+                pass
+            finally:
+                if conn:
+                    conn.close()
+    print(json.dumps({"ok": True, "sessions": out}))
+
+elif mode == "load":
+    sid = re.sub(r"[^a-zA-Z0-9._-]", "", arg3)
+    turns = []
+    if provider == "agy-cli":
+        turns = agy_turns(sid)
+    elif provider == "codex-cli":
+        root = os.path.join(home, ".codex", "sessions")
+        tf = None
+        if os.path.isdir(root):
+            for dp, _, fns in os.walk(root):
+                for fn in fns:
+                    if fn.endswith(sid + ".jsonl"):
+                        tf = os.path.join(dp, fn)
+                        break
+                if tf:
+                    break
+        if tf and os.path.isfile(tf):
+            cur = None
+            with open(tf, "r", encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    ln = ln.strip()
+                    if not ln.startswith("{"):
+                        continue
+                    try:
+                        o = json.loads(ln)
+                    except Exception:
+                        continue
+                    p = o.get("payload") or {}
+                    if o.get("type") != "response_item" or p.get("type") != "message":
+                        continue
+                    if p.get("role") == "user":
+                        txt = codex_msg(p, "user")
+                        if not txt:
+                            continue
+                        if cur and cur["userPrompt"]:
+                            turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+                        cur = {"userPrompt": txt, "parts": []}
+                    elif p.get("role") == "assistant":
+                        txt = codex_msg(p, "assistant")
+                        if not txt:
+                            continue
+                        if not cur:
+                            cur = {"userPrompt": "Continued conversation", "parts": []}
+                        cur["parts"].append(txt)
+            if cur and cur["userPrompt"]:
+                turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+    elif provider == "claude-cli":
+        proot = os.path.join(home, ".claude", "projects")
+        tf = None
+        if os.path.isdir(proot):
+            for pd in os.listdir(proot):
+                cand = os.path.join(proot, pd, sid + ".jsonl")
+                if os.path.isfile(cand):
+                    tf = cand
+                    break
+        if tf:
+            cur = None
+            with open(tf, "r", encoding="utf-8", errors="replace") as fh:
+                for ln in fh:
+                    ln = ln.strip()
+                    if not ln.startswith("{"):
+                        continue
+                    try:
+                        o = json.loads(ln)
+                    except Exception:
+                        continue
+                    if o.get("type") == "user":
+                        txt = claude_user(o)
+                        if not txt:
+                            continue
+                        if cur and cur["userPrompt"]:
+                            turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+                        cur = {"userPrompt": txt, "parts": []}
+                    elif o.get("type") == "assistant":
+                        txt = claude_asst(o)
+                        if not txt:
+                            continue
+                        if not cur:
+                            cur = {"userPrompt": "Continued conversation", "parts": []}
+                        cur["parts"].append(txt)
+            if cur and cur["userPrompt"]:
+                turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+    print(json.dumps({"ok": True, "turns": turns}))
+`;
+
+async function runRemoteSessionPython(sshHost, mode, provider, arg3, includeAllWorkspaces = false) {
+  let host;
+  try {
+    host = validateSshHost(sshHost);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+
+  const pyCmd = [
+    REMOTE_PATH_PREFIX,
+    'PYBIN=$(command -v python3 || command -v python || true);',
+    'if [ -z "$PYBIN" ]; then printf \'{"ok":false,"error":"python3 is not available on remote host"}\\n\'; exit 0; fi;',
+    `"$PYBIN" -c ${shellQuote(REMOTE_SESSION_PYTHON_SCRIPT)} ${shellQuote(mode)} ${shellQuote(provider)} ${shellQuote(arg3 || '')} ${includeAllWorkspaces ? '1' : '0'}`,
+  ].join(' ');
+
+  const res = await execQuick(
+    'ssh',
+    [
+      '-n',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=10',
+      '--',
+      host,
+      `bash -lc ${shellQuote(pyCmd)}`,
+    ],
+    15000
+  );
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: (sanitizeCliStderr(res.stderr || res.stdout) || 'SSH session query failed').slice(0, 240),
+    };
+  }
+
+  const lines = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  const lastLine = lines[lines.length - 1] || '';
+  try {
+    return JSON.parse(lastLine);
+  } catch {
+    return {
+      ok: false,
+      error: 'Unable to parse remote session list response.',
+    };
+  }
+}
+
+async function listCLISessions({ provider, cwd, sshHost, includeAllWorkspaces = false } = {}) {
+  if (sshHost && String(sshHost).trim()) {
+    const remoteRes = await runRemoteSessionPython(
+      sshHost,
+      'list',
+      provider,
+      cwd || '~',
+      Boolean(includeAllWorkspaces)
+    );
+    return {
+      ok: Boolean(remoteRes.ok),
+      error: remoteRes.error || null,
+      sessions: Array.isArray(remoteRes.sessions) ? remoteRes.sessions : [],
+    };
+  }
+
+  try {
+    const normTarget = normalizeLocalWorkspacePath(cwd || os.homedir());
+    let sessions = [];
+    if (provider === 'codex-cli') {
+      sessions = listLocalCodexSessions(normTarget, Boolean(includeAllWorkspaces));
+    } else if (provider === 'claude-cli') {
+      sessions = listLocalClaudeSessions(normTarget, Boolean(includeAllWorkspaces));
+    } else if (provider === 'agy-cli') {
+      sessions = listLocalAgySessions(normTarget, Boolean(includeAllWorkspaces));
+    } else {
+      return { ok: false, error: `Unsupported CLI provider: ${provider}`, sessions: [] };
+    }
+    sessions.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { ok: true, error: null, sessions };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      sessions: [],
+    };
+  }
+}
+
+async function loadCLISessionTurns({ provider, sessionId, sshHost } = {}) {
+  if (sshHost && String(sshHost).trim()) {
+    const remoteRes = await runRemoteSessionPython(sshHost, 'load', provider, sessionId, false);
+    return {
+      ok: Boolean(remoteRes.ok),
+      error: remoteRes.error || null,
+      turns: Array.isArray(remoteRes.turns) ? remoteRes.turns : [],
+    };
+  }
+  return loadLocalCLISessionTurns(provider, sessionId);
+}
+
 module.exports = {
   detectCLIs,
   detectRemoteCLIs,
@@ -1461,6 +2809,8 @@ module.exports = {
   startCLILogin,
   sendCLILoginInput,
   abortCLILogin,
+  listCLISessions,
+  loadCLISessionTurns,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,

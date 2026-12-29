@@ -15,7 +15,7 @@ import type {
   ViewMode,
   Workspace,
 } from '../types';
-import type { LocalCLIInfo } from '../vite-env';
+import type { ImportedCLITurn, LocalCLIInfo } from '../vite-env';
 import {
   fetchProviderModels,
   generateChatTitle,
@@ -314,6 +314,7 @@ interface AppState {
   projectModalState: { mode: 'create' } | { mode: 'edit'; projectId: string } | null;
   isAddSpaceModalOpen: boolean;
   cliLoginModalTarget: { provider: CLIProvider; sshHost: string | null } | null;
+  resumeModalTarget: { threadId: string | null; initialQuery?: string } | null;
 
   settings: ProviderSettings;
   providerModels: Partial<Record<LLMProvider, string[]>>;
@@ -376,6 +377,14 @@ interface AppState {
   toggleSpaceCollapsed: (spaceKey: string) => void;
   openCLILoginModal: (provider: CLIProvider, sshHost?: string | null) => void;
   closeCLILoginModal: () => void;
+  openResumeModal: (threadId?: string | null, initialQuery?: string) => void;
+  closeResumeModal: () => void;
+  resumeCLISession: (opts: {
+    targetThreadId?: string | null;
+    sessionId: string;
+    sessionTitle: string;
+    importedTurns: ImportedCLITurn[];
+  }) => Promise<void>;
 
   addSSHServer: (server: Omit<SSHServer, 'id' | 'createdAt'>) => void;
   removeSSHServer: (alias: string) => void;
@@ -478,6 +487,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   projectModalState: null,
   isAddSpaceModalOpen: false,
   cliLoginModalTarget: null,
+  resumeModalTarget: null,
 
   settings: loadSettings(),
   providerModels: {},
@@ -1164,6 +1174,305 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
     }),
   closeCLILoginModal: () => set({ cliLoginModalTarget: null }),
+  openResumeModal: (threadId = null, initialQuery) =>
+    set({
+      resumeModalTarget: {
+        threadId: threadId ?? get().activeThreadId,
+        ...(initialQuery?.trim() ? { initialQuery: initialQuery.trim() } : {}),
+      },
+    }),
+  closeResumeModal: () => set({ resumeModalTarget: null }),
+
+  resumeCLISession: async ({ targetThreadId, sessionId, sessionTitle, importedTurns }) => {
+    const cleanSessionId = sessionId.trim();
+    if (!cleanSessionId) return;
+
+    const state = get();
+    const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
+    const resolvedThreadId = targetThreadId ?? state.activeThreadId;
+    const targetThread =
+      (resolvedThreadId ? state.threads.find((t) => t.id === resolvedThreadId) : undefined) ??
+      state.threads.find((t) => t.parentThreadId === null) ??
+      state.threads[0];
+
+    const threadTarget = resolveThreadTarget(targetThread, activeWs, state.turns, state.settings);
+    if (!isCLIProvider(threadTarget.provider)) return;
+
+    const provider = threadTarget.provider;
+    const modelId = threadTarget.modelId;
+    const effort = threadTarget.effort;
+    const sshHost = threadTarget.sshHost;
+    const workingDir = threadTarget.workingDir;
+    const cliSessionKey = sshHost ? `${provider}@${sshHost}` : provider;
+
+    const existingOwnTurns = targetThread
+      ? state.turns.filter((t) => t.threadId === targetThread.id)
+      : [];
+
+    // If this exact session is already attached to the current non-empty thread, simply focus it
+    if (
+      targetThread &&
+      existingOwnTurns.length > 0 &&
+      targetThread.cliSessions?.[cliSessionKey]?.sessionId === cleanSessionId
+    ) {
+      const latestTurnId = existingOwnTurns[existingOwnTurns.length - 1]?.id ?? null;
+      set((prev) => ({
+        resumeModalTarget: null,
+        activeThreadId: targetThread.id,
+        focusedTurnId: latestTurnId,
+        viewMode: 'focus',
+        ...(prev.activeWorkspaceId
+          ? pushNavSnapshot(prev, {
+              workspaceId: prev.activeWorkspaceId,
+              viewMode: 'focus',
+              activeThreadId: targetThread.id,
+              focusedTurnId: latestTurnId,
+            })
+          : {}),
+      }));
+      return;
+    }
+
+    const validImported = importedTurns.filter(
+      (item) => item.userPrompt.trim().length > 0 || item.assistantResponse.trim().length > 0
+    );
+    const now = Date.now();
+    const cleanTitle =
+      sessionTitle.trim() ||
+      summarizeTitle(validImported[0]?.userPrompt || `Resumed ${cleanSessionId.slice(0, 8)}`);
+
+    const buildTurnsForTarget = (wsId: string, thId: string): Turn[] => {
+      const built: Turn[] = [];
+      for (let i = 0; i < validImported.length; i++) {
+        const item = validImported[i];
+        const sourceIds = built.map((b) => b.id);
+        const ts =
+          typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
+            ? item.createdAt
+            : now - (validImported.length - i) * 1000;
+        built.push({
+          id: uid('turn'),
+          workspaceId: wsId,
+          threadId: thId,
+          index: i,
+          kind: 'chat',
+          sourceTurnIds: sourceIds,
+          userPrompt: item.userPrompt.trim() || 'Continued conversation',
+          assistantResponse: item.assistantResponse.trim() || 'Session restored from CLI.',
+          status: 'done',
+          provider,
+          modelId,
+          createdAt: ts,
+        });
+      }
+      return built;
+    };
+
+    // Case 1: Current root thread / lane is empty -> populate directly in place
+    if (targetThread && targetThread.parentThreadId === null && existingOwnTurns.length === 0) {
+      const builtTurns = buildTurnsForTarget(targetThread.workspaceId, targetThread.id);
+      const lastTurnId =
+        builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : '__resumed_root__';
+      const nextCliSessions = {
+        ...(targetThread.cliSessions ?? {}),
+        [cliSessionKey]: { sessionId: cleanSessionId, lastTurnId },
+      };
+      const isMultiRootProject =
+        Boolean(activeWs?.projectId) &&
+        state.threads.filter((t) => t.parentThreadId === null).length > 1;
+      const nextThreadTitle = isMultiRootProject ? targetThread.title : cleanTitle;
+
+      await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
+        if (builtTurns.length > 0) {
+          await db.turns.bulkAdd(builtTurns);
+        }
+        await db.threads.update(targetThread.id, {
+          title: nextThreadTitle,
+          cliSessions: nextCliSessions,
+          agentProvider: provider,
+          agentModelId: modelId,
+          agentEffort: effort,
+          updatedAt: now,
+        });
+        await db.workspaces.update(targetThread.workspaceId, {
+          ...(!isMultiRootProject ? { title: cleanTitle } : {}),
+          updatedAt: now,
+        });
+      });
+
+      const lastFocusId = builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : null;
+      set((prev) => ({
+        resumeModalTarget: null,
+        turns: [...prev.turns, ...builtTurns],
+        threads: prev.threads.map((t) =>
+          t.id === targetThread.id
+            ? {
+                ...t,
+                title: nextThreadTitle,
+                cliSessions: nextCliSessions,
+                agentProvider: provider,
+                agentModelId: modelId,
+                agentEffort: effort,
+                updatedAt: now,
+              }
+            : t
+        ),
+        workspaces: prev.workspaces
+          .map((w) =>
+            w.id === targetThread.workspaceId
+              ? {
+                  ...w,
+                  ...(!isMultiRootProject ? { title: cleanTitle } : {}),
+                  updatedAt: now,
+                }
+              : w
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+        activeThreadId: targetThread.id,
+        focusedTurnId: lastFocusId,
+        splitThreadId: null,
+        viewMode: 'focus',
+        ...pushNavSnapshot(prev, {
+          workspaceId: targetThread.workspaceId,
+          viewMode: 'focus',
+          activeThreadId: targetThread.id,
+          focusedTurnId: lastFocusId,
+        }),
+      }));
+
+      await get().refreshWorkspaceMeta();
+      return;
+    }
+
+    // Case 2: Current thread already has turns (or is a child branch) -> open in a clean new chat in the same Space/Project & workspace
+    const linkedProject = activeWs?.projectId
+      ? state.projects.find((p) => p.id === activeWs.projectId)
+      : undefined;
+
+    const newWs: Workspace = {
+      id: uid('ws'),
+      title: cleanTitle,
+      projectId: linkedProject?.id ?? null,
+      sshHost,
+      workingDir,
+      defaultProvider: provider,
+      defaultModelId: modelId,
+      defaultEffort: effort,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    let initialThreads: ThreadNode[];
+    let resumedRootId: string;
+
+    if (linkedProject && linkedProject.agents.length > 0) {
+      initialThreads = linkedProject.agents.map((member, idx) => ({
+        id: uid('th'),
+        workspaceId: newWs.id,
+        title: `${PROVIDER_MODELS[member.provider].label} (${
+          member.sshHost || 'This computer'
+        })`,
+        parentThreadId: null,
+        forkFromTurnId: null,
+        colorAccent: ACCENTS[idx % ACCENTS.length],
+        position: { x: 100 + idx * 420, y: 56 },
+        hasManualPosition: false,
+        sshHost: member.sshHost,
+        workingDir: member.workingDir,
+        agentProvider: member.provider,
+        agentModelId: normalizeSubModelId(member.provider, member.modelId),
+        agentEffort: member.effort || 'default',
+        createdAt: now + idx,
+        updatedAt: now + idx,
+      }));
+      const matchThread =
+        initialThreads.find(
+          (t) =>
+            t.agentProvider === provider &&
+            (t.sshHost || null) === (sshHost || null) &&
+            (t.workingDir || '') === (workingDir || '')
+        ) ??
+        initialThreads.find(
+          (t) => t.agentProvider === provider && (t.sshHost || null) === (sshHost || null)
+        ) ??
+        initialThreads[0];
+      resumedRootId = matchThread.id;
+    } else {
+      const singleRoot: ThreadNode = {
+        id: uid('th'),
+        workspaceId: newWs.id,
+        title: cleanTitle,
+        parentThreadId: null,
+        forkFromTurnId: null,
+        colorAccent: 'emerald',
+        position: { x: 310, y: 56 },
+        hasManualPosition: false,
+        sshHost,
+        workingDir,
+        agentProvider: provider,
+        agentModelId: modelId,
+        agentEffort: effort,
+        createdAt: now,
+        updatedAt: now,
+      };
+      initialThreads = [singleRoot];
+      resumedRootId = singleRoot.id;
+    }
+
+    const builtTurns = buildTurnsForTarget(newWs.id, resumedRootId);
+    const lastTurnId =
+      builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : '__resumed_root__';
+
+    initialThreads = initialThreads.map((t) =>
+      t.id === resumedRootId
+        ? {
+            ...t,
+            agentModelId: modelId,
+            agentEffort: effort,
+            cliSessions: {
+              [cliSessionKey]: { sessionId: cleanSessionId, lastTurnId },
+            },
+          }
+        : t
+    );
+
+    await db.transaction('rw', db.projects, db.workspaces, db.threads, db.turns, async () => {
+      await db.workspaces.add(newWs);
+      await db.threads.bulkAdd(initialThreads);
+      if (builtTurns.length > 0) {
+        await db.turns.bulkAdd(builtTurns);
+      }
+      if (linkedProject) {
+        await db.projects.update(linkedProject.id, { collapsed: false, updatedAt: now });
+      }
+    });
+
+    const lastFocusId = builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : null;
+    set((prev) => ({
+      resumeModalTarget: null,
+      projects: linkedProject
+        ? prev.projects.map((p) =>
+            p.id === linkedProject.id ? { ...p, collapsed: false, updatedAt: now } : p
+          )
+        : prev.projects,
+      workspaces: [newWs, ...prev.workspaces],
+      activeWorkspaceId: newWs.id,
+      threads: initialThreads,
+      turns: builtTurns,
+      activeThreadId: resumedRootId,
+      focusedTurnId: lastFocusId,
+      splitThreadId: null,
+      viewMode: 'focus',
+      ...pushNavSnapshot(prev, {
+        workspaceId: newWs.id,
+        viewMode: 'focus',
+        activeThreadId: resumedRootId,
+        focusedTurnId: lastFocusId,
+      }),
+    }));
+
+    await get().refreshWorkspaceMeta();
+  },
   toggleSpaceCollapsed: (spaceKey) => {
     const current = get().settings.collapsedSpaces ?? {};
     get().updateSettings({
@@ -1885,15 +2194,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (isCLIProvider(provider)) {
       const ownCliSession = thread.cliSessions?.[cliSessionKey];
       if (ownCliSession && report.totalMutedTurns === 0) {
-        const lastIdx = report.effectiveTurns.findIndex(
-          (item) => item.turn.id === ownCliSession.lastTurnId
-        );
-        if (lastIdx >= 0) {
-          const trailingItems = report.effectiveTurns.slice(lastIdx + 1);
-          if (trailingItems.every((item) => item.turn.kind === 'merge')) {
+        if (ownCliSession.lastTurnId === '__resumed_root__') {
+          if (report.effectiveTurns.every((item) => item.turn.kind === 'merge')) {
             cliResumeSessionId = ownCliSession.sessionId;
-            if (trailingItems.length > 0) {
-              pendingMergedBlocks = trailingItems.map(({ turn: mTurn }) => {
+            if (report.effectiveTurns.length > 0) {
+              pendingMergedBlocks = report.effectiveTurns.map(({ turn: mTurn }) => {
                 const fromTag = [
                   mTurn.mergedFromBranchName || mTurn.mergedFromTitle || 'branch',
                   mTurn.mergedFromAgentLabel ? `(${mTurn.mergedFromAgentLabel})` : '',
@@ -1902,6 +2207,27 @@ export const useAppStore = create<AppState>((set, get) => ({
                   .join(' ');
                 return `--- Merged from ${fromTag} ---\n${mTurn.assistantResponse}`;
               });
+            }
+          }
+        } else {
+          const lastIdx = report.effectiveTurns.findIndex(
+            (item) => item.turn.id === ownCliSession.lastTurnId
+          );
+          if (lastIdx >= 0) {
+            const trailingItems = report.effectiveTurns.slice(lastIdx + 1);
+            if (trailingItems.every((item) => item.turn.kind === 'merge')) {
+              cliResumeSessionId = ownCliSession.sessionId;
+              if (trailingItems.length > 0) {
+                pendingMergedBlocks = trailingItems.map(({ turn: mTurn }) => {
+                  const fromTag = [
+                    mTurn.mergedFromBranchName || mTurn.mergedFromTitle || 'branch',
+                    mTurn.mergedFromAgentLabel ? `(${mTurn.mergedFromAgentLabel})` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
+                  return `--- Merged from ${fromTag} ---\n${mTurn.assistantResponse}`;
+                });
+              }
             }
           }
         }

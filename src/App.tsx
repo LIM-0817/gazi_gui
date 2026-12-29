@@ -11,6 +11,7 @@ import { NewChatModal } from './components/NewChatModal';
 import { ProjectModal } from './components/ProjectModal';
 import { AddSpaceModal } from './components/AddSpaceModal';
 import { CLILoginModal } from './components/CLILoginModal';
+import { ResumeSessionModal } from './components/ResumeSessionModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { useAppStore } from './store/useAppStore';
 
@@ -26,6 +27,7 @@ export const App: React.FC = () => {
   const projectModalState = useAppStore((s) => s.projectModalState);
   const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
   const cliLoginModalTarget = useAppStore((s) => s.cliLoginModalTarget);
+  const resumeModalTarget = useAppStore((s) => s.resumeModalTarget);
   const themeMode = useAppStore((s) => s.settings.theme);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
@@ -99,7 +101,8 @@ export const App: React.FC = () => {
         !isNewChatModalOpen &&
         !projectModalState &&
         !isAddSpaceModalOpen &&
-        !cliLoginModalTarget
+        !cliLoginModalTarget &&
+        !resumeModalTarget
       ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -121,6 +124,7 @@ export const App: React.FC = () => {
     projectModalState,
     isAddSpaceModalOpen,
     cliLoginModalTarget,
+    resumeModalTarget,
     setViewMode,
     setSearchOpen,
     goBack,
@@ -154,6 +158,7 @@ export const App: React.FC = () => {
       <ProjectModal />
       <AddSpaceModal />
       <CLILoginModal />
+      <ResumeSessionModal />
       <SquashMergeModal key={mergeModalThreadId} />
       <RenameBranchModal />
     </div>

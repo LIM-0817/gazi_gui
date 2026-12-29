@@ -71,6 +71,22 @@ export type CLILoginStreamEvent =
   | { loginId: string; type: 'done'; ok: boolean; message?: string }
   | { loginId: string; type: 'error'; message: string };
 
+export interface ResumableCLISession {
+  sessionId: string;
+  title: string;
+  preview?: string;
+  cwd?: string;
+  updatedAt: number;
+  turnCount?: number;
+  sameWorkspace?: boolean;
+}
+
+export interface ImportedCLITurn {
+  userPrompt: string;
+  assistantResponse: string;
+  createdAt?: number;
+}
+
 declare global {
   interface Window {
     gaziDesktop?: {
@@ -86,6 +102,25 @@ declare global {
         provider: LocalCLIProviderId,
         cwd?: string
       ) => Promise<SlashCommandItem[]>;
+      listCLISessions?: (opts: {
+        provider: LocalCLIProviderId;
+        cwd?: string;
+        sshHost?: string;
+        includeAllWorkspaces?: boolean;
+      }) => Promise<{
+        ok: boolean;
+        error: string | null;
+        sessions: ResumableCLISession[];
+      }>;
+      loadCLISessionTurns?: (opts: {
+        provider: LocalCLIProviderId;
+        sessionId: string;
+        sshHost?: string;
+      }) => Promise<{
+        ok: boolean;
+        error: string | null;
+        turns: ImportedCLITurn[];
+      }>;
       pickFolder?: () => Promise<string | null>;
       checkCLIAuth?: (
         provider: LocalCLIProviderId,

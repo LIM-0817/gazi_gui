@@ -6,6 +6,7 @@ import {
   FileText,
   Folder,
   Gauge,
+  History,
   KeyRound,
   Loader2,
   LogIn,
@@ -249,6 +250,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
   const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
+  const openResumeModal = useAppStore((s) => s.openResumeModal);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const refreshAvailableModels = useAppStore((s) => s.refreshAvailableModels);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
@@ -397,6 +399,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           : effectiveProvider === 'agy-cli'
           ? 'AGY'
           : 'Claude';
+      pushOption({
+        command: '/resume',
+        description: 'Resume a previous session from this workspace',
+        sourceLabel: agentTag,
+        kind: 'gazi',
+        takesArgs: false,
+      });
       const cliCmds = !activeSshHost && workspaceSlashCommands.length > 0
         ? workspaceSlashCommands
         : effectiveCliStatus?.[effectiveProvider]?.slashCommands ?? [];
@@ -405,7 +414,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           command: item.command,
           description: item.description,
           sourceLabel: agentTag,
-          kind: 'agent',
+          kind: item.command === '/resume' ? 'gazi' : 'agent',
           takesArgs: item.takesArgs,
         });
       }
@@ -582,6 +591,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const applySlashSelection = (option: SlashMenuOption, viaTab = false) => {
     if (option.kind === 'gazi' && !viaTab) {
+      if (option.command === '/resume') {
+        setPrompt('');
+        closeAllDropdowns();
+        openResumeModal(effectiveThreadId);
+        return;
+      }
       if (option.command === '/model') {
         setPrompt('');
         closeAllDropdowns();
@@ -692,6 +707,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     const nextPrompt = prompt.trim();
 
     // Intercept GaziGUI native slash commands even when typed manually with args
+    if (/^\/resume(\s|$)/i.test(nextPrompt) && isCLIProvider(effectiveProvider)) {
+      const arg = nextPrompt.replace(/^\/resume\s*/i, '').trim();
+      setPrompt('');
+      closeAllDropdowns();
+      openResumeModal(effectiveThreadId, arg || undefined);
+      return;
+    }
     if (/^\/branch(\s|$)/i.test(nextPrompt)) {
       const arg = nextPrompt.replace(/^\/branch\s*/i, '').trim();
       setPrompt('');
@@ -1233,17 +1255,33 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
                 <div className="pt-1 border-t border-sage-hairline-light">
                   {isCLIProvider(effectiveProvider) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsModelPickerOpen(false);
-                        openCLILoginModal(effectiveProvider, activeSshHost);
-                      }}
-                      className="w-full px-3 py-1.5 text-left text-xs text-ink-secondary hover:text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
-                    >
-                      <LogIn className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                      <span>{needsCliLogin ? 'Sign in to agent' : 'Agent account & sign-in'}</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsModelPickerOpen(false);
+                          openResumeModal(effectiveThreadId);
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs text-ink-secondary hover:text-ink hover:bg-sage-surface flex items-center justify-between gap-2 transition-colors"
+                      >
+                        <span className="flex items-center gap-2">
+                          <History className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                          <span>Resume session</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-muted">/resume</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsModelPickerOpen(false);
+                          openCLILoginModal(effectiveProvider, activeSshHost);
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs text-ink-secondary hover:text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                      >
+                        <LogIn className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                        <span>{needsCliLogin ? 'Sign in to agent' : 'Agent account & sign-in'}</span>
+                      </button>
+                    </>
                   ) : effectiveProvider !== 'demo' ? (
                     <button
                       type="button"
