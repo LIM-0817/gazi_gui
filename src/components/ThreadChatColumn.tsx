@@ -84,6 +84,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const [branchDraft, setBranchDraft] = useState('');
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
 
   const thread = threads.find((t) => t.id === threadId);
   const report = useMemo(
@@ -197,6 +198,13 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     : null;
 
   const activeStreamingTurn = report.ownTurns.find((t) => t.status === 'streaming') ?? null;
+
+  useEffect(() => {
+    if (!activeStreamingTurn) return;
+    const el = scrollContainerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [activeStreamingTurn?.id, activeStreamingTurn?.assistantResponse]);
   const currentZoneRootId = getRootAncestorId(thread.id, threads);
   const hasOtherAgentZones = threads.some(
     (t) => t.parentThreadId === null && t.id !== currentZoneRootId
@@ -521,7 +529,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               </>
             ) : turn.assistantResponse ? (
               <>
-                <div className="markdown-body">
+                <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
                   <AgentMarkdown text={turn.assistantResponse} />
                 </div>
                 {turn.status === 'done' && (
@@ -650,7 +658,14 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       )}
 
       {/* Scrollable Open Reading Stream */}
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8">
+      <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
+        }}
+        className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8"
+      >
         <div className="max-w-2xl mx-auto flex flex-col gap-6 sm:gap-8">
           {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 → branch-3 in parent's color */}
           {parentThread &&

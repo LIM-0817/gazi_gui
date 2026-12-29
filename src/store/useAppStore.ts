@@ -44,6 +44,7 @@ import {
 import { computeAutoLayout } from '../utils/layout.ts';
 import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity.ts';
 import { redactSensitiveText } from '../utils/redact.ts';
+import { createSmoothStreamPacer } from '../utils/streamPacer.ts';
 
 function sameThreadBinding(a: ThreadNode, b: ThreadNode) {
   return a.id === b.id && a.workspaceId === b.workspaceId &&
@@ -2400,6 +2401,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     let lastDbFlush = 0;
     let capturedCliSessionId: string | null = null;
 
+    const pacer = createSmoothStreamPacer({
+      onUpdate: (displayed) => {
+        set((prev) => ({
+          turns: prev.turns.map((t) =>
+            t.id === newTurn.id ? { ...t, assistantResponse: displayed } : t
+          ),
+        }));
+        const ts = Date.now();
+        if (ts - lastDbFlush > 280) {
+          lastDbFlush = ts;
+          void db.turns.update(newTurn.id, { assistantResponse: displayed });
+        }
+      },
+    });
+    controller.signal.addEventListener('abort', () => pacer.abort(), { once: true });
+
     const effectiveSshHost = threadTarget.sshHost ?? undefined;
     const effectiveCliCwd = threadTarget.workingDir;
     const cliSessionKey = effectiveSshHost ? `${provider}@${effectiveSshHost}` : provider;
@@ -2438,21 +2455,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         signal: controller.signal,
         onDelta: (delta) => {
           accumulated += delta;
-          set((prev) => ({
-            turns: prev.turns.map((t) =>
-              t.id === newTurn.id ? { ...t, assistantResponse: accumulated } : t
-            ),
-          }));
-          const ts = Date.now();
-          if (ts - lastDbFlush > 350) {
-            lastDbFlush = ts;
-            void db.turns.update(newTurn.id, { assistantResponse: accumulated });
-          }
+          pacer.push(delta);
         },
       });
 
       controller.signal.throwIfAborted();
       if (!accumulated.trim()) throw new Error('Empty response received.');
+      await pacer.finish();
+      controller.signal.throwIfAborted();
       // Commit the response and its session stamp together. Never re-bind a
       // failed command, a deleted turn, or the parent ID returned as a fork.
       const sid = capturedCliSessionId || native.resumeSessionId;
@@ -2500,9 +2510,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       }
     } catch (err) {
+      pacer.abort();
+      const visiblePartial = pacer.getDisplayedText() || accumulated;
       const errorMessage = controller.signal.aborted ? 'Generation stopped.'
         : redactSensitiveText(err);
-      const failure = { status: 'error' as const, errorMessage, assistantResponse: accumulated };
+      const failure = { status: 'error' as const, errorMessage, assistantResponse: visiblePartial };
       await db.transaction('rw', db.turns, db.threads, async () => {
         if (await db.turns.update(newTurn.id, failure) && isCLIProvider(provider)) {
           await db.threads.update(threadId, {cliSessions: undefined});

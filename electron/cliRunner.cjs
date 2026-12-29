@@ -1026,17 +1026,28 @@ function runCLIStream(opts, sendEvent) {
       if (obj.step_update?.conversation_id) emitSession(obj.step_update.conversation_id);
       if (obj.result?.conversation_id) emitSession(obj.result.conversation_id);
 
-      if (obj.event === 'step_update' && obj.step_update?.step_type === 'agent_response') {
-        if (typeof obj.step_update.text_delta === 'string') {
-          emitDelta(obj.step_update.text_delta);
+      if (
+        obj.event === 'step_update' &&
+        /^(?:agent_response|planner_response)$/i.test(String(obj.step_update?.step_type || ''))
+      ) {
+        const delta = obj.step_update.text_delta ?? obj.step_update.delta;
+        if (typeof delta === 'string') {
+          emitDelta(delta);
         }
       } else if (obj.event === 'result' && obj.result) {
         completed = true;
         if (obj.result.status && obj.result.status !== 'SUCCESS') {
           errorMessage =
             obj.result.error || `Antigravity CLI exited with status ${obj.result.status}`;
-        } else if (!emittedText && typeof obj.result.response === 'string') {
-          emitDelta(obj.result.response);
+        } else if (typeof obj.result.response === 'string') {
+          if (!emittedText) {
+            emitDelta(obj.result.response);
+          } else if (
+            obj.result.response.length > emittedText.length &&
+            obj.result.response.startsWith(emittedText)
+          ) {
+            emitDelta(obj.result.response.slice(emittedText.length));
+          }
         }
       } else if (obj.event === 'error' || obj.error) {
         errorMessage =
