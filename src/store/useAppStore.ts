@@ -309,6 +309,7 @@ interface AppState {
   renameBranchModalThreadId: string | null;
   isNewChatModalOpen: boolean;
   newChatPresetSshHost: string | null;
+  newChatLockSpace: boolean;
   newChatPresetProjectId: string | null;
   projectModalState: { mode: 'create' } | { mode: 'edit'; projectId: string } | null;
   isAddSpaceModalOpen: boolean;
@@ -356,7 +357,10 @@ interface AppState {
   updateWorkspaceEffort: (workspaceId: string, effort: string, threadId?: string | null) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
 
-  openNewChatModal: (presetSshHost?: string | null, presetProjectId?: string | null) => void;
+  openNewChatModal: (
+    presetSshHost?: string | null,
+    opts?: { lockSpace?: boolean; projectId?: string | null }
+  ) => void;
   closeNewChatModal: () => void;
   openCreateProjectModal: () => void;
   openEditProjectModal: (projectId: string) => void;
@@ -469,6 +473,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   renameBranchModalThreadId: null,
   isNewChatModalOpen: false,
   newChatPresetSshHost: null,
+  newChatLockSpace: false,
   newChatPresetProjectId: null,
   projectModalState: null,
   isAddSpaceModalOpen: false,
@@ -738,6 +743,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       mergeModalTargetThreadId: null,
       isNewChatModalOpen: false,
       newChatPresetSshHost: null,
+      newChatLockSpace: false,
       newChatPresetProjectId: null,
       threads: initialThreads,
       turns: [],
@@ -1033,12 +1039,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
-  openNewChatModal: (presetSshHost = null, presetProjectId = null) => {
+  openNewChatModal: (presetSshHost = null, opts) => {
     const cleanHost = presetSshHost?.trim() || null;
     set({
       isNewChatModalOpen: true,
       newChatPresetSshHost: cleanHost,
-      newChatPresetProjectId: presetProjectId,
+      newChatLockSpace: Boolean(opts?.lockSpace),
+      newChatPresetProjectId: opts?.projectId ?? null,
     });
     if (cleanHost) {
       if (!get().remoteCliStatus[cleanHost]) {
@@ -1052,6 +1059,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       isNewChatModalOpen: false,
       newChatPresetSshHost: null,
+      newChatLockSpace: false,
       newChatPresetProjectId: null,
     }),
   openCreateProjectModal: () => set({ projectModalState: { mode: 'create' } }),

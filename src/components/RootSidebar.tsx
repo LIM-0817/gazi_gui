@@ -532,7 +532,7 @@ export const RootSidebar: React.FC = () => {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        openNewChatModal(space.sshHost);
+                        openNewChatModal(space.sshHost, { lockSpace: true });
                         closeDrawerOnMobile();
                       }}
                       title={`New chat in ${space.label}`}
@@ -551,7 +551,7 @@ export const RootSidebar: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
-                            openNewChatModal(space.sshHost);
+                            openNewChatModal(space.sshHost, { lockSpace: true });
                             closeDrawerOnMobile();
                           }}
                           className="text-left pl-6 pr-2 py-1 text-[11px] text-muted-light hover:text-muted transition-colors"
@@ -627,7 +627,7 @@ export const RootSidebar: React.FC = () => {
                 id: 'space-new-chat',
                 label: 'New Chat',
                 icon: <Plus className="w-3.5 h-3.5 text-ink" />,
-                onClick: () => openNewChatModal(spaceMenu.space.sshHost),
+                onClick: () => openNewChatModal(spaceMenu.space.sshHost, { lockSpace: true }),
               },
               {
                 id: 'space-scan-clis',

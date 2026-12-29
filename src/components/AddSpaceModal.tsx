@@ -213,7 +213,7 @@ export const AddSpaceModal: React.FC = () => {
                                   type="button"
                                   onClick={() => {
                                     setAddSpaceModalOpen(false);
-                                    openNewChatModal(host.alias);
+                                    openNewChatModal(host.alias, { lockSpace: true });
                                   }}
                                   className="px-2.5 py-1 rounded-pill bg-surface hover:bg-sage-surface border border-sage-hairline text-[11px] font-medium text-ink transition-colors"
                                 >

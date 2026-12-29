@@ -4,7 +4,6 @@ import {
   Check,
   Folder,
   FolderOpen,
-  Gauge,
   Laptop,
   Loader2,
   LogIn,
@@ -26,15 +25,10 @@ import type { LLMProvider } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { formatWorkspaceBadgeName } from './RootSidebar';
 
-function formatEffortChip(level: string): string {
-  if (!level || level === 'default') return 'Auto';
-  if (level === 'xhigh') return 'XHigh';
-  return level.charAt(0).toUpperCase() + level.slice(1);
-}
-
 export const NewChatModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isNewChatModalOpen);
   const presetSshHost = useAppStore((s) => s.newChatPresetSshHost);
+  const isSpaceLocked = useAppStore((s) => s.newChatLockSpace);
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const settings = useAppStore((s) => s.settings);
@@ -52,8 +46,6 @@ export const NewChatModal: React.FC = () => {
   const [selectedSshHost, setSelectedSshHost] = useState<string | null>(null);
   const [workingDir, setWorkingDir] = useState('');
   const [selectedProvider, setSelectedProvider] = useState<LLMProvider>(settings.activeProvider);
-  const [selectedModelId, setSelectedModelId] = useState<string>('default');
-  const [selectedEffort, setSelectedEffort] = useState<string>(settings.reasoningEffort || 'default');
 
   const [isRemoteBrowserOpen, setIsRemoteBrowserOpen] = useState(false);
   const [remoteBrowseState, setRemoteBrowseState] = useState<{
@@ -75,8 +67,9 @@ export const NewChatModal: React.FC = () => {
     return '~';
   };
 
-  const getSavedModelForProvider = (provider: LLMProvider): string => {
-    const hostClis = selectedSshHost ? remoteCliStatus[selectedSshHost]?.clis : cliStatus;
+  const getSavedModelForProvider = (provider: LLMProvider, hostOverride?: string | null): string => {
+    const host = hostOverride !== undefined ? hostOverride : selectedSshHost;
+    const hostClis = host ? remoteCliStatus[host]?.clis : cliStatus;
     const avail = isCLIProvider(provider)
       ? hostClis?.[provider]?.models
       : providerModels[provider];
@@ -100,8 +93,11 @@ export const NewChatModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
-    const initialHost =
-      presetSshHost !== null ? presetSshHost : activeWs?.sshHost?.trim() || null;
+    const initialHost = isSpaceLocked
+      ? presetSshHost
+      : presetSshHost !== null
+      ? presetSshHost
+      : activeWs?.sshHost?.trim() || null;
 
     setSelectedSshHost(initialHost);
     setWorkingDir(getDefaultDirForSpace(initialHost));
@@ -114,9 +110,7 @@ export const NewChatModal: React.FC = () => {
       if (firstAvailCli) initialProvider = firstAvailCli;
     }
     setSelectedProvider(initialProvider);
-    setSelectedModelId(getSavedModelForProvider(initialProvider));
-    setSelectedEffort(settings.reasoningEffort || 'default');
-  }, [isOpen, presetSshHost]);
+  }, [isOpen, presetSshHost, isSpaceLocked]);
 
   const handleSelectSpace = (host: string | null) => {
     setSelectedSshHost(host);
@@ -243,37 +237,7 @@ export const NewChatModal: React.FC = () => {
       modelId: 'context-isolation-simulator',
     });
     return list;
-  }, [settings, providerModels]);
-
-  const availableModelsForSelected = useMemo(() => {
-    if (isCLIProvider(selectedProvider)) {
-      const detected = activeHostCliStatus?.[selectedProvider]?.models;
-      return detected && detected.length > 0
-        ? detected
-        : PROVIDER_MODELS[selectedProvider].models;
-    }
-    if (selectedProvider === 'demo') return ['context-isolation-simulator'];
-    const fetched = providerModels[selectedProvider];
-    return fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[selectedProvider].models;
-  }, [selectedProvider, activeHostCliStatus, providerModels]);
-
-  const supportedEfforts = useMemo(() => {
-    if (isCLIProvider(selectedProvider)) {
-      const map = activeHostCliStatus?.[selectedProvider]?.modelEfforts;
-      return map?.[selectedModelId] ?? map?.default ?? ['low', 'medium', 'high', 'xhigh'];
-    }
-    if (selectedProvider === 'openai' && /^(o[134]|gpt-5)/i.test(selectedModelId)) {
-      return ['low', 'medium', 'high'];
-    }
-    return [];
-  }, [selectedProvider, selectedModelId, activeHostCliStatus]);
-
-  useEffect(() => {
-    if (supportedEfforts.length === 0) return;
-    if (selectedEffort !== 'default' && !supportedEfforts.includes(selectedEffort)) {
-      setSelectedEffort('default');
-    }
-  }, [supportedEfforts, selectedEffort]);
+  }, [settings, providerModels, selectedSshHost]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -289,25 +253,19 @@ export const NewChatModal: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const handleSelectProvider = (provider: LLMProvider) => {
-    setSelectedProvider(provider);
-    setSelectedModelId(getSavedModelForProvider(provider));
-  };
-
   const handleStart = async (providerOverride?: LLMProvider) => {
     const provider = providerOverride ?? selectedProvider;
-    const modelId = providerOverride
-      ? getSavedModelForProvider(providerOverride)
-      : selectedModelId || getSavedModelForProvider(provider);
+    const modelId = getSavedModelForProvider(provider, selectedSshHost);
 
     await createWorkspace(undefined, undefined, {
       sshHost: selectedSshHost,
       workingDir: workingDir.trim() || undefined,
       provider,
       modelId,
-      effort: selectedEffort,
     });
   };
+
+  const lockedServerLabel = selectedSshHost || 'This computer';
 
   return (
     <div
@@ -319,9 +277,11 @@ export const NewChatModal: React.FC = () => {
         className="w-full max-w-lg rounded-2xl bg-surface border border-sage-hairline shadow-2xl overflow-hidden flex flex-col"
       >
         <div className="px-5 py-3.5 border-b border-sage-hairline bg-sage-subtle flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Plus className="w-4 h-4 text-ink" />
-            <h2 className="text-sm font-semibold text-ink">New Chat</h2>
+          <div className="flex items-center gap-2 min-w-0">
+            <Plus className="w-4 h-4 text-ink shrink-0" />
+            <h2 className="text-sm font-semibold text-ink truncate">
+              {isSpaceLocked ? `New Chat @ ${lockedServerLabel}` : 'New Chat'}
+            </h2>
           </div>
           <button
             type="button"
@@ -334,8 +294,8 @@ export const NewChatModal: React.FC = () => {
         </div>
 
         <div className="p-5 space-y-4 bg-surface max-h-[78vh] overflow-y-auto">
-          {/* 1. Space Selection */}
-          {isDesktopApp && (
+          {/* 1. Space Selection (Only shown when opened from global New Chat, hidden when opened via a Space's + button) */}
+          {isDesktopApp && !isSpaceLocked && (
             <div>
               <div className="flex items-center justify-between mb-2">
                 <label className="text-xs font-semibold text-ink">Space</label>
@@ -519,7 +479,9 @@ export const NewChatModal: React.FC = () => {
                 <div className="flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5 text-ink" />
                   <label className="text-xs font-semibold text-ink">
-                    {selectedSshHost ? `Code Agents (${selectedSshHost})` : 'Code Agents'}
+                    {!isSpaceLocked && selectedSshHost
+                      ? `Code Agents (${selectedSshHost})`
+                      : 'Code Agents'}
                   </label>
                 </div>
                 <button
@@ -562,7 +524,7 @@ export const NewChatModal: React.FC = () => {
                       <button
                         type="button"
                         disabled={!opt.available}
-                        onClick={() => handleSelectProvider(opt.id)}
+                        onClick={() => setSelectedProvider(opt.id)}
                         onDoubleClick={() => {
                           if (opt.available) void handleStart(opt.id);
                         }}
@@ -581,7 +543,9 @@ export const NewChatModal: React.FC = () => {
                         </div>
                         <span
                           className={`text-[10px] font-mono truncate ${
-                            opt.available && !opt.loggedIn ? 'text-danger font-sans font-medium' : 'opacity-75'
+                            opt.available && !opt.loggedIn
+                              ? 'text-danger font-sans font-medium'
+                              : 'opacity-75'
                           }`}
                         >
                           {opt.subtitle}
@@ -594,7 +558,7 @@ export const NewChatModal: React.FC = () => {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleSelectProvider(opt.id);
+                              setSelectedProvider(opt.id);
                               openCLILoginModal(opt.id, selectedSshHost);
                             }}
                             className="w-full px-2 py-1 rounded-pill bg-surface hover:bg-sage-subtle border border-danger/35 text-[11px] font-semibold text-danger flex items-center justify-center gap-1 transition-colors"
@@ -611,55 +575,7 @@ export const NewChatModal: React.FC = () => {
             </div>
           )}
 
-          {/* 4. Model & Reasoning Effort Quick Bar */}
-          {(availableModelsForSelected.length > 1 || supportedEfforts.length > 0) && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl bg-sage-subtle border border-sage-hairline">
-              <div>
-                <label className="block text-[11px] font-semibold text-ink mb-1">Model</label>
-                <select
-                  value={selectedModelId}
-                  onChange={(e) => setSelectedModelId(e.target.value)}
-                  className="w-full rounded-pill bg-surface border border-sage-hairline px-2.5 py-1.5 text-xs text-ink focus:outline-none focus:border-ink"
-                >
-                  {availableModelsForSelected.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {supportedEfforts.length > 0 && (
-                <div>
-                  <label className="text-[11px] font-semibold text-ink mb-1 flex items-center gap-1">
-                    <Gauge className="w-3 h-3 text-muted" />
-                    <span>Reasoning Effort</span>
-                  </label>
-                  <div className="flex flex-wrap gap-1">
-                    {['default', ...supportedEfforts].map((level) => {
-                      const active = selectedEffort === level;
-                      return (
-                        <button
-                          key={level}
-                          type="button"
-                          onClick={() => setSelectedEffort(level)}
-                          className={`px-2 py-1 rounded-pill border text-[11px] font-medium transition-colors ${
-                            active
-                              ? 'bg-accent border-accent text-on-accent'
-                              : 'bg-surface border-sage-hairline text-muted hover:text-ink'
-                          }`}
-                        >
-                          {formatEffortChip(level)}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 5. Other API / Local Providers */}
+          {/* 4. Other API / Local Providers */}
           <div>
             <label className="block text-xs font-semibold text-ink mb-2">
               {cliOptions.length > 0 ? 'API & Local Providers' : 'Provider'}
@@ -671,7 +587,7 @@ export const NewChatModal: React.FC = () => {
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => handleSelectProvider(opt.id)}
+                    onClick={() => setSelectedProvider(opt.id)}
                     onDoubleClick={() => void handleStart(opt.id)}
                     className={`text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${
                       isSelected
