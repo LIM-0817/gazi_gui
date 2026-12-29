@@ -11,6 +11,7 @@ import {
   isCorruptedCredentialStorePreserved,
   loadCredentials,
   normalizeEndpointBaseUrl,
+  scrubPlaintextKeysFromLocalStorage,
   SETTINGS_STORAGE_KEY,
   type PendingLegacyCredentialNotice,
 } from '../llm/credentials.ts';
@@ -710,33 +711,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().initialized) return;
     if (initPromise) return initPromise;
     initPromise = (async () => {
-      try {
-        const credRes = await loadCredentials(get().settings.openaiBaseUrl);
-        const mergedSettings = sanitizeActiveProvider(
-          {
-            ...get().settings,
-            openaiApiKey: credRes.openaiApiKey,
-            anthropicApiKey: credRes.anthropicApiKey,
-            geminiApiKey: credRes.geminiApiKey,
-            approvedLocalEndpoints: getApprovedKeylessLocalEndpoints(),
-          },
-          get().cliStatus
-        );
-        credentialsLoaded = true;
-        saveSettingsToStorage(mergedSettings);
-        set({
-          settings: mergedSettings,
-          credentialStorageStatus: credRes.storageStatus,
-          corruptedStorePreserved: credRes.corruptedStorePreserved,
-          pendingLegacyNotice: credRes.pendingLegacyNotice,
-        });
-      } catch {
-        set({
-          credentialStorageStatus: 'failed',
-          corruptedStorePreserved: isCorruptedCredentialStorePreserved(),
-          pendingLegacyNotice: getPendingLegacyCredentialNotice(),
-        });
-      }
+      scrubPlaintextKeysFromLocalStorage([]);
+      const mergedSettings = sanitizeActiveProvider(
+        {
+          ...get().settings,
+          openaiApiKey: '',
+          anthropicApiKey: '',
+          geminiApiKey: '',
+          approvedLocalEndpoints: [],
+        },
+        get().cliStatus
+      );
+      credentialsLoaded = true;
+      saveSettingsToStorage(mergedSettings);
+      set({ settings: mergedSettings });
       let workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
 
       if (workspaces.length === 0) {
@@ -2994,130 +2982,320 @@ async function migrateMultiRootWorkspaces(): Promise<void> {
 async function seedStarterWorkspaces(): Promise<void> {
   const now = Date.now();
 
-  // Root 대화 1: LLM 추론 최적화 (메인 스레드 + KV Cache 분기 A')
-  const ws1Id = uid('ws');
-  const ws1: Workspace = {
-    id: ws1Id,
-    title: 'LLM 추론 최적화 기법 (A → B vs A\')',
-    createdAt: now - 4000,
+  // 1. Starter Multi-Server Project Example (1 Project under PROJECTS)
+  const projId = uid('proj');
+  const starterProject: Project = {
+    id: projId,
+    name: 'Example: Lab Notes & Analysis',
+    collapsed: false,
+    createdAt: now - 5000,
+    updatedAt: now - 2000,
+    agents: [
+      {
+        id: uid('pagent'),
+        sshHost: null,
+        workingDir: '~/lab-notes',
+        provider: 'codex-cli',
+        modelId: 'gpt-6.3-astra',
+        effort: 'medium',
+      },
+      {
+        id: uid('pagent'),
+        sshHost: 'lab-server',
+        workingDir: '~/data-analysis',
+        provider: 'claude-cli',
+        modelId: 'claude-sonnet',
+        effort: 'medium',
+      },
+    ],
+  };
+
+  const projWsId = uid('ws');
+  const projWs: Workspace = {
+    id: projWsId,
+    title: 'DNA & Protein Study',
+    projectId: projId,
+    sshHost: null,
+    workingDir: '~/lab-notes',
+    defaultProvider: 'codex-cli',
+    defaultModelId: 'gpt-6.3-astra',
+    defaultEffort: 'medium',
+    createdAt: now - 4800,
+    updatedAt: now - 2000,
+  };
+
+  const pZ1MainId = uid('th');
+  const pZ2MainId = uid('th');
+  const pZ2BranchId = uid('th');
+
+  const pTurnZ1_1 = uid('turn');
+  const pTurnZ2_1 = uid('turn');
+  const pTurnZ2_B1 = uid('turn');
+  const pTurnCrossMerge = uid('turn');
+  const pTurnZ1_2 = uid('turn');
+
+  // 2. Starter Single-Agent Chat Example (1 Chat under SPACES -> This computer)
+  const chatWsId = uid('ws');
+  const chatWs: Workspace = {
+    id: chatWsId,
+    title: 'Example: DNA Base Counter',
+    projectId: null,
+    sshHost: null,
+    workingDir: '~/bio-basics',
+    defaultProvider: 'codex-cli',
+    defaultModelId: 'gpt-6.3-astra',
+    defaultEffort: 'medium',
+    createdAt: now - 3500,
     updatedAt: now - 1000,
   };
 
-  const mainThreadId = uid('th');
-  const branchThreadId = uid('th');
-  const turnAId = uid('turn');
-  const turnBId = uid('turn');
-  const turnAPrimeId = uid('turn');
-
-  // Root 대화 2: 비 오는 날 저녁 메뉴 추천 (완전히 별개인 두 번째 좌측 Root 대화)
-  const ws2Id = uid('ws');
-  const ws2: Workspace = {
-    id: ws2Id,
-    title: '비 오는 날 저녁 메뉴 추천',
-    createdAt: now - 2000,
-    updatedAt: now - 2000,
-  };
-  const root2ThreadId = uid('th');
-  const turnCId = uid('turn');
+  const cMainId = uid('th');
+  const cBranchId = uid('th');
+  const cTurnM1 = uid('turn');
+  const cTurnB1 = uid('turn');
+  const cTurnMerge = uid('turn');
+  const cTurnM2 = uid('turn');
 
   const threads: ThreadNode[] = [
+    // Single-Agent Chat Example Threads
     {
-      id: mainThreadId,
-      workspaceId: ws1Id,
-      title: 'LLM 추론 최적화 (메인)',
+      id: cMainId,
+      workspaceId: chatWsId,
+      title: 'Example: DNA Base Counter',
       parentThreadId: null,
       forkFromTurnId: null,
       colorAccent: 'emerald',
-      position: { x: 310, y: 56 },
-      createdAt: now - 4000,
-      updatedAt: now - 1500,
+      position: { x: 120, y: 56 },
+      sshHost: null,
+      workingDir: '~/bio-basics',
+      agentProvider: 'codex-cli',
+      agentModelId: 'gpt-6.3-astra',
+      agentEffort: 'medium',
+      createdAt: now - 3500,
+      updatedAt: now - 1000,
     },
     {
-      id: branchThreadId,
-      workspaceId: ws1Id,
-      title: '하위 분기 A\': KV Cache 메모리 해결책',
-      parentThreadId: mainThreadId,
-      forkFromTurnId: turnAId,
-      anchorSnippet: 'KV Cache(Key-Value Cache)는 이전 토큰의 연산 결과를 메모리에 재사용합니다',
+      id: cBranchId,
+      workspaceId: chatWsId,
+      title: 'Calculate GC percentage',
+      customBranchName: 'gc-content',
+      parentThreadId: cMainId,
+      forkFromTurnId: cTurnM1,
       colorAccent: 'indigo',
-      position: { x: 310, y: 396 },
-      createdAt: now - 1400,
-      updatedAt: now - 1400,
+      position: { x: 460, y: 220 },
+      sshHost: null,
+      workingDir: '~/bio-basics',
+      agentProvider: 'codex-cli',
+      agentModelId: 'gpt-6.3-astra',
+      agentEffort: 'medium',
+      createdAt: now - 2900,
+      updatedAt: now - 2400,
+    },
+
+    // Multi-Server Project Example Threads
+    {
+      id: pZ1MainId,
+      workspaceId: projWsId,
+      title: 'Codex CLI (This computer)',
+      parentThreadId: null,
+      forkFromTurnId: null,
+      colorAccent: 'emerald',
+      position: { x: 100, y: 56 },
+      sshHost: null,
+      workingDir: '~/lab-notes',
+      agentProvider: 'codex-cli',
+      agentModelId: 'gpt-6.3-astra',
+      agentEffort: 'medium',
+      createdAt: now - 4800,
+      updatedAt: now - 2000,
     },
     {
-      id: root2ThreadId,
-      workspaceId: ws2Id,
-      title: '비 오는 날 저녁 메뉴 추천',
+      id: pZ2MainId,
+      workspaceId: projWsId,
+      title: 'Claude Code (lab-server)',
       parentThreadId: null,
       forkFromTurnId: null,
       colorAccent: 'amber',
-      position: { x: 100, y: 140 },
-      createdAt: now - 2000,
-      updatedAt: now - 2000,
+      position: { x: 860, y: 56 },
+      sshHost: 'lab-server',
+      workingDir: '~/data-analysis',
+      agentProvider: 'claude-cli',
+      agentModelId: 'claude-sonnet',
+      agentEffort: 'medium',
+      createdAt: now - 4750,
+      updatedAt: now - 3800,
+    },
+    {
+      id: pZ2BranchId,
+      workspaceId: projWsId,
+      title: 'Find start codon ATG',
+      customBranchName: 'start-codon',
+      parentThreadId: pZ2MainId,
+      forkFromTurnId: pTurnZ2_1,
+      colorAccent: 'rose',
+      position: { x: 1200, y: 220 },
+      sshHost: 'lab-server',
+      workingDir: '~/data-analysis',
+      agentProvider: 'claude-cli',
+      agentModelId: 'claude-sonnet',
+      agentEffort: 'medium',
+      createdAt: now - 4200,
+      updatedAt: now - 3900,
     },
   ];
 
   const turns: Turn[] = [
+    // Single-Agent Chat Example Turns
     {
-      id: turnAId,
-      workspaceId: ws1Id,
-      threadId: mainThreadId,
+      id: cTurnM1,
+      workspaceId: chatWsId,
+      threadId: cMainId,
       index: 0,
       kind: 'chat',
-      userPrompt: '[질문 A] Transformer 추론 속도를 높이는 핵심 기법 2가지만 알려줘.',
+      userPrompt: 'Write a simple Python script to count A, T, G, and C in a DNA sequence.',
       assistantResponse:
-        'Transformer 추론 최적화의 대표 기법 두 가지는 다음과 같습니다:\n\n1. **KV Cache**: `KV Cache(Key-Value Cache)는 이전 토큰의 연산 결과를 메모리에 재사용합니다`. 이를 통해 매 토큰 생성 시 과거 시퀀스를 다시 계산하지 않아도 됩니다.\n2. **Speculative Decoding**: 작은 Draft 모델이 여러 토큰을 먼저 추측하고 큰 모델이 한 번에 검증하여 지연 시간을 줄입니다.',
+        'Added `count_bases()` in `dna_tools.py` to count each DNA letter:\n\n| Base | Count |\n| :--- | :--- |\n| `A` | 4 |\n| `T` | 3 |\n| `G` | 2 |\n| `C` | 3 |\n\nRight-click any response to test a side idea in a new branch without cluttering `main`.',
       status: 'done',
-      provider: 'demo',
-      modelId: 'context-isolation-simulator',
-      createdAt: now - 3800,
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 3400,
     },
     {
-      id: turnBId,
-      workspaceId: ws1Id,
-      threadId: mainThreadId,
+      id: cTurnB1,
+      workspaceId: chatWsId,
+      threadId: cBranchId,
+      index: 0,
+      kind: 'chat',
+      sourceTurnIds: [cTurnM1],
+      userPrompt: 'Also calculate the GC% (percentage of G and C letters).',
+      assistantResponse:
+        'Tested a simple GC% helper in this isolated branch:\n\n- Calculates `(G + C) / total * 100` to show how much of the DNA is G or C.',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 2800,
+    },
+    {
+      id: cTurnMerge,
+      workspaceId: chatWsId,
+      threadId: cMainId,
       index: 1,
-      kind: 'chat',
-      userPrompt: '[후속 질문 B] 그럼 Speculative Decoding을 파이썬 코드로 구현할 때 주의점은?',
+      kind: 'merge',
+      sourceTurnIds: [cTurnB1],
+      mergedFromThreadId: cBranchId,
+      mergedFromTurnId: cTurnB1,
+      mergedFromTitle: 'Calculate GC percentage',
+      mergedFromBranchName: 'gc-content',
+      mergedFromBranchColor: '#4f9cf9',
+      userPrompt: '[Squash Merge] Key conclusions from "gc-content"',
       assistantResponse:
-        'Speculative Decoding 구현 시에는 **Draft 모델과 Target 모델의 토크나이저(Vocabulary)가 완전히 동일**해야 하며, Rejection Sampling 확률 보정 수식을 정확히 지켜야 출력 분포가 왜곡되지 않습니다.',
+        '- Add a GC% helper using `(G + C) / total length * 100`.',
       status: 'done',
-      provider: 'demo',
-      modelId: 'context-isolation-simulator',
-      createdAt: now - 2500,
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 2200,
     },
     {
-      id: turnAPrimeId,
-      workspaceId: ws1Id,
-      threadId: branchThreadId,
+      id: cTurnM2,
+      workspaceId: chatWsId,
+      threadId: cMainId,
+      index: 2,
+      kind: 'chat',
+      sourceTurnIds: [cTurnM1, cTurnMerge],
+      userPrompt: 'Add the GC% function to dna_tools.py.',
+      assistantResponse:
+        'Updated `dna_tools.py` so it prints both the A, T, G, C counts and the GC%.',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 1500,
+    },
+
+    // Multi-Server Project Example Turns
+    {
+      id: pTurnZ1_1,
+      workspaceId: projWsId,
+      threadId: pZ1MainId,
       index: 0,
       kind: 'chat',
-      userPrompt: '[하위 질문 A\'] KV Cache가 길어지면 VRAM이 부족해지는데 이건 어떻게 해결해?',
+      userPrompt: 'Create a simple comparison of DNA and RNA in notes.md.',
       assistantResponse:
-        '이 브랜치는 **`질문 A` 시점에서 분기**되어 메인 스레드의 **`후속 질문 B(Speculative Decoding)` 맥락이 섞이지 않았습니다.**\n\nKV Cache 메모리 병목 해결책:\n- **PagedAttention (vLLM)**: OS 가상 메모리처럼 KV 블록을 비연속 페이지로 나누어 메모리 파편화를 없앱니다.\n- **Grouped-Query Attention (GQA)**: Key·Value 헤드를 여러 Query 헤드가 공유해 캐시 크기를 1/4~1/8 수준으로 줄입니다.\n\n필요한 해결책만 정리한 뒤 우클릭 메뉴에서 부모 스레드로 결론을 병합할 수 있습니다.',
+        'Created `notes.md` in `@ lab-notes` comparing DNA (double-stranded, uses T) and RNA (single-stranded, uses U).',
       status: 'done',
-      provider: 'demo',
-      modelId: 'context-isolation-simulator',
-      createdAt: now - 1300,
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 4600,
     },
     {
-      id: turnCId,
-      workspaceId: ws2Id,
-      threadId: root2ThreadId,
+      id: pTurnZ2_1,
+      workspaceId: projWsId,
+      threadId: pZ2MainId,
       index: 0,
       kind: 'chat',
-      userPrompt: '비 오는 날 먹기 좋은 따뜻한 저녁 메뉴 추천해줘.',
+      userPrompt: 'Check the sample insulin file on lab-server and count how many amino acids it has.',
       assistantResponse:
-        '비 오는 날 저녁으로는 바지락 칼국수, 얼큰한 순두부찌개, 또는 해물파전과 따뜻한 어묵탕 조합을 추천합니다.',
+        'Checked `insulin.fasta` on `lab-server`: the sample protein has 51 amino acids in total.',
       status: 'done',
-      provider: 'demo',
-      modelId: 'context-isolation-simulator',
-      createdAt: now - 1900,
+      provider: 'claude-cli',
+      modelId: 'claude-sonnet',
+      createdAt: now - 4500,
+    },
+    {
+      id: pTurnZ2_B1,
+      workspaceId: projWsId,
+      threadId: pZ2BranchId,
+      index: 0,
+      kind: 'chat',
+      sourceTurnIds: [pTurnZ2_1],
+      userPrompt: 'Find where the start codon (ATG) appears in gene.fasta.',
+      assistantResponse:
+        'Found the start codon `ATG` at position 1 in `gene.fasta` on `lab-server`.',
+      status: 'done',
+      provider: 'claude-cli',
+      modelId: 'claude-sonnet',
+      createdAt: now - 4000,
+    },
+    {
+      id: pTurnCrossMerge,
+      workspaceId: projWsId,
+      threadId: pZ1MainId,
+      index: 1,
+      kind: 'merge',
+      sourceTurnIds: [pTurnZ2_B1],
+      mergedFromThreadId: pZ2BranchId,
+      mergedFromTurnId: pTurnZ2_B1,
+      mergedFromTitle: 'Find start codon ATG',
+      mergedFromBranchName: 'start-codon',
+      mergedFromBranchColor: '#9b7bf7',
+      mergedFromAgentLabel: 'Claude Code @ lab-server',
+      userPrompt: '[Squash Merge] Key conclusions from "start-codon" (Claude Code @ lab-server)',
+      assistantResponse:
+        '- Sample insulin has 51 amino acids, and the start codon `ATG` is at position 1 in `gene.fasta`.',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 3600,
+    },
+    {
+      id: pTurnZ1_2,
+      workspaceId: projWsId,
+      threadId: pZ1MainId,
+      index: 2,
+      kind: 'chat',
+      sourceTurnIds: [pTurnZ1_1, pTurnCrossMerge],
+      userPrompt: 'Add that result to the bottom of notes.md.',
+      assistantResponse:
+        'Added the insulin length (51 amino acids) and `ATG` start codon result to `notes.md`.',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 2100,
     },
   ];
 
-  await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
-    await db.workspaces.bulkAdd([ws1, ws2]);
+  await db.transaction('rw', db.projects, db.workspaces, db.threads, db.turns, async () => {
+    await db.projects.add(starterProject);
+    await db.workspaces.bulkAdd([chatWs, projWs]);
     await db.threads.bulkAdd(threads);
     await db.turns.bulkAdd(turns);
   });
