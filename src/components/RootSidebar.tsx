@@ -316,7 +316,7 @@ export const RootSidebar: React.FC = () => {
             openNewChatModal(activeWs?.sshHost ?? null);
             closeDrawerOnMobile();
           }}
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-ink text-xs font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
+          className="btn-gazi-gradient-border w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink text-xs font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
         >
           <Plus className="w-4 h-4 text-ink-secondary" />
           <span>New Chat</span>

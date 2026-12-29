@@ -172,6 +172,21 @@ html.dark {
   box-shadow: none;
 }
 
+/* GaziGUI logo gradient border for New Chat button (Light & Dark adaptive) */
+.btn-gazi-gradient-border {
+  border: 1.5px solid transparent;
+  background-image:
+    linear-gradient(var(--color-surface), var(--color-surface)),
+    linear-gradient(135deg, #34bc68 0%, #48a0ce 48%, #916cf6 100%);
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+}
+.btn-gazi-gradient-border:hover {
+  background-image:
+    linear-gradient(var(--color-sage-surface), var(--color-sage-surface)),
+    linear-gradient(135deg, #34bc68 0%, #48a0ce 48%, #916cf6 100%);
+}
+
 /* Branch identifier typography (main, branch-1, branch-2, ...) */
 .font-branch {
   font-family: "Ubuntu Mono", "UbuntuMono-Regular", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
