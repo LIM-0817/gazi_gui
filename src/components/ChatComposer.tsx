@@ -1128,21 +1128,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             )}
           </div>
 
-          {/* Read-only Locked Agent Badge + Sub-Model Selector */}
-          {isCLIProvider(effectiveProvider) && (
-            <span
-              title={activeAgentLabel}
-              className="h-6 px-2 rounded-full bg-sage-subtle border border-sage-hairline text-[11px] font-medium text-ink-secondary inline-flex items-center gap-1 select-none"
-            >
-              <ModelBrandIcon
-                provider={effectiveProvider}
-                modelId=""
-                className="w-3 h-3 shrink-0"
-              />
-              <span className="truncate max-w-[164px]">{activeAgentLabel}</span>
-            </span>
-          )}
-
+          {/* Sub-Model Selector */}
           <div ref={modelPickerRef} className="relative flex items-center">
             <button
               type="button"
