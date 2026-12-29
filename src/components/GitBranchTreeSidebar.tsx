@@ -43,7 +43,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const toggleGitGraph = useAppStore((s) => s.toggleGitGraph);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
-  const deleteThreadSubtree = useAppStore((s) => s.deleteThreadSubtree);
+  const requestDeleteThreadSubtree = useAppStore((s) => s.requestDeleteThreadSubtree);
   const buildContextReport = useAppStore((s) => s.buildContextReport);
 
   const [rowMenu, setRowMenu] = useState<{
@@ -536,7 +536,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
               dividerBefore: true,
               disabled: rowMenu.row.lane === 0,
               icon: <Trash2 className="w-4 h-4 text-danger" />,
-              onClick: () => void deleteThreadSubtree(rowMenu.row.threadId),
+              onClick: () => requestDeleteThreadSubtree(rowMenu.row.threadId),
             },
           ]}
         />

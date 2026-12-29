@@ -50,13 +50,13 @@ export const RootSidebar: React.FC = () => {
   const openCreateProjectModal = useAppStore((s) => s.openCreateProjectModal);
   const openEditProjectModal = useAppStore((s) => s.openEditProjectModal);
   const toggleProjectCollapsed = useAppStore((s) => s.toggleProjectCollapsed);
-  const deleteProject = useAppStore((s) => s.deleteProject);
+  const requestDeleteProject = useAppStore((s) => s.requestDeleteProject);
   const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
   const toggleSpaceCollapsed = useAppStore((s) => s.toggleSpaceCollapsed);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const updateWorkspaceWorkingDir = useAppStore((s) => s.updateWorkspaceWorkingDir);
-  const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
+  const requestDeleteWorkspace = useAppStore((s) => s.requestDeleteWorkspace);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
@@ -611,7 +611,7 @@ export const RootSidebar: React.FC = () => {
                 danger: true,
                 dividerBefore: true,
                 icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
-                onClick: () => void deleteProject(projectMenu.project.id),
+                onClick: () => requestDeleteProject(projectMenu.project.id),
               },
             ]}
           />
@@ -685,7 +685,7 @@ export const RootSidebar: React.FC = () => {
                 dividerBefore: true,
                 icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
                 onClick: () => {
-                  void deleteWorkspace(chatMenu.workspace.id);
+                  requestDeleteWorkspace(chatMenu.workspace.id);
                 },
               },
             ]}

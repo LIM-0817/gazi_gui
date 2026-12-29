@@ -110,7 +110,7 @@ export const CanvasView: React.FC = () => {
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const toggleThreadCollapsed = useAppStore((s) => s.toggleThreadCollapsed);
   const setAllBranchesCollapsed = useAppStore((s) => s.setAllBranchesCollapsed);
-  const deleteThreadSubtree = useAppStore((s) => s.deleteThreadSubtree);
+  const requestDeleteThreadSubtree = useAppStore((s) => s.requestDeleteThreadSubtree);
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
 
@@ -1116,7 +1116,7 @@ export const CanvasView: React.FC = () => {
                     danger: true,
                     dividerBefore: true,
                     icon: <Trash2 className="w-4 h-4 text-danger" />,
-                    onClick: () => void deleteThreadSubtree(menuThread.id),
+                    onClick: () => requestDeleteThreadSubtree(menuThread.id),
                   },
                 ]
               : []),

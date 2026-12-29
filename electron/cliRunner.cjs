@@ -2798,6 +2798,319 @@ async function loadCLISessionTurns({ provider, sessionId, sshHost } = {}) {
   return loadLocalCLISessionTurns(provider, sessionId);
 }
 
+const REMOTE_EXPLORER_PYTHON_SCRIPT = `
+import sys, os, json
+
+mode = sys.argv[1]
+target_raw = sys.argv[2] if len(sys.argv) > 2 else "~"
+home = os.path.expanduser("~")
+
+def resolve_target(p):
+    s = (p or "").strip()
+    if not s or s == "~":
+        return home
+    if s.startswith("~/"):
+        return os.path.abspath(os.path.join(home, s[2:]))
+    return os.path.abspath(os.path.expanduser(s))
+
+if mode == "list":
+    resolved = resolve_target(target_raw)
+    if not os.path.exists(resolved):
+        print(json.dumps({"ok": False, "error": f"Directory not found: {resolved}", "resolvedPath": resolved, "entries": []}))
+        sys.exit(0)
+    if not os.path.isdir(resolved):
+        print(json.dumps({"ok": False, "error": f"Not a directory: {resolved}", "resolvedPath": resolved, "entries": []}))
+        sys.exit(0)
+    items = []
+    try:
+        with os.scandir(resolved) as it:
+            for entry in it:
+                name = entry.name
+                if name == ".DS_Store":
+                    continue
+                full_p = os.path.join(resolved, name)
+                try:
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                except Exception:
+                    is_dir = False
+                item = {"name": name, "path": full_p, "kind": "dir" if is_dir else "file"}
+                if not is_dir:
+                    try:
+                        item["size"] = entry.stat(follow_symlinks=True).st_size
+                    except Exception:
+                        pass
+                items.append(item)
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": str(e), "resolvedPath": resolved, "entries": []}))
+        sys.exit(0)
+    items.sort(key=lambda x: (0 if x["kind"] == "dir" else 1, x["name"].lower()))
+    print(json.dumps({"ok": True, "error": None, "resolvedPath": resolved, "entries": items[:500]}))
+elif mode == "read":
+    resolved = resolve_target(target_raw)
+    if not os.path.isfile(resolved):
+        print(json.dumps({"ok": False, "error": "File not found.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
+        sys.exit(0)
+    try:
+        sz = os.path.getsize(resolved)
+        max_b = 65536
+        with open(resolved, "rb") as fh:
+            buf = fh.read(max_b + 1)
+        trunc = len(buf) > max_b
+        if trunc:
+            buf = buf[:max_b]
+        is_bin = b"\\x00" in buf[:4096]
+        if is_bin:
+            print(json.dumps({"ok": True, "error": None, "content": "", "truncated": False, "isBinary": True, "size": sz}))
+        else:
+            txt = buf.decode("utf-8", errors="replace")
+            print(json.dumps({"ok": True, "error": None, "content": txt, "truncated": trunc, "isBinary": False, "size": sz}))
+    except Exception as e:
+        print(json.dumps({"ok": False, "error": str(e), "content": "", "truncated": False, "isBinary": False, "size": 0}))
+`;
+
+async function runRemoteExplorerPython(sshHost, mode, targetPath) {
+  let host;
+  try {
+    host = validateSshHost(sshHost);
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+
+  const pyCmd = [
+    REMOTE_PATH_PREFIX,
+    'PYBIN=$(command -v python3 || command -v python || true);',
+    'if [ -z "$PYBIN" ]; then printf \'{"ok":false,"error":"python3 is not available on remote host"}\\n\'; exit 0; fi;',
+    `"$PYBIN" -c ${shellQuote(REMOTE_EXPLORER_PYTHON_SCRIPT)} ${shellQuote(mode)} ${shellQuote(targetPath || '~')}`,
+  ].join(' ');
+
+  const res = await execQuick(
+    'ssh',
+    [
+      '-n',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=8',
+      '--',
+      host,
+      `bash -lc ${shellQuote(pyCmd)}`,
+    ],
+    12000
+  );
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: (sanitizeCliStderr(res.stderr || res.stdout) || 'SSH directory query failed').slice(0, 240),
+    };
+  }
+
+  const lines = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  const lastLine = lines[lines.length - 1] || '';
+  try {
+    return JSON.parse(lastLine);
+  } catch {
+    return { ok: false, error: 'Unable to parse remote directory response.' };
+  }
+}
+
+async function listWorkspaceEntries({ dirPath, sshHost } = {}) {
+  if (sshHost && String(sshHost).trim()) {
+    const remoteRes = await runRemoteExplorerPython(
+      sshHost,
+      'list',
+      String(dirPath || '~').trim() || '~'
+    );
+    return {
+      ok: Boolean(remoteRes.ok),
+      error: remoteRes.error || null,
+      resolvedPath: remoteRes.resolvedPath || String(dirPath || '~'),
+      entries: Array.isArray(remoteRes.entries) ? remoteRes.entries : [],
+    };
+  }
+
+  const raw = String(dirPath || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      error: 'No workspace folder configured.',
+      resolvedPath: '',
+      entries: [],
+    };
+  }
+
+  const home = os.homedir();
+  const expanded =
+    raw === '~' ? home : raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
+  const resolvedPath = path.resolve(expanded);
+
+  try {
+    if (!fs.existsSync(resolvedPath)) {
+      return {
+        ok: false,
+        error: `Directory not found: ${resolvedPath}`,
+        resolvedPath,
+        entries: [],
+      };
+    }
+    const rootStat = fs.statSync(resolvedPath);
+    if (!rootStat.isDirectory()) {
+      return {
+        ok: false,
+        error: `Not a directory: ${resolvedPath}`,
+        resolvedPath,
+        entries: [],
+      };
+    }
+
+    const dirents = fs.readdirSync(resolvedPath, { withFileTypes: true });
+    const items = [];
+    for (const d of dirents) {
+      if (d.name === '.DS_Store') continue;
+      const fullPath = path.join(resolvedPath, d.name);
+      let isDir = d.isDirectory();
+      let size;
+      if (d.isSymbolicLink()) {
+        try {
+          const st = fs.statSync(fullPath);
+          isDir = st.isDirectory();
+          if (!isDir) size = st.size;
+        } catch {
+          isDir = false;
+        }
+      } else if (!isDir) {
+        try {
+          size = fs.statSync(fullPath).size;
+        } catch {
+          // ignore
+        }
+      }
+      items.push({
+        name: d.name,
+        path: fullPath,
+        kind: isDir ? 'dir' : 'file',
+        ...(typeof size === 'number' ? { size } : {}),
+      });
+    }
+
+    items.sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    return {
+      ok: true,
+      error: null,
+      resolvedPath,
+      entries: items.slice(0, 500),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      resolvedPath,
+      entries: [],
+    };
+  }
+}
+
+async function readWorkspaceFilePreview({ filePath, sshHost } = {}) {
+  if (sshHost && String(sshHost).trim()) {
+    const remoteRes = await runRemoteExplorerPython(sshHost, 'read', filePath);
+    return {
+      ok: Boolean(remoteRes.ok),
+      error: remoteRes.error || null,
+      content: typeof remoteRes.content === 'string' ? remoteRes.content : '',
+      truncated: Boolean(remoteRes.truncated),
+      isBinary: Boolean(remoteRes.isBinary),
+      size: typeof remoteRes.size === 'number' ? remoteRes.size : 0,
+    };
+  }
+
+  const raw = String(filePath || '').trim();
+  if (!raw) {
+    return {
+      ok: false,
+      error: 'No file selected.',
+      content: '',
+      truncated: false,
+      isBinary: false,
+      size: 0,
+    };
+  }
+
+  const home = os.homedir();
+  const expanded =
+    raw === '~' ? home : raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
+  const resolved = path.resolve(expanded);
+
+  let fd = null;
+  try {
+    const st = fs.statSync(resolved);
+    if (!st.isFile()) {
+      return {
+        ok: false,
+        error: 'Not a regular file.',
+        content: '',
+        truncated: false,
+        isBinary: false,
+        size: 0,
+      };
+    }
+    const maxBytes = 65536;
+    const readLen = Math.min(st.size, maxBytes);
+    const buf = Buffer.alloc(readLen);
+    fd = fs.openSync(resolved, 'r');
+    const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
+    const slice = buf.subarray(0, bytesRead);
+    const checkLen = Math.min(slice.length, 4096);
+    let isBinary = false;
+    for (let i = 0; i < checkLen; i++) {
+      if (slice[i] === 0) {
+        isBinary = true;
+        break;
+      }
+    }
+    if (isBinary) {
+      return {
+        ok: true,
+        error: null,
+        content: '',
+        truncated: false,
+        isBinary: true,
+        size: st.size,
+      };
+    }
+    return {
+      ok: true,
+      error: null,
+      content: slice.toString('utf8'),
+      truncated: st.size > maxBytes,
+      isBinary: false,
+      size: st.size,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      content: '',
+      truncated: false,
+      isBinary: false,
+      size: 0,
+    };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 module.exports = {
   detectCLIs,
   detectRemoteCLIs,
@@ -2811,6 +3124,8 @@ module.exports = {
   abortCLILogin,
   listCLISessions,
   loadCLISessionTurns,
+  listWorkspaceEntries,
+  readWorkspaceFilePreview,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,

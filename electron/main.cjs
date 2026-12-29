@@ -13,6 +13,8 @@ const {
   abortCLILogin,
   listCLISessions,
   loadCLISessionTurns,
+  listWorkspaceEntries,
+  readWorkspaceFilePreview,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,
@@ -169,6 +171,14 @@ app.whenReady().then(() => {
 
   ipcMain.handle('gazi:cli-load-session', async (_event, opts) => {
     return loadCLISessionTurns(opts || {});
+  });
+
+  ipcMain.handle('gazi:workspace-list-entries', async (_event, opts) => {
+    return listWorkspaceEntries(opts || {});
+  });
+
+  ipcMain.handle('gazi:workspace-read-file', async (_event, opts) => {
+    return readWorkspaceFilePreview(opts || {});
   });
 
   ipcMain.handle('gazi:pick-folder', async (event) => {

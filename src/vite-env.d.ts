@@ -87,6 +87,29 @@ export interface ImportedCLITurn {
   createdAt?: number;
 }
 
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  kind: 'dir' | 'file';
+  size?: number;
+}
+
+export interface WorkspaceEntriesResult {
+  ok: boolean;
+  error: string | null;
+  resolvedPath: string;
+  entries: WorkspaceFileEntry[];
+}
+
+export interface WorkspaceFilePreviewResult {
+  ok: boolean;
+  error: string | null;
+  content: string;
+  truncated: boolean;
+  isBinary: boolean;
+  size: number;
+}
+
 declare global {
   interface Window {
     gaziDesktop?: {
@@ -121,6 +144,14 @@ declare global {
         error: string | null;
         turns: ImportedCLITurn[];
       }>;
+      listWorkspaceEntries?: (opts: {
+        dirPath?: string;
+        sshHost?: string;
+      }) => Promise<WorkspaceEntriesResult>;
+      readWorkspaceFilePreview?: (opts: {
+        filePath: string;
+        sshHost?: string;
+      }) => Promise<WorkspaceFilePreviewResult>;
       pickFolder?: () => Promise<string | null>;
       checkCLIAuth?: (
         provider: LocalCLIProviderId,

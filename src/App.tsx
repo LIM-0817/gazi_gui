@@ -12,7 +12,9 @@ import { ProjectModal } from './components/ProjectModal';
 import { AddSpaceModal } from './components/AddSpaceModal';
 import { CLILoginModal } from './components/CLILoginModal';
 import { ResumeSessionModal } from './components/ResumeSessionModal';
+import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
+import { WorkspaceFileExplorer } from './components/WorkspaceFileExplorer';
 import { useAppStore } from './store/useAppStore';
 
 export const App: React.FC = () => {
@@ -28,6 +30,7 @@ export const App: React.FC = () => {
   const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
   const cliLoginModalTarget = useAppStore((s) => s.cliLoginModalTarget);
   const resumeModalTarget = useAppStore((s) => s.resumeModalTarget);
+  const deleteConfirmTarget = useAppStore((s) => s.deleteConfirmTarget);
   const themeMode = useAppStore((s) => s.settings.theme);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
@@ -102,7 +105,8 @@ export const App: React.FC = () => {
         !projectModalState &&
         !isAddSpaceModalOpen &&
         !cliLoginModalTarget &&
-        !resumeModalTarget
+        !resumeModalTarget &&
+        !deleteConfirmTarget
       ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -125,6 +129,7 @@ export const App: React.FC = () => {
     isAddSpaceModalOpen,
     cliLoginModalTarget,
     resumeModalTarget,
+    deleteConfirmTarget,
     setViewMode,
     setSearchOpen,
     goBack,
@@ -150,6 +155,7 @@ export const App: React.FC = () => {
         </div>
 
         <ContextInspectorDrawer />
+        <WorkspaceFileExplorer />
       </main>
 
       <SearchModal />
@@ -159,6 +165,7 @@ export const App: React.FC = () => {
       <AddSpaceModal />
       <CLILoginModal />
       <ResumeSessionModal />
+      <DeleteConfirmModal />
       <SquashMergeModal key={mergeModalThreadId} />
       <RenameBranchModal />
     </div>

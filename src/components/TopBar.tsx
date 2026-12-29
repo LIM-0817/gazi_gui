@@ -2,6 +2,7 @@ import React from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  FolderTree,
   GitBranch,
   MessageSquare,
   PanelLeft,
@@ -16,6 +17,7 @@ export const TopBar: React.FC = () => {
   const threads = useAppStore((s) => s.threads);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
   const isGitGraphOpen = useAppStore((s) => s.isGitGraphOpen);
+  const isFileExplorerOpen = useAppStore((s) => s.isFileExplorerOpen);
   const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const navIndex = useAppStore((s) => s.navIndex);
   const navHistoryLength = useAppStore((s) => s.navHistory.length);
@@ -24,6 +26,7 @@ export const TopBar: React.FC = () => {
   const setSearchOpen = useAppStore((s) => s.setSearchOpen);
   const toggleRootSidebar = useAppStore((s) => s.toggleRootSidebar);
   const toggleGitGraph = useAppStore((s) => s.toggleGitGraph);
+  const toggleFileExplorer = useAppStore((s) => s.toggleFileExplorer);
   const goBack = useAppStore((s) => s.goBack);
   const goForward = useAppStore((s) => s.goForward);
 
@@ -153,6 +156,22 @@ export const TopBar: React.FC = () => {
             <MessageSquare className="w-3.5 h-3.5" />
           </button>
         </nav>
+
+        <div className="w-px h-4 bg-sage-hairline mx-0.5" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => toggleFileExplorer()}
+          title={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
+          aria-label={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
+          className={`p-1.5 rounded-pill border transition-colors ${
+            isFileExplorerOpen
+              ? 'bg-sage-surface border-sage-hairline text-ink'
+              : 'bg-surface border-transparent text-ink-secondary hover:text-ink hover:bg-sage-surface'
+          }`}
+        >
+          <FolderTree className="w-4 h-4" />
+        </button>
       </div>
       </div>
     </header>

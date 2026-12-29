@@ -260,6 +260,11 @@ export interface NavSnapshot {
   focusedTurnId: string | null;
 }
 
+export type DeleteConfirmTarget =
+  | { kind: 'workspace'; workspaceId: string; title: string }
+  | { kind: 'thread'; threadId: string; title: string }
+  | { kind: 'project'; projectId: string; title: string };
+
 function pushNavSnapshot(
   prev: { navHistory: NavSnapshot[]; navIndex: number },
   nextSnap: NavSnapshot
@@ -315,6 +320,7 @@ interface AppState {
   isAddSpaceModalOpen: boolean;
   cliLoginModalTarget: { provider: CLIProvider; sshHost: string | null } | null;
   resumeModalTarget: { threadId: string | null; initialQuery?: string } | null;
+  deleteConfirmTarget: DeleteConfirmTarget | null;
 
   settings: ProviderSettings;
   providerModels: Partial<Record<LLMProvider, string[]>>;
@@ -336,6 +342,7 @@ interface AppState {
   inspectSplit: boolean;
   isRootSidebarOpen: boolean;
   isGitGraphOpen: boolean;
+  isFileExplorerOpen: boolean;
 
   init: () => Promise<void>;
   refreshWorkspaceMeta: () => Promise<void>;
@@ -357,6 +364,11 @@ interface AppState {
   updateWorkspaceModel: (workspaceId: string, modelId: string, threadId?: string | null) => Promise<void>;
   updateWorkspaceEffort: (workspaceId: string, effort: string, threadId?: string | null) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
+  requestDeleteWorkspace: (workspaceId: string) => void;
+  requestDeleteThreadSubtree: (threadId: string) => void;
+  requestDeleteProject: (projectId: string) => void;
+  closeDeleteConfirm: () => void;
+  confirmPendingDelete: () => Promise<void>;
 
   openNewChatModal: (
     presetSshHost?: string | null,
@@ -404,6 +416,7 @@ interface AppState {
   setContextInspectorOpen: (open: boolean, split?: boolean) => void;
   toggleRootSidebar: (open?: boolean) => void;
   toggleGitGraph: (open?: boolean) => void;
+  toggleFileExplorer: (open?: boolean) => void;
   updateSettings: (patch: Partial<ProviderSettings>) => void;
   refreshAvailableModels: (force?: boolean) => Promise<void>;
   detectLocalCLIs: () => Promise<void>;
@@ -488,6 +501,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isAddSpaceModalOpen: false,
   cliLoginModalTarget: null,
   resumeModalTarget: null,
+  deleteConfirmTarget: null,
 
   settings: loadSettings(),
   providerModels: {},
@@ -501,6 +515,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   inspectSplit: false,
   isRootSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   isGitGraphOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  isFileExplorerOpen: false,
 
   getActiveModelId: (providerOverride) => {
     const s = get().settings;
@@ -1581,6 +1596,67 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ isRootSidebarOpen: open ?? !s.isRootSidebarOpen })),
   toggleGitGraph: (open) =>
     set((s) => ({ isGitGraphOpen: open ?? !s.isGitGraphOpen })),
+  toggleFileExplorer: (open) =>
+    set((s) => ({ isFileExplorerOpen: open ?? !s.isFileExplorerOpen })),
+
+  requestDeleteWorkspace: (workspaceId) => {
+    const ws = get().workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+    set({
+      deleteConfirmTarget: {
+        kind: 'workspace',
+        workspaceId: ws.id,
+        title: ws.title,
+      },
+    });
+  },
+
+  requestDeleteThreadSubtree: (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target) return;
+    if (target.parentThreadId === null) {
+      const rootCount = get().threads.filter((t) => t.parentThreadId === null).length;
+      if (rootCount > 1) return;
+      get().requestDeleteWorkspace(target.workspaceId);
+      return;
+    }
+    const { identityMap } = computeWorkspaceBranchIdentities(get().threads);
+    const branchLabel = identityMap.get(threadId)?.name ?? target.title;
+    set({
+      deleteConfirmTarget: {
+        kind: 'thread',
+        threadId: target.id,
+        title: branchLabel,
+      },
+    });
+  },
+
+  requestDeleteProject: (projectId) => {
+    const proj = get().projects.find((p) => p.id === projectId);
+    if (!proj) return;
+    set({
+      deleteConfirmTarget: {
+        kind: 'project',
+        projectId: proj.id,
+        title: proj.name,
+      },
+    });
+  },
+
+  closeDeleteConfirm: () => set({ deleteConfirmTarget: null }),
+
+  confirmPendingDelete: async () => {
+    const pending = get().deleteConfirmTarget;
+    if (!pending) return;
+    set({ deleteConfirmTarget: null });
+    if (pending.kind === 'workspace') {
+      await get().deleteWorkspace(pending.workspaceId);
+    } else if (pending.kind === 'thread') {
+      await get().deleteThreadSubtree(pending.threadId);
+    } else if (pending.kind === 'project') {
+      await get().deleteProject(pending.projectId);
+    }
+  },
 
   goBack: async () => {
     const { navHistory, navIndex, activeWorkspaceId } = get();
