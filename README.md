@@ -98,6 +98,23 @@ flowchart TD
 
 ## Visual Tour
 
+### Multi-Server Agent Project Canvas
+
+Bundle coding agents across `This computer` and remote SSH servers (`gpu-cluster`, `prod-api`) onto one partitioned 2D Canvas. Vertical dashed dividers isolate each agent's workspace context, while **Cross-Agent Squash-Merge** bridges distilled conclusions from a remote agent branch directly into your local agent thread.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/project-light.png" alt="Multi-Server Project Canvas — Light Theme" width="100%" />
+      <p align="center"><sub><b>Light Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/project-dark.png" alt="Multi-Server Project Canvas — Dark Theme" width="100%" />
+      <p align="center"><sub><b>Dark Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
+    </td>
+  </tr>
+</table>
+
 ### 2D Git Swimlane Canvas
 
 A top-down Git commit graph where every turn sits on its color-coded branch lane. Hover any node or edge to spotlight its lineage, right-click branch pills to rename, or double-click any question to jump straight into Focus Chat.
