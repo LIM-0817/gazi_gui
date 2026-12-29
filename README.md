@@ -84,7 +84,10 @@ flowchart TD
 
 ### 2. SSH Spaces & Integrated Workspace File Explorer
 - **Herdr-Style `SPACES`**: Organize chats under **`This computer`** and remote servers imported directly from `~/.ssh/config`. Every chat displays its **`@ <workspace>`** folder badge on the right.
-- **Live Workspace File Explorer**: Click the top-right folder-tree button (separated by a vertical divider next to the `Canvas | Chat` switcher) to browse folders, filter files, and preview source files live—both locally and over SSH.
+- **Collapsible Workspace File Explorer**: Click the top-right folder-tree button (separated by a vertical divider to the right of the `Canvas | Chat` switcher) to open or collapse the right-hand **Explorer** panel:
+  - Lazy-loads directory trees and file sizes on both **`This computer`** and **remote SSH servers**.
+  - Includes instant file filtering, quick workspace folder switching, one-click full-path copy, and an **inline read-only code preview pane** when clicking any source file.
+  - Automatically follows whichever server agent lane you select inside a Multi-Server Project.
 
 ### 3. Workspace `/resume` & Non-Destructive Deletion
 - **Same-Workspace `/resume`**: Type `/resume` in any CLI agent chat to list saved `Codex CLI`, `Claude Code`, or `Antigravity CLI` conversations from that exact server and `@ <workspace>`. Selecting a session imports its prior turns onto the canvas and attaches its native session ID so your next message resumes seamlessly.
@@ -97,23 +100,6 @@ flowchart TD
 ---
 
 ## Visual Tour
-
-### Multi-Server Agent Project Canvas
-
-Bundle coding agents across `This computer` and remote SSH servers (`gpu-cluster`, `prod-api`) onto one partitioned 2D Canvas. Vertical dashed dividers isolate each agent's workspace context, while **Cross-Agent Squash-Merge** bridges distilled conclusions from a remote agent branch directly into your local agent thread.
-
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/images/project-light.png" alt="Multi-Server Project Canvas — Light Theme" width="100%" />
-      <p align="center"><sub><b>Light Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/images/project-dark.png" alt="Multi-Server Project Canvas — Dark Theme" width="100%" />
-      <p align="center"><sub><b>Dark Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
-    </td>
-  </tr>
-</table>
 
 ### 2D Git Swimlane Canvas
 
@@ -145,6 +131,40 @@ Switch between the 2D Canvas and a focused linear chat paired with a collapsible
     <td width="50%">
       <img src="docs/images/chat-dark.png" alt="Focus Chat & Graph — Dark Theme" width="100%" />
       <p align="center"><sub><b>Dark Theme</b> — Focus Chat & Branch Graph</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Multi-Server Agent Project Canvas
+
+Bundle coding agents across `This computer` and remote SSH servers (`gpu-cluster`, `prod-api`) onto one partitioned 2D Canvas. Vertical dashed dividers isolate each agent's workspace context, while **Cross-Agent Squash-Merge** bridges distilled conclusions from a remote agent branch directly into your local agent thread.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/project-light.png" alt="Multi-Server Project Canvas — Light Theme" width="100%" />
+      <p align="center"><sub><b>Light Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/project-dark.png" alt="Multi-Server Project Canvas — Dark Theme" width="100%" />
+      <p align="center"><sub><b>Dark Theme</b> — Multi-Server Agent Project & Cross-Agent Merge</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Workspace File Explorer (Local & Remote SSH)
+
+Toggle the right-hand **Explorer** drawer from the top-right toolbar button (separated by a vertical divider next to `Canvas | Chat`) to inspect your active `@ <workspace>` directory structure without leaving GaziGUI. Expand folders on `This computer` or over SSH, filter files, copy file paths, and click any source file to open an inline read-only preview at the bottom of the panel.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/explorer-light.png" alt="Workspace File Explorer — Light Theme" width="100%" />
+      <p align="center"><sub><b>Light Theme</b> — Remote SSH Workspace File Explorer & Inline Code Preview</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/explorer-dark.png" alt="Workspace File Explorer — Dark Theme" width="100%" />
+      <p align="center"><sub><b>Dark Theme</b> — Remote SSH Workspace File Explorer & Inline Code Preview</sub></p>
     </td>
   </tr>
 </table>
@@ -196,6 +216,25 @@ Keep the tunnel open and set **Base URL** in GaziGUI to `http://localhost:11434/
 | **llama.cpp (`llama-server`)** | `http://localhost:8080/v1` |
 
 > **CORS tip (Ollama):** If models do not appear in the toggle, start Ollama with `OLLAMA_ORIGINS="*" ollama serve` (or add `Environment="OLLAMA_ORIGINS=*"` under `[Service]` in `sudo systemctl edit ollama.service` on Linux and restart Ollama).
+
+---
+
+## Release History (What Changed by Version)
+
+### [`v0.2.0`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.0) — Coding-Agent-Native & Multi-Server Workspace *(Latest)*
+Transformed GaziGUI from a BYOK chat client into a full multi-server visual workspace for CLI coding agents:
+- **Native CLI Coding Agent Integration**: Direct execution of **`Codex CLI` (`codex`)**, **`Claude Code` (`claude`)**, and **`Antigravity CLI` (`agy`)** with locked single-agent chats, real sub-model discovery, reasoning **Effort** selector (`Auto` / `Low` / `Medium` / `High` / `XHigh` / `Max`), automatic **`/` slash-command & workspace skill autocomplete**, and an in-app **CLI Sign-In** assistant.
+- **SSH `SPACES` (`~/.ssh/config`)**: Added Herdr-style Spaces separating **`This computer`** and remote SSH servers, complete with `@ <workspace>` directory badges and remote folder browsing.
+- **Multi-Server `PROJECTS` & Cross-Agent Squash-Merge**: Bundle coding agents from different servers/folders into a single 2D Canvas divided into isolated vertical agent zones, and squash-merge distilled conclusions across servers.
+- **Same-Workspace `/resume` & Non-Destructive Delete**: Restore prior `codex`, `claude`, and `agy` sessions belonging to the active server and `@ <workspace>` onto the branching canvas while continuing their native CLI session IDs—with a confirmation notice ensuring GaziGUI deletions never erase underlying CLI conversation files.
+- **Collapsible Workspace File Explorer**: Added a top-right toolbar toggle opening a live local & SSH folder/file tree with filtering and inline code preview.
+
+### [`v0.1.0`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.1.0) — Initial Release: Non-Linear Branching LLM Workspace
+Foundational macOS desktop release introducing Git-style context isolation for LLM chats:
+- **Strict Ancestor-Only Context Isolation** eliminating sibling-branch context pollution.
+- **Dual-View Architecture**: Interactive **2D Git Swimlane Canvas** (React Flow v12) + **Focus Chat** with a collapsible **Branch Graph** sidebar and `⌘K` global search.
+- **Intra-Chat Squash-Merge Conclusions** with symmetric counterpart-colored `Branched:` and `Merged:` logs.
+- **BYOK & Local LLM Support**: Direct streaming for **OpenAI / Compatible** (**Ollama**, **LM Studio**, **vLLM**, **llama.cpp**), **Anthropic Claude**, **Google Gemini**, and an offline **Demo Simulator**, with synchronized **Light / Dark / System** themes and file/folder context attachments.
 
 ---
 
