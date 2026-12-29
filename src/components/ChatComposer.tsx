@@ -25,148 +25,15 @@ import {
   isLocalOpenAIEndpoint,
   PROVIDER_MODELS,
 } from '../llm/streaming';
+import { loadAttachments } from '../utils/attachments';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
-const IGNORED_SEGMENTS = new Set([
-  'node_modules',
-  '.git',
-  'dist',
-  'release',
-  '.next',
-  '.turbo',
-  '.cache',
-  '__pycache__',
-  '.venv',
-  'venv',
-]);
-
-const BINARY_EXTENSIONS = new Set([
-  'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'icns', 'bmp', 'tiff',
-  'mp3', 'wav', 'ogg', 'mp4', 'mov', 'avi', 'webm',
-  'zip', 'tar', 'gz', '7z', 'rar', 'dmg', 'asar', 'exe', 'dll', 'so', 'dylib',
-  'pdf', 'woff', 'woff2', 'ttf', 'otf', 'eot',
-]);
-
-const MAX_SINGLE_FILE_CHARS = 36_000;
-const MAX_FOLDER_CONTENT_CHARS = 72_000;
-
-function formatByteSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isLikelyBinaryFile(fileName: string): boolean {
-  const dotIdx = fileName.lastIndexOf('.');
-  if (dotIdx === -1) return false;
-  const ext = fileName.slice(dotIdx + 1).toLowerCase();
-  return BINARY_EXTENSIONS.has(ext);
-}
-
-function shouldSkipRelativePath(relPath: string): boolean {
-  const parts = relPath.split('/');
-  for (const part of parts) {
-    if (part === '.DS_Store' || IGNORED_SEGMENTS.has(part)) return true;
-  }
-  return false;
-}
-
-function uidAttach(): string {
-  return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
-}
+const APP_COMMANDS = new Set(['/resume', '/branch', '/merge', '/new', '/model', '/effort', '/canvas', '/chat']);
 
 function formatEffortLabel(level: string): string {
   if (!level || level === 'default') return 'Auto';
   if (level === 'xhigh') return 'XHigh';
   return level.charAt(0).toUpperCase() + level.slice(1);
-}
-
-async function readSingleFileAttachment(file: File): Promise<ContextAttachment> {
-  if (isLikelyBinaryFile(file.name) || file.size > 2 * 1024 * 1024) {
-    return {
-      id: uidAttach(),
-      kind: 'file',
-      name: file.name,
-      metaLabel: formatByteSize(file.size),
-      content: `[Attached file: ${file.name} (${file.type || 'binary'}, ${formatByteSize(file.size)})]`,
-    };
-  }
-
-  const rawText = await file.text();
-  const truncated =
-    rawText.length > MAX_SINGLE_FILE_CHARS
-      ? `${rawText.slice(0, MAX_SINGLE_FILE_CHARS)}\n\n[Truncated, total ${rawText.length.toLocaleString()} chars]`
-      : rawText;
-
-  return {
-    id: uidAttach(),
-    kind: 'file',
-    name: file.name,
-    metaLabel: formatByteSize(file.size),
-    content: `### File: ${file.name}\n\`\`\`\n${truncated}\n\`\`\``,
-  };
-}
-
-async function readFolderAttachment(fileList: FileList): Promise<ContextAttachment | null> {
-  const allFiles = Array.from(fileList);
-  if (allFiles.length === 0) return null;
-
-  const firstRel = (allFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath || allFiles[0].name;
-  const folderName = firstRel.split('/')[0] || 'folder';
-
-  const filtered = allFiles.filter((f) => {
-    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-    return !shouldSkipRelativePath(rel);
-  });
-
-  filtered.sort((a, b) => {
-    const ra = (a as File & { webkitRelativePath?: string }).webkitRelativePath || a.name;
-    const rb = (b as File & { webkitRelativePath?: string }).webkitRelativePath || b.name;
-    return ra.localeCompare(rb);
-  });
-
-  const treeLines = filtered
-    .slice(0, 120)
-    .map((f) => `- ${(f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name}`);
-  if (filtered.length > 120) {
-    treeLines.push(`- (+${filtered.length - 120} more files)`);
-  }
-
-  let budget = MAX_FOLDER_CONTENT_CHARS;
-  const snippets: string[] = [];
-
-  for (const f of filtered) {
-    if (budget <= 0) break;
-    const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-    if (isLikelyBinaryFile(f.name) || f.size > 512 * 1024) continue;
-    try {
-      const txt = await f.text();
-      if (!txt.trim() || txt.includes('\u0000')) continue;
-      const sliceLen = Math.min(txt.length, 8_000, budget);
-      const body =
-        txt.length > sliceLen ? `${txt.slice(0, sliceLen)}\n[Truncated]` : txt;
-      snippets.push(`#### ${rel}\n\`\`\`\n${body}\n\`\`\``);
-      budget -= sliceLen;
-    } catch {
-      // ignore unreadable file
-    }
-  }
-
-  const content = [
-    `### Folder: ${folderName} (${filtered.length} files)`,
-    `#### Directory Structure\n${treeLines.join('\n')}`,
-    snippets.length > 0 ? `#### Key File Contents\n${snippets.join('\n\n')}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n\n');
-
-  return {
-    id: uidAttach(),
-    kind: 'folder',
-    name: folderName,
-    metaLabel: `${filtered.length} files`,
-    content,
-  };
 }
 
 export interface ComposerBranchOption {
@@ -178,7 +45,7 @@ export interface ComposerBranchOption {
 
 export interface ComposerSlashContext {
   canMerge?: boolean;
-  onBranch?: (promptText?: string) => Promise<void> | void;
+  onBranch?: (promptText?: string, attachments?: ContextAttachment[]) => Promise<void> | void;
   onMerge?: () => void;
 }
 
@@ -224,6 +91,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
   const [isEffortPickerOpen, setIsEffortPickerOpen] = useState(false);
   const [isBranchPickerOpen, setIsBranchPickerOpen] = useState(false);
+  const [contextError, setContextError] = useState('');
   const [isReadingContext, setIsReadingContext] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -366,6 +234,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       return;
     }
     let cancelled = false;
+    setWorkspaceSlashCommands([]);
     void window.gaziDesktop
       .listWorkspaceCommands(effectiveProvider, activeWorkingDir || undefined)
       .then((cmds) => {
@@ -410,11 +279,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         ? workspaceSlashCommands
         : effectiveCliStatus?.[effectiveProvider]?.slashCommands ?? [];
       for (const item of cliCmds) {
+        // Workspace skill names are untrusted. They cannot redefine application
+        // commands or insert hidden arguments into the composer.
+        if (!/^\/[\p{L}\p{N}_.:-]{1,120}$/u.test(item.command) ||
+            APP_COMMANDS.has(item.command.toLowerCase())) continue;
         pushOption({
           command: item.command,
           description: item.description,
           sourceLabel: agentTag,
-          kind: item.command === '/resume' ? 'gazi' : 'agent',
+          kind: 'agent',
           takesArgs: item.takesArgs,
         });
       }
@@ -450,7 +323,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (slashContext?.canMerge && slashContext.onMerge) {
       pushOption({
         command: '/merge',
-        description: 'Squash-merge this child branch conclusion into parent',
+        description: 'Review and merge conclusions into another branch',
         sourceLabel: 'GaziGUI',
         kind: 'gazi',
         takesArgs: false,
@@ -465,7 +338,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     });
     pushOption({
       command: '/model',
-      description: 'Open model and code agent selector',
+      description: 'Choose a model for this agent',
       sourceLabel: 'GaziGUI',
       kind: 'gazi',
       takesArgs: false,
@@ -529,6 +402,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [slashQueryMatch, allSlashOptions]);
 
   const isSlashMenuVisible =
+    !isReadingContext &&
     slashQueryMatch !== null &&
     dismissedSlashToken !== prompt &&
     filteredSlashOptions.length > 0;
@@ -625,7 +499,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         setPrompt('');
         closeAllDropdowns();
         if (slashContext?.onBranch) {
-          void slashContext.onBranch();
+          if (attachments.length) {
+            setPrompt('/branch ');
+            textareaRef.current?.focus();
+          } else {
+            void slashContext.onBranch();
+          }
         } else {
           branchBadge?.onCreateBranch?.();
         }
@@ -704,6 +583,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!canSend) return;
+    setContextError('');
     const nextPrompt = prompt.trim();
 
     // Intercept GaziGUI native slash commands even when typed manually with args
@@ -716,18 +596,28 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     }
     if (/^\/branch(\s|$)/i.test(nextPrompt)) {
       const arg = nextPrompt.replace(/^\/branch\s*/i, '').trim();
+      if (!arg && attachments.length) {
+        setContextError('Add a branch question to send the attachments, or remove them first.');
+        return;
+      }
       setPrompt('');
       closeAllDropdowns();
       if (slashContext?.onBranch) {
-        await slashContext.onBranch(arg || undefined);
+        await slashContext.onBranch(arg || undefined, attachments);
         return;
       }
       if (!arg && branchBadge?.onCreateBranch) {
         branchBadge.onCreateBranch();
         return;
       }
+      setContextError('Open a chat before branching.');
+      return;
     }
-    if (/^\/merge$/i.test(nextPrompt) && slashContext?.canMerge && slashContext.onMerge) {
+    if (/^\/merge$/i.test(nextPrompt)) {
+      if (!slashContext?.canMerge || !slashContext.onMerge) {
+        setContextError('There is no eligible conversation to merge.');
+        return;
+      }
       setPrompt('');
       closeAllDropdowns();
       slashContext.onMerge();
@@ -782,30 +672,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     await onSubmit(nextPrompt, nextAttachments);
   };
 
-  const handleFilesPicked = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
+  const handleFilesPicked = async (files: FileList | null, folder = false) => {
+    if (!files?.length || isReadingContext) return;
+    setContextError('');
     setIsReadingContext(true);
     try {
-      const loaded = await Promise.all(Array.from(files).map((f) => readSingleFileAttachment(f)));
-      setAttachments((prev) => [...prev, ...loaded]);
+      const loaded = await loadAttachments(files, folder, attachments);
+      setAttachments(prev => [...prev, ...loaded]);
+    } catch (error) {
+      setContextError(error instanceof Error ? error.message : 'Unable to attach files.');
     } finally {
       setIsReadingContext(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      textareaRef.current?.focus();
-    }
-  };
-
-  const handleFolderPicked = async (files: FileList | null) => {
-    if (!files || files.length === 0) return;
-    setIsReadingContext(true);
-    try {
-      const folderAtt = await readFolderAttachment(files);
-      if (folderAtt) {
-        setAttachments((prev) => [...prev, folderAtt]);
-      }
-    } finally {
-      setIsReadingContext(false);
-      if (folderInputRef.current) folderInputRef.current.value = '';
+      const input = folder ? folderInputRef.current : fileInputRef.current;
+      if (input) input.value = '';
       textareaRef.current?.focus();
     }
   };
@@ -995,9 +874,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         type="file"
         multiple
         className="hidden"
-        onChange={(e) => void handleFolderPicked(e.target.files)}
+        onChange={(e) => void handleFilesPicked(e.target.files, true)}
       />
 
+      {contextError && <p role="alert" className="px-3 pt-3 text-xs text-danger">{contextError}</p>}
       {attachments.length > 0 && (
         <div
           className={`px-3.5 ${
@@ -1107,6 +987,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 setIsBranchPickerOpen(false);
                 setIsMenuOpen((v) => !v);
               }}
+              disabled={isReadingContext}
               title="Add context"
               aria-label="Add context"
               className={`w-6 h-6 rounded-full border flex items-center justify-center transition-colors ${

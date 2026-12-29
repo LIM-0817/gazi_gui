@@ -1,11 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowUp,
   Check,
-  Folder,
-  FolderOpen,
   Laptop,
-  Loader2,
   LogIn,
   Plus,
   RefreshCw,
@@ -23,7 +19,7 @@ import {
 } from '../llm/streaming';
 import type { LLMProvider } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
-import { formatWorkspaceBadgeName } from './RootSidebar';
+import { WorkspaceFolderPicker } from './WorkspaceFolderPicker';
 import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const NewChatModal: React.FC = () => {
@@ -47,14 +43,6 @@ export const NewChatModal: React.FC = () => {
   const [selectedSshHost, setSelectedSshHost] = useState<string | null>(null);
   const [workingDir, setWorkingDir] = useState('');
   const [selectedProvider, setSelectedProvider] = useState<LLMProvider>(settings.activeProvider);
-
-  const [isRemoteBrowserOpen, setIsRemoteBrowserOpen] = useState(false);
-  const [remoteBrowseState, setRemoteBrowseState] = useState<{
-    loading: boolean;
-    error: string | null;
-    currentDir: string;
-    dirs: string[];
-  }>({ loading: false, error: null, currentDir: '', dirs: [] });
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
   const sshServers = settings.sshServers ?? [];
@@ -102,7 +90,6 @@ export const NewChatModal: React.FC = () => {
 
     setSelectedSshHost(initialHost);
     setWorkingDir(getDefaultDirForSpace(initialHost));
-    setIsRemoteBrowserOpen(false);
 
     const hostClis = initialHost ? remoteCliStatus[initialHost]?.clis : cliStatus;
     let initialProvider = settings.activeProvider;
@@ -116,52 +103,12 @@ export const NewChatModal: React.FC = () => {
   const handleSelectSpace = (host: string | null) => {
     setSelectedSshHost(host);
     setWorkingDir(getDefaultDirForSpace(host));
-    setIsRemoteBrowserOpen(false);
     if (host) {
       if (!remoteCliStatus[host]) {
         void detectRemoteCLIsForHost(host);
       }
     } else {
       void detectLocalCLIs();
-    }
-  };
-
-  const browseRemoteDir = async (targetPath?: string) => {
-    if (!selectedSshHost || !window.gaziDesktop?.listRemoteDirs) return;
-    setIsRemoteBrowserOpen(true);
-    setRemoteBrowseState((prev) => ({ ...prev, loading: true, error: null }));
-    try {
-      const res = await window.gaziDesktop.listRemoteDirs(selectedSshHost, targetPath);
-      if (!res.ok) {
-        setRemoteBrowseState((prev) => ({
-          ...prev,
-          loading: false,
-          error: res.error || 'Unable to list remote folders',
-        }));
-        return;
-      }
-      setRemoteBrowseState({
-        loading: false,
-        error: null,
-        currentDir: res.currentDir,
-        dirs: res.dirs,
-      });
-      if (res.currentDir) {
-        setWorkingDir(res.currentDir);
-      }
-    } catch (err) {
-      setRemoteBrowseState((prev) => ({
-        ...prev,
-        loading: false,
-        error: err instanceof Error ? err.message : String(err),
-      }));
-    }
-  };
-
-  const handlePickLocalFolder = async () => {
-    const picked = await window.gaziDesktop?.pickFolder?.();
-    if (picked) {
-      setWorkingDir(picked);
     }
   };
 
@@ -243,6 +190,8 @@ export const NewChatModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = useAppStore.getState();
+      if (state.cliLoginModalTarget || state.isAddSpaceModalOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         closeNewChatModal();
@@ -256,8 +205,14 @@ export const NewChatModal: React.FC = () => {
 
   if (!isOpen) return null;
 
+  const available = (provider: LLMProvider) =>
+    isCLIProvider(provider)
+      ? cliOptions.some(opt => opt.id === provider && opt.available)
+      : apiOptions.some(opt => opt.id === provider);
+
   const handleStart = async (providerOverride?: LLMProvider) => {
     const provider = providerOverride ?? selectedProvider;
+    if (!available(provider)) return;
     const modelId = getSavedModelForProvider(provider, selectedSshHost);
 
     await createWorkspace(undefined, undefined, {
@@ -349,130 +304,13 @@ export const NewChatModal: React.FC = () => {
             </div>
           )}
 
-          {/* 2. Workspace Directory */}
           {isDesktopApp && (
-            <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label className="text-xs font-semibold text-ink">Workspace Folder</label>
-                {selectedSshHost ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isRemoteBrowserOpen) {
-                        setIsRemoteBrowserOpen(false);
-                      } else {
-                        void browseRemoteDir(workingDir.trim() || undefined);
-                      }
-                    }}
-                    className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    <span>{isRemoteBrowserOpen ? 'Hide browser' : 'Browse remote'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handlePickLocalFolder()}
-                    className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    <span>Choose folder</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={workingDir}
-                  onChange={(e) => setWorkingDir(e.target.value)}
-                  placeholder={selectedSshHost ? '~/project-folder' : '/path/to/workspace'}
-                  className="flex-1 rounded-pill bg-sage-subtle border border-sage-hairline px-3 py-1.5 text-xs font-mono text-ink focus:outline-none focus:border-ink"
-                />
-              </div>
-
-              {recentDirsForSpace.length > 0 && (
-                <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                  {recentDirsForSpace.map((dir) => {
-                    const active = workingDir.trim() === dir;
-                    return (
-                      <button
-                        key={dir}
-                        type="button"
-                        onClick={() => setWorkingDir(dir)}
-                        title={dir}
-                        className={`px-2 py-0.5 rounded-full border text-[10.5px] font-mono transition-colors ${
-                          active
-                            ? 'bg-sage-surface border-muted text-ink'
-                            : 'bg-surface border-sage-hairline text-muted hover:text-ink'
-                        }`}
-                      >
-                        @ {formatWorkspaceBadgeName(dir)}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
-              {selectedSshHost && isRemoteBrowserOpen && (
-                <div className="mt-2 rounded-xl border border-sage-hairline bg-sage-subtle p-2.5 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="font-mono text-ink truncate">
-                      {remoteBrowseState.currentDir || '~'}
-                    </span>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        disabled={
-                          remoteBrowseState.loading ||
-                          !remoteBrowseState.currentDir ||
-                          remoteBrowseState.currentDir === '/'
-                        }
-                        onClick={() => {
-                          const cur = remoteBrowseState.currentDir.replace(/\/+$/, '');
-                          const idx = cur.lastIndexOf('/');
-                          const parent = idx <= 0 ? '/' : cur.slice(0, idx);
-                          void browseRemoteDir(parent);
-                        }}
-                        className="px-2 py-0.5 rounded bg-surface border border-sage-hairline text-ink-secondary hover:text-ink disabled:opacity-40 inline-flex items-center gap-1"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                        <span>Up</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {remoteBrowseState.loading ? (
-                    <div className="py-3 flex items-center justify-center gap-1.5 text-xs text-muted">
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Loading folders</span>
-                    </div>
-                  ) : remoteBrowseState.error ? (
-                    <div className="text-[11px] text-danger">{remoteBrowseState.error}</div>
-                  ) : remoteBrowseState.dirs.length === 0 ? (
-                    <div className="text-[11px] text-muted py-1">No subfolders in this directory</div>
-                  ) : (
-                    <div className="max-h-36 overflow-y-auto grid grid-cols-2 gap-1">
-                      {remoteBrowseState.dirs.map((dirName) => {
-                        const base = (remoteBrowseState.currentDir || '').replace(/\/+$/, '');
-                        const nextPath = `${base}/${dirName}` || `/${dirName}`;
-                        return (
-                          <button
-                            key={dirName}
-                            type="button"
-                            onClick={() => void browseRemoteDir(nextPath)}
-                            className="px-2 py-1 rounded-lg bg-surface hover:bg-sage-surface border border-sage-hairline text-left text-[11px] font-mono text-ink flex items-center gap-1.5 truncate transition-colors"
-                          >
-                            <Folder className="w-3 h-3 text-muted shrink-0" />
-                            <span className="truncate">{dirName}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+            <WorkspaceFolderPicker
+              host={selectedSshHost}
+              value={workingDir}
+              onChange={setWorkingDir}
+              recentDirs={recentDirsForSpace}
+            />
           )}
 
           {/* 3. Code Agents */}
@@ -629,8 +467,9 @@ export const NewChatModal: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={!available(selectedProvider)}
             onClick={() => void handleStart()}
-            className="px-4 py-1.5 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent transition-colors"
+            className="disabled:opacity-40 px-4 py-1.5 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent transition-colors"
           >
             Start Chat
           </button>

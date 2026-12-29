@@ -59,6 +59,7 @@ export const ResumeSessionModal: React.FC = () => {
   const [includeAllWorkspaces, setIncludeAllWorkspaces] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
+  const requestId = useRef(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,11 +71,8 @@ export const ResumeSessionModal: React.FC = () => {
   const targetThread = useMemo(() => {
     if (!resumeModalTarget) return undefined;
     const tid = resumeModalTarget.threadId;
-    return (
-      (tid ? threads.find((t) => t.id === tid) : undefined) ??
-      threads.find((t) => t.parentThreadId === null) ??
-      threads[0]
-    );
+    if (tid) return threads.find(t => t.id === tid);
+    return threads.find(t => t.parentThreadId === null);
   }, [resumeModalTarget, threads]);
 
   const threadTarget = useMemo(
@@ -90,7 +88,13 @@ export const ResumeSessionModal: React.FC = () => {
 
   const fetchSessions = useCallback(
     async (allWorkspaces: boolean) => {
-      if (!isCLIProvider(provider) || !window.gaziDesktop?.listCLISessions) return;
+      const current = ++requestId.current;
+      setSessions([]);
+      if (!targetThread?.id || !isCLIProvider(provider) || !window.gaziDesktop?.listCLISessions) {
+        setError('This session target is unavailable.');
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       setError(null);
       try {
@@ -100,6 +104,7 @@ export const ResumeSessionModal: React.FC = () => {
           sshHost: sshHost || undefined,
           includeAllWorkspaces: allWorkspaces,
         });
+        if (requestId.current !== current) return;
         if (!res.ok) {
           setError(res.error || 'Failed to inspect saved sessions.');
           setSessions([]);
@@ -107,13 +112,14 @@ export const ResumeSessionModal: React.FC = () => {
           setSessions(res.sessions ?? []);
         }
       } catch (err) {
+        if (requestId.current !== current) return;
         setError(err instanceof Error ? err.message : String(err));
         setSessions([]);
       } finally {
-        setLoading(false);
+        if (requestId.current === current) setLoading(false);
       }
     },
-    [provider, workingDir, sshHost]
+    [provider, workingDir, sshHost, targetThread?.id]
   );
 
   useEffect(() => {
@@ -123,9 +129,13 @@ export const ResumeSessionModal: React.FC = () => {
     setResumingId(null);
     setSelectedIndex(0);
     void fetchSessions(false);
-    window.requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus();
     });
+    return () => {
+      requestId.current++;
+      window.cancelAnimationFrame(frame);
+    };
   }, [resumeModalTarget, fetchSessions]);
 
   const filteredSessions = useMemo(() => {
@@ -154,36 +164,37 @@ export const ResumeSessionModal: React.FC = () => {
 
   const handleResume = useCallback(
     async (session: ResumableCLISession) => {
-      if (!isCLIProvider(provider) || resumingId) return;
+      if (!targetThread || !isCLIProvider(provider) || resumingId || loading) return;
+      if (!session.sameWorkspace || !window.gaziDesktop?.loadCLISessionTurns) {
+        setError('Open the original workspace to resume this session.');
+        return;
+      }
+      const current = ++requestId.current;
       setResumingId(session.sessionId);
       setError(null);
       try {
-        const loaded = window.gaziDesktop?.loadCLISessionTurns
-          ? await window.gaziDesktop.loadCLISessionTurns({
-              provider,
-              sessionId: session.sessionId,
-              sshHost: sshHost || undefined,
-            })
-          : { ok: true, error: null, turns: [] };
-
-        if (!loaded.ok && loaded.error) {
-          setError(loaded.error);
-          setResumingId(null);
-          return;
-        }
-
+        const loaded = await window.gaziDesktop.loadCLISessionTurns({
+          provider,
+          sessionId: session.sessionId,
+          cwd: workingDir || undefined,
+          sshHost: sshHost || undefined,
+        });
+        if (requestId.current !== current || useAppStore.getState().resumeModalTarget !== resumeModalTarget) return;
+        if (!loaded.ok) throw new Error(loaded.error || 'Unable to read the session.');
         await resumeCLISession({
-          targetThreadId: targetThread?.id ?? null,
+          targetThreadId: targetThread.id,
+          expectedTarget: { provider, sshHost, workingDir },
           sessionId: session.sessionId,
           sessionTitle: session.title,
           importedTurns: loaded.turns ?? [],
         });
       } catch (err) {
+        if (requestId.current !== current) return;
         setError(err instanceof Error ? err.message : String(err));
         setResumingId(null);
       }
     },
-    [provider, resumingId, sshHost, resumeCLISession, targetThread?.id]
+    [provider, resumingId, loading, sshHost, workingDir, resumeCLISession, resumeModalTarget, targetThread]
   );
 
   useEffect(() => {
@@ -195,7 +206,7 @@ export const ResumeSessionModal: React.FC = () => {
         closeResumeModal();
         return;
       }
-      if (filteredSessions.length === 0) return;
+      if (filteredSessions.length === 0 || e.target !== searchInputRef.current) return;
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelectedIndex((prev) => (prev + 1) % filteredSessions.length);
@@ -225,7 +236,7 @@ export const ResumeSessionModal: React.FC = () => {
   const workspaceShort = formatWorkspaceBadge(workingDir);
 
   const handleToggleScope = (all: boolean) => {
-    if (all === includeAllWorkspaces) return;
+    if (resumingId || all === includeAllWorkspaces) return;
     setIncludeAllWorkspaces(all);
     void fetchSessions(all);
   };
@@ -312,7 +323,7 @@ export const ResumeSessionModal: React.FC = () => {
               </div>
               <button
                 type="button"
-                disabled={loading}
+                disabled={loading || !!resumingId}
                 onClick={() => void fetchSessions(includeAllWorkspaces)}
                 title="Reload sessions"
                 aria-label="Reload sessions"
@@ -400,7 +411,8 @@ export const ResumeSessionModal: React.FC = () => {
                       key={item.sessionId}
                       type="button"
                       data-resume-idx={idx}
-                      disabled={Boolean(resumingId)}
+                      disabled={Boolean(resumingId) || !item.sameWorkspace}
+                      title={item.cwd}
                       onMouseEnter={() => setSelectedIndex(idx)}
                       onClick={() => void handleResume(item)}
                       className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-start justify-between gap-3 transition-colors cursor-pointer disabled:opacity-60 ${
@@ -455,7 +467,7 @@ export const ResumeSessionModal: React.FC = () => {
                           <Loader2 className="w-4 h-4 animate-spin text-ink" />
                         ) : (
                           <span className="px-2.5 py-1 rounded-lg bg-surface border border-sage-hairline text-[11px] font-medium text-ink">
-                            {isCurrent ? 'Open' : 'Resume'}
+                            {!item.sameWorkspace ? 'Other workspace' : isCurrent ? 'Open' : 'Resume'}
                           </span>
                         )}
                       </div>

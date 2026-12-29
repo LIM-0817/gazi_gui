@@ -1,4 +1,4 @@
-import type { ContextLineageReport, ThreadNode, Turn } from '../types';
+import type { CLIProvider, CLISessionBinding, ContextLineageReport, ThreadNode, Turn } from '../types';
 
 export function eligible(turn: Turn) {
   return !turn.excludedFromContext && turn.status === 'done' &&
@@ -8,7 +8,12 @@ export function eligible(turn: Turn) {
 // Only this projection may be used as model history. Keep display data intact.
 export function contextFor(workspaceId: string | null, threads: ThreadNode[], turns: Turn[], id: string): ContextLineageReport | null {
   if (!workspaceId) return null;
-  const nodes = new Map(threads.filter(t => t.workspaceId === workspaceId).map(t => [t.id, t]));
+  const nodes = new Map<string, ThreadNode>();
+  for (const t of threads) {
+    if (t.workspaceId !== workspaceId) continue;
+    if (nodes.has(t.id)) return null;
+    nodes.set(t.id, t);
+  }
   const targetThread = nodes.get(id);
   if (!targetThread) return null;
   const rows = new Map<string, Turn[]>();
@@ -25,6 +30,7 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
 
   const chain: ThreadNode[] = [];
   const visited = new Set<string>();
+  let emptyBoundary: ThreadNode | undefined;
   let cursor: ThreadNode = targetThread;
   while (true) {
     if (visited.has(cursor.id)) return null;
@@ -34,10 +40,16 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
       if (cursor.forkFromTurnId !== null) return null;
       break;
     }
+    // An empty-parent fork starts a clean conversation, including at depth > 1.
+    if (cursor.forkFromTurnId === null) {
+      if (cursor.anchorSnippet || cursor.forkSnapshot !== undefined) return null;
+      emptyBoundary ??= cursor;
+    }
     const parent = nodes.get(cursor.parentThreadId);
     if (!parent) return null;
     cursor = parent;
   }
+  if (emptyBoundary) chain.splice(0, chain.indexOf(emptyBoundary));
 
   // A muted source also invalidates replies and summaries derived from it.
   const safe = new Map<string, boolean>();
@@ -102,11 +114,6 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
     const list = rows.get(thread.id) ?? [];
     if (list.some((t, index) => t.index !== index)) return null;
     const child = chain[i + 1];
-    if (child && child.forkFromTurnId === null) {
-      inheritedSegments.push({ thread, includedTurns: [], excludedAfterForkTurns: list });
-      totalBlockedAfterForkTurns += list.length;
-      continue;
-    }
     const end = child ? list.findIndex(t => t.id === child.forkFromTurnId) : list.length - 1;
     if (child && end < 0) return null;
     const includedTurns = list.slice(0, end + 1);
@@ -123,13 +130,13 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
       const frozen = atFork && original.status === 'streaming' && validSource(original.id, child);
       if (!valid(original) && !frozen) continue;
       let turn = original.kind === 'merge'
-        ? {...original, userPrompt: '[Merged branch conclusion]'} : original;
+        ? {...original, userPrompt: '[Merged branch conclusion]', attachments: undefined} : original;
       if (atFork) {
         const text = snapshot ?? original.assistantResponse;
         if (!text.trim() || !original.assistantResponse.startsWith(text)) continue;
         if (child.anchorSnippet) {
           if (!text.includes(child.anchorSnippet)) continue;
-          turn = {...turn, userPrompt: '[Selected snippet]', assistantResponse: child.anchorSnippet};
+          turn = {...turn, userPrompt: '[Selected snippet]', assistantResponse: child.anchorSnippet, attachments: undefined};
         } else {
           turn = {...turn, assistantResponse: text};
         }
@@ -144,4 +151,38 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
 
 export function mergeInputs(report: ContextLineageReport | null) {
   return report?.effectiveTurns.filter(item => !item.isInherited).map(item => item.turn) ?? [];
+}
+
+// Native sessions have hidden state. Only reuse one when its entire visible prefix
+// still matches, never for a selected snippet, partial fork or invalidated source.
+export function nativeSessionFor(
+  report: ContextLineageReport, provider: CLIProvider, key: string, workingDir?: string,
+): { resumeSessionId?: string; forkSessionId?: string; pendingMergedBlocks?: string[] } {
+  const { targetThread, effectiveTurns, ownTurns } = report;
+  if (report.totalMutedTurns) return {};
+  const matches = (binding: CLISessionBinding) => {
+    const ids = binding.contextTurnIds;
+    return binding.workingDir === workingDir && !!ids &&
+      (ids.at(-1) ?? '__resumed_root__') === binding.lastTurnId &&
+      ids.every((id, index) => effectiveTurns[index]?.turn.id === id);
+  };
+  const own = targetThread.cliSessions?.[key];
+  if (own && matches(own)) {
+    const later = effectiveTurns.slice(own.contextTurnIds!.length);
+    if (later.every(item => item.turn.kind === 'merge')) {
+      return {
+        resumeSessionId: own.sessionId,
+        pendingMergedBlocks: later.map(({turn}) => turn.assistantResponse),
+      };
+    }
+  }
+  if (own || ownTurns.length || provider === 'agy-cli' || targetThread.anchorSnippet ||
+      targetThread.forkSnapshot !== undefined || report.totalBlockedAfterForkTurns) return {};
+  const parent = report.inheritedSegments.at(-1)?.thread;
+  const binding = parent?.cliSessions?.[key];
+  if (binding && binding.lastTurnId === targetThread.forkFromTurnId &&
+      binding.contextTurnIds?.length === effectiveTurns.length && matches(binding)) {
+    return {forkSessionId: binding.sessionId};
+  }
+  return {};
 }

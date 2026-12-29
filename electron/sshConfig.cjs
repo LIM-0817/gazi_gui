@@ -11,12 +11,13 @@ function expandHome(filePath) {
 }
 
 function parseSSHConfigFile(filePath, visited = new Set()) {
-  const resolved = path.resolve(expandHome(filePath));
-  if (visited.has(resolved)) return [];
-  visited.add(resolved);
-
   let content;
   try {
+    const resolved = fs.realpathSync(expandHome(filePath));
+    if (visited.has(resolved) || visited.size >= 128) return [];
+    visited.add(resolved);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size > 1024 * 1024) return [];
     content = fs.readFileSync(resolved, 'utf8');
   } catch {
     return [];
@@ -29,10 +30,10 @@ function parseSSHConfigFile(filePath, visited = new Set()) {
     const line = rawLine.replace(/#.*$/, '').trim();
     if (!line) continue;
 
-    const match = line.match(/^(\S+)[\s=]+(.+)$/);
+    const match = line.match(/^([^\s=]+)[\s=]+(.+)$/);
     if (!match) continue;
     const key = match[1].toLowerCase();
-    const val = match[2].trim();
+    const val = match[2].trim().replace(/^"([^"]*)"$/, '$1');
 
     if (key === 'include') {
       const patterns = val.split(/\s+/).filter(Boolean);
@@ -43,11 +44,8 @@ function parseSSHConfigFile(filePath, visited = new Set()) {
         const fileName = path.basename(pat);
         if (fileName.includes('*')) {
           try {
-            const regex = new RegExp(
-              '^' + fileName.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$'
-            );
-            for (const entry of fs.readdirSync(baseDir)) {
-              if (regex.test(entry)) {
+            for (const entry of fs.readdirSync(baseDir).sort()) {
+              if (path.matchesGlob(entry, fileName)) {
                 hosts.push(...parseSSHConfigFile(path.join(baseDir, entry), visited));
               }
             }
@@ -65,7 +63,7 @@ function parseSSHConfigFile(filePath, visited = new Set()) {
     }
 
     if (key === 'host') {
-      const aliases = val.split(/\s+/).filter((a) => a && !a.includes('*') && !a.includes('?') && !a.startsWith('!'));
+      const aliases = val.split(/\s+/).filter((a) => /^(?!-)[a-zA-Z0-9._@:-]+$/.test(a));
       currentEntries = aliases.map((alias) => {
         const entry = { alias };
         hosts.push(entry);
@@ -74,14 +72,15 @@ function parseSSHConfigFile(filePath, visited = new Set()) {
       continue;
     }
 
+    if (key === 'match') currentEntries = [];
     if (currentEntries.length === 0) continue;
 
     for (const entry of currentEntries) {
       if (key === 'hostname' && !entry.hostName) entry.hostName = val;
       else if (key === 'user' && !entry.user) entry.user = val;
       else if (key === 'port' && !entry.port) {
-        const parsed = parseInt(val, 10);
-        if (!Number.isNaN(parsed)) entry.port = parsed;
+        const parsed = Number(val);
+        if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) entry.port = parsed;
       } else if (key === 'identityfile' && !entry.identityFile) {
         entry.identityFile = val;
       }
@@ -97,8 +96,9 @@ function listSSHConfigHosts() {
   const seen = new Set();
   const deduped = [];
   for (const h of raw) {
-    if (seen.has(h.alias)) continue;
-    seen.add(h.alias);
+    const key = h.alias.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
     deduped.push(h);
   }
   return deduped;

@@ -672,12 +672,12 @@ export const RootSidebar: React.FC = () => {
                   setEditingId(chatMenu.workspace.id);
                 },
               },
-              {
+              ...(!chatMenu.workspace.projectId ? [{
                 id: 'workspace-dir',
                 label: 'Set workspace folder',
                 icon: <FolderOpen className="w-3.5 h-3.5 text-muted" />,
                 onClick: () => void handleEditWorkspaceFolder(chatMenu.workspace),
-              },
+              }] : []),
               {
                 id: 'delete',
                 label: 'Delete',

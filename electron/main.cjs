@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, session, safeStorage } = require('electron');
 const path = require('path');
 const {
   detectCLIs,
@@ -82,6 +82,26 @@ function buildAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+const { createCredentialStore } = require('./credentials.cjs');
+const { redactSensitiveText } = require('./redact.cjs');
+const { rendererURL, trusted, externalURL, hostName, agentOptions, workspaceRoot } = require('./desktopPolicy.cjs');
+const entry = rendererURL(app.isPackaged, process.env.VITE_DEV_SERVER_URL);
+const development = entry.startsWith('http:');
+let contents;
+const roots = new Set();
+const approvedHosts = new Set();
+const jobs = new Map();
+
+function stopAll() {
+  jobs.clear();
+  abortAllCLIStreams();
+}
+
+function openExternal(value) {
+  const url = externalURL(value);
+  if (url) return shell.openExternal(url);
+}
+
 function createMainWindow() {
   const mainWindow = new BrowserWindow({
     width: 1380,
@@ -99,168 +119,209 @@ function createMainWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false,
     },
   });
 
-  // 외부 링크(마크다운 링크 등)는 앱 내부가 아닌 기본 시스템 브라우저로 열기
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      void shell.openExternal(url);
-    }
+  contents = mainWindow.webContents;
+  contents.setWindowOpenHandler(({ url }) => {
+    void openExternal(url)?.catch(() => {});
     return { action: 'deny' };
   });
-
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    const devUrl = process.env.VITE_DEV_SERVER_URL;
-    if (devUrl && url.startsWith(devUrl)) return;
-    if (url.startsWith('file://')) return;
+  contents.on('will-navigate', event => {
     event.preventDefault();
-    if (url.startsWith('http://') || url.startsWith('https://')) {
-      void shell.openExternal(url);
-    }
+    void openExternal(event.url)?.catch(() => {});
   });
+  contents.on('will-redirect', event => event.preventDefault());
+  contents.on('will-attach-webview', event => event.preventDefault());
+  contents.on('did-start-navigation', event => {
+    if (event.isMainFrame && !event.isSameDocument) stopAll();
+  });
+  contents.on('render-process-gone', stopAll);
+  contents.on('destroyed', stopAll);
+  void mainWindow.loadURL(entry);
+}
 
-  const devServerUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devServerUrl) {
-    void mainWindow.loadURL(devServerUrl);
-  } else {
-    void mainWindow.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+function handle(channel, action) {
+  ipcMain.handle('gazi:' + channel, (event, ...args) => {
+    if (!trusted(event, contents, entry)) throw new Error('Unexpected IPC origin.');
+    return action(...args);
+  });
+}
+
+function listen(channel, action) {
+  ipcMain.on('gazi:' + channel, (event, ...args) => {
+    if (trusted(event, contents, entry)) action(...args);
+  });
+}
+
+// The native picker grants a workspace directly. Confirm typed/restored paths
+// once per run, so a renderer-supplied path alone cannot grant filesystem access.
+function confirmAccess(message, detail) {
+  return dialog.showMessageBoxSync(BrowserWindow.fromWebContents(contents), {
+    type: 'question', title: 'GaziGUI', message, detail, buttons: ['Allow', 'Cancel'],
+    defaultId: 1, cancelId: 1, noLink: true,
+  }) === 0;
+}
+
+function checkHost(host) {
+  if (!hostName(host) || approvedHosts.has(host)) return;
+  if (!listSSHConfigHosts().some(item => item.alias === host) &&
+      !confirmAccess('Allow this SSH connection?', host)) throw new Error('SSH connection cancelled.');
+  approvedHosts.add(host);
+}
+
+function authorizeWorkspace(opts, field) {
+  checkHost(opts.sshHost);
+  const folder = workspaceRoot(field === 'cwd' ? opts.cwd ?? '~' : opts.rootPath, opts.sshHost);
+  const key = JSON.stringify([opts.sshHost ?? null, folder]);
+  if (!roots.has(key)) {
+    if (!confirmAccess('Allow agents and file previews in this workspace?',
+      (opts.sshHost || 'This computer') + '\n' + folder + '\n\nAgents use their own tool permissions.')) {
+      throw new Error('Workspace access cancelled.');
+    }
+    roots.add(key);
+  }
+  return { ...opts, [field]: folder };
+}
+
+function startJob(kind, opts) {
+  const login = kind === 'login';
+  const field = login ? 'loginId' : 'requestId';
+  const id = opts?.[field];
+  if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return;
+  const key = kind + ':' + id;
+  if (jobs.has(key)) return;
+  const token = {};
+  jobs.set(key, token);
+  const send = payload => {
+    if (jobs.get(key) !== token) return;
+    if (['done', 'aborted', 'error'].includes(payload.type)) jobs.delete(key);
+    if (!contents.isDestroyed() && contents.getURL() === entry) {
+      contents.send(login ? 'gazi:cli-login-event' : 'gazi:cli-event', {...payload, [field]: id});
+    }
+  };
+  try {
+    agentOptions(opts);
+    checkHost(opts.sshHost);
+    if (login) {
+      if (jobs.get(key) === token) startCLILogin(opts, send);
+    } else {
+      const request = authorizeWorkspace(opts, 'cwd');
+      if (jobs.get(key) === token) {
+        void startCLIStream(request, send).catch(() => send({type: 'error', message: 'Agent startup failed.'}));
+      }
+    }
+  } catch (error) {
+    send({type: 'error', message: redactSensitiveText(error.message)});
   }
 }
 
 app.whenReady().then(() => {
   app.setName('GaziGUI');
   buildAppMenu();
-
-  ipcMain.on('gazi:set-theme', (_event, mode) => {
-    if (mode === 'light' || mode === 'dark' || mode === 'system') {
-      nativeTheme.themeSource = mode;
-    }
+  const storage = createCredentialStore(path.join(app.getPath('userData'), development ? 'dev' : 'desktop'), safeStorage);
+  handle('credentials-load', () => storage.load());
+  handle('credentials-save', (keys, opts) => {
+    const safeOpts = opts && typeof opts === 'object'
+      ? {
+          allowEmptyOverwrite: Boolean(opts.allowEmptyOverwrite),
+          overwriteCorrupted: Boolean(opts.overwriteCorrupted),
+        }
+      : {};
+    return storage.save(keys, safeOpts);
   });
-
-  ipcMain.handle('gazi:open-external', async (_event, url) => {
-    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
-      await shell.openExternal(url);
-    }
+  listen('set-theme', mode => {
+    if (['light', 'dark', 'system'].includes(mode)) nativeTheme.themeSource = mode;
   });
-
-  ipcMain.handle('gazi:cli-detect', async () => {
-    return detectCLIs();
+  handle('open-external', openExternal);
+  handle('cli-detect', () => detectCLIs());
+  handle('ssh-list-config', () => listSSHConfigHosts());
+  handle('ssh-detect-clis', host => {
+    checkHost(host);
+    return detectRemoteCLIs(host);
   });
-
-  ipcMain.handle('gazi:ssh-list-config', async () => {
-    return listSSHConfigHosts();
+  handle('ssh-list-dirs', (host, dir) => {
+    checkHost(host);
+    return listRemoteDirs(host, dir);
   });
-
-  ipcMain.handle('gazi:ssh-detect-clis', async (_event, sshHost) => {
-    return detectRemoteCLIs(sshHost);
+  handle('cli-workspace-commands', (provider, cwd) => {
+    agentOptions({provider});
+    const folder = cwd ? workspaceRoot(cwd) : undefined;
+    const allowed = folder && roots.has(JSON.stringify([null, folder]));
+    return scanLocalSlashCommands(provider, allowed ? folder : undefined);
   });
-
-  ipcMain.handle('gazi:ssh-list-dirs', async (_event, sshHost, dirPath) => {
-    return listRemoteDirs(sshHost, dirPath);
-  });
-
-  ipcMain.handle('gazi:cli-workspace-commands', async (_event, provider, cwd) => {
-    return scanLocalSlashCommands(provider, cwd);
-  });
-
-  ipcMain.handle('gazi:cli-list-sessions', async (_event, opts) => {
-    return listCLISessions(opts || {});
-  });
-
-  ipcMain.handle('gazi:cli-load-session', async (_event, opts) => {
-    return loadCLISessionTurns(opts || {});
-  });
-
-  ipcMain.handle('gazi:workspace-list-entries', async (_event, opts) => {
-    return listWorkspaceEntries(opts || {});
-  });
-
-  ipcMain.handle('gazi:workspace-read-file', async (_event, opts) => {
-    return readWorkspaceFilePreview(opts || {});
-  });
-
-  ipcMain.handle('gazi:pick-folder', async (event) => {
-    const win = BrowserWindow.fromWebContents(event.sender);
-    const result = await dialog.showOpenDialog(win ?? undefined, {
+  handle('cli-list-sessions', opts => listCLISessions(authorizeWorkspace(agentOptions(opts), 'cwd')));
+  handle('cli-load-session', opts => loadCLISessionTurns(authorizeWorkspace(agentOptions(opts), 'cwd')));
+  handle('workspace-list-entries', opts => listWorkspaceEntries(authorizeWorkspace(opts, 'rootPath')));
+  handle('workspace-read-file', opts => readWorkspaceFilePreview(authorizeWorkspace(opts, 'rootPath')));
+  handle('pick-folder', async () => {
+    const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(contents), {
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || !result.filePaths.length) return null;
-    return result.filePaths[0];
+    const folder = workspaceRoot(result.filePaths[0]);
+    roots.add(JSON.stringify([null, folder]));
+    return folder;
   });
-
-  ipcMain.handle('gazi:cli-check-auth', async (_event, provider, sshHost) => {
+  handle('cli-check-auth', (provider, sshHost) => {
+    agentOptions({provider, sshHost});
+    checkHost(sshHost);
     return checkCLIAuth(provider, sshHost);
   });
-
-  ipcMain.handle('gazi:cli-login-apikey', async (_event, opts) => {
-    return loginCLIWithApiKey(opts || {});
+  handle('cli-login-apikey', opts => {
+    agentOptions(opts);
+    checkHost(opts.sshHost);
+    if (typeof opts.apiKey !== 'string' || !opts.apiKey.trim() ||
+        opts.apiKey.length > 8192 || /[\r\n\0]/.test(opts.apiKey)) throw new Error('Invalid key.');
+    return loginCLIWithApiKey(opts);
+  });
+  handle('cli-login-terminal', opts => {
+    agentOptions(opts);
+    checkHost(opts.sshHost);
+    return openCLILoginInTerminal(opts);
+  });
+  listen('cli-login-start', opts => startJob('login', opts));
+  listen('cli-login-input', (id, input) => {
+    if (jobs.has('login:' + id) && typeof input === 'string' && input.length <= 8192 &&
+        !/[\r\n\0]/.test(input)) sendCLILoginInput(id, input);
+  });
+  listen('cli-login-abort', id => {
+    if (jobs.delete('login:' + id)) abortCLILogin(id);
+  });
+  listen('cli-start', opts => startJob('stream', opts));
+  listen('cli-abort', id => {
+    if (jobs.delete('stream:' + id)) abortCLIStream(id);
   });
 
-  ipcMain.handle('gazi:cli-login-terminal', async (_event, opts) => {
-    return openCLILoginInTerminal(opts || {});
-  });
-
-  ipcMain.on('gazi:cli-login-start', (event, opts) => {
-    const loginId = opts?.loginId;
-    if (!loginId) return;
-    startCLILogin(opts, (payload) => {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('gazi:cli-login-event', { loginId, ...payload });
-      }
-    });
-  });
-
-  ipcMain.on('gazi:cli-login-input', (_event, loginId, input) => {
-    if (loginId) sendCLILoginInput(loginId, input);
-  });
-
-  ipcMain.on('gazi:cli-login-abort', (_event, loginId) => {
-    if (loginId) abortCLILogin(loginId);
-  });
-
-  ipcMain.on('gazi:cli-start', (event, opts) => {
-    const requestId = opts?.requestId;
-    if (!requestId) return;
-    startCLIStream(opts, (payload) => {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('gazi:cli-event', { requestId, ...payload });
-      }
-    });
-  });
-
-  ipcMain.on('gazi:cli-abort', (_event, requestId) => {
-    if (requestId) abortCLIStream(requestId);
-  });
-
-  // 로컬 LLM(Ollama 등 localhost:11434) 호출 시 file:// Origin 차단 방지
-  session.defaultSession.webRequest.onBeforeSendHeaders(
-    { urls: ['http://localhost:*/*', 'http://127.0.0.1:*/*'] },
+  const ses = session.defaultSession;
+  const permitted = (wc, permission) => wc === contents && wc?.getURL() === entry &&
+    ['clipboard-sanitized-write', 'loopback-network'].includes(permission);
+  ses.setPermissionRequestHandler((wc, permission, callback) => callback(permitted(wc, permission)));
+  ses.setPermissionCheckHandler(permitted);
+  // Keep the Ollama compatibility exception limited to this app's local inference requests.
+  ses.webRequest.onBeforeSendHeaders(
+    { urls: ['http://localhost/*', 'http://127.0.0.1/*'] },
     (details, callback) => {
-      if (details.requestHeaders.Origin === 'file://' || details.requestHeaders.origin === 'file://') {
-        delete details.requestHeaders.Origin;
-        delete details.requestHeaders.origin;
+      const headers = details.requestHeaders;
+      if (!development && details.webContentsId === contents?.id && details.resourceType === 'xhr' &&
+          /^\/v1\/(models|chat\/completions)$/.test(new URL(details.url).pathname)) {
+        for (const name of ['origin', 'Origin']) {
+          if (['file://', 'null'].includes(headers[name])) delete headers[name];
+        }
       }
-      callback({ requestHeaders: details.requestHeaders });
+      callback({ requestHeaders: headers });
     }
   );
 
   createMainWindow();
-
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    }
+    if (!BrowserWindow.getAllWindows().length) createMainWindow();
   });
 });
 
-app.on('before-quit', () => {
-  abortAllCLIStreams();
-});
-
+app.on('before-quit', stopAll);
 app.on('window-all-closed', () => {
-  if (!isMac) {
-    app.quit();
-  }
+  if (!isMac) app.quit();
 });

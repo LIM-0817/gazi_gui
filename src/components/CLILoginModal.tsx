@@ -43,6 +43,7 @@ export const CLILoginModal: React.FC = () => {
   } | null>(null);
   const [terminalOpened, setTerminalOpened] = useState(false);
 
+  const checkingRef = useRef(false);
   const activeLoginIdRef = useRef<string | null>(null);
 
   const provider = target?.provider ?? null;
@@ -50,6 +51,8 @@ export const CLILoginModal: React.FC = () => {
 
   const refreshStatus = async (syncStoreOnSuccess = true) => {
     if (!provider || !window.gaziDesktop?.checkCLIAuth) return;
+    if (checkingRef.current) return;
+    checkingRef.current = true;
     setCheckingStatus(true);
     try {
       const res = await window.gaziDesktop.checkCLIAuth(provider, sshHost ?? undefined);
@@ -61,23 +64,16 @@ export const CLILoginModal: React.FC = () => {
           void detectLocalCLIs();
         }
       }
+    } catch {
+      setFeedbackMsg({kind: 'error', text: 'Unable to verify sign-in.'});
     } finally {
+      checkingRef.current = false;
       setCheckingStatus(false);
     }
   };
 
   useEffect(() => {
     if (!target) return;
-    setAuthStatus(null);
-    setIsStreamingLogin(false);
-    setLoginOutput('');
-    setDetectedUrl(null);
-    setDetectedCode(null);
-    setCopiedCode(false);
-    setAuthCodeInput('');
-    setApiKeyInput('');
-    setFeedbackMsg(null);
-    setTerminalOpened(false);
     void refreshStatus(true);
 
     return () => {
@@ -145,9 +141,17 @@ export const CLILoginModal: React.FC = () => {
         mode: sshHost ? 'device' : 'default',
       },
       (ev) => {
+        if (activeLoginIdRef.current !== loginId) return;
         if (ev.type === 'output') {
-          setLoginOutput((prev) => `${prev}${ev.text}`);
-          if (ev.url) setDetectedUrl(ev.url);
+          setLoginOutput((prev) => (prev + ev.text).slice(-16_384));
+          if (ev.url) {
+            try {
+              const url = new URL(ev.url);
+              if (url.protocol === 'https:' && !url.username && !url.password) {
+                setDetectedUrl(url.href);
+              }
+            } catch { /* CLI output may include partial URLs. */ }
+          }
           if (ev.deviceCode) setDetectedCode(ev.deviceCode);
           return;
         }
@@ -193,10 +197,10 @@ export const CLILoginModal: React.FC = () => {
     if (detectedCode) {
       void handleCopyCode();
     }
-    if (window.gaziDesktop?.openExternalUrl) {
-      await window.gaziDesktop.openExternalUrl(detectedUrl);
-    } else {
-      window.open(detectedUrl, '_blank', 'noopener,noreferrer');
+    try {
+      await window.gaziDesktop?.openExternalUrl?.(detectedUrl);
+    } catch {
+      setFeedbackMsg({kind: 'error', text: 'Unable to open the sign-in URL.'});
     }
   };
 
@@ -211,7 +215,7 @@ export const CLILoginModal: React.FC = () => {
     const res = await window.gaziDesktop?.openCLILoginInTerminal?.({
       provider,
       sshHost: sshHost ?? undefined,
-    });
+    }).catch(() => ({ ok: false, error: 'Unable to open the sign-in terminal.' }));
     if (res?.ok) {
       setTerminalOpened(true);
       setFeedbackMsg({
@@ -241,6 +245,8 @@ export const CLILoginModal: React.FC = () => {
       } else {
         setFeedbackMsg({ kind: 'error', text: res.message });
       }
+    } catch {
+      setFeedbackMsg({kind: 'error', text: 'Unable to save the API key.'});
     } finally {
       setIsSavingApiKey(false);
     }
@@ -377,7 +383,7 @@ export const CLILoginModal: React.FC = () => {
               >
                 <ExternalLink className="w-3.5 h-3.5" />
                 <span>
-                  {detectedCode ? 'Copy Code & Open Sign-In Page' : 'Open Sign-In Page in Browser'}
+                  {detectedCode ? 'Copy Code & Open' : 'Open'} {new URL(detectedUrl).hostname}
                 </span>
               </button>
             )}
@@ -391,7 +397,8 @@ export const CLILoginModal: React.FC = () => {
             {isStreamingLogin && (provider === 'agy-cli' || provider === 'claude-cli') && (
               <form onSubmit={handleSubmitAuthCode} className="flex items-center gap-2">
                 <input
-                  type="text"
+                  type="password"
+                  autoComplete="off"
                   value={authCodeInput}
                   onChange={(e) => setAuthCodeInput(e.target.value)}
                   placeholder="Paste authorization code here if prompted"
@@ -438,9 +445,15 @@ export const CLILoginModal: React.FC = () => {
                 <KeyRound className="w-3.5 h-3.5 text-ink-secondary" />
                 <span>Or Sign In with OpenAI API Key</span>
               </div>
+              {sshHost && (
+                <p className="text-[11px] text-muted break-all">
+                  The key will be sent over SSH and saved by Codex on {sshHost}.
+                </p>
+              )}
               <div className="flex items-center gap-2">
                 <input
                   type="password"
+                  autoComplete="off"
                   value={apiKeyInput}
                   onChange={(e) => setApiKeyInput(e.target.value)}
                   placeholder="sk-proj"

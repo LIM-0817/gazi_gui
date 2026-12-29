@@ -2,11 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUp,
   Check,
-  Folder,
-  FolderOpen,
   Laptop,
   Layers,
-  Loader2,
   LogIn,
   Plus,
   RefreshCw,
@@ -25,6 +22,7 @@ import {
 import type { LLMProvider, ProjectAgentMember } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { formatWorkspaceBadgeName } from './RootSidebar';
+import { WorkspaceFolderPicker } from './WorkspaceFolderPicker';
 import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const ProjectModal: React.FC = () => {
@@ -59,14 +57,6 @@ export const ProjectModal: React.FC = () => {
   const [builderDir, setBuilderDir] = useState('');
   const [builderProvider, setBuilderProvider] = useState<LLMProvider>('agy-cli');
   const [builderModelId, setBuilderModelId] = useState('');
-  const [isRemoteBrowserOpen, setIsRemoteBrowserOpen] = useState(false);
-  const [remoteBrowseState, setRemoteBrowseState] = useState<{
-    loading: boolean;
-    error: string | null;
-    currentDir: string;
-    dirs: string[];
-  }>({ loading: false, error: null, currentDir: '', dirs: [] });
-
   const getModelsForHostProvider = (host: string | null, provider: LLMProvider): string[] => {
     const hostClis = host ? remoteCliStatus[host]?.clis : cliStatus;
     if (isCLIProvider(provider)) {
@@ -80,7 +70,6 @@ export const ProjectModal: React.FC = () => {
 
   useEffect(() => {
     if (!modalState) return;
-    setIsRemoteBrowserOpen(false);
     if (editingProject) {
       setProjectName(editingProject.name);
       setBundledAgents(editingProject.agents);
@@ -102,7 +91,6 @@ export const ProjectModal: React.FC = () => {
   const handleSelectBuilderHost = (host: string | null) => {
     setBuilderSshHost(host);
     setBuilderDir(host ? '~' : settings.cliWorkingDir.trim());
-    setIsRemoteBrowserOpen(false);
     if (host && !remoteCliStatus[host]) {
       void detectRemoteCLIsForHost(host);
     }
@@ -121,36 +109,6 @@ export const ProjectModal: React.FC = () => {
     const models = getModelsForHostProvider(builderSshHost, provider);
     setBuilderProvider(provider);
     setBuilderModelId(normalizeSubModelId(provider, undefined, models));
-  };
-
-  const browseRemoteDir = async (targetPath?: string) => {
-    if (!builderSshHost || !window.gaziDesktop?.listRemoteDirs) return;
-    setIsRemoteBrowserOpen(true);
-    setRemoteBrowseState((prev) => ({ ...prev, loading: true, error: null }));
-    try {
-      const res = await window.gaziDesktop.listRemoteDirs(builderSshHost, targetPath);
-      if (!res.ok) {
-        setRemoteBrowseState((prev) => ({
-          ...prev,
-          loading: false,
-          error: res.error || 'Unable to list remote folders',
-        }));
-        return;
-      }
-      setRemoteBrowseState({
-        loading: false,
-        error: null,
-        currentDir: res.currentDir,
-        dirs: res.dirs,
-      });
-      if (res.currentDir) setBuilderDir(res.currentDir);
-    } catch (err) {
-      setRemoteBrowseState((prev) => ({
-        ...prev,
-        loading: false,
-        error: err instanceof Error ? err.message : String(err),
-      }));
-    }
   };
 
   const builderHostClis = builderSshHost ? remoteCliStatus[builderSshHost]?.clis : cliStatus;
@@ -224,6 +182,8 @@ export const ProjectModal: React.FC = () => {
   useEffect(() => {
     if (!modalState) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      const state = useAppStore.getState();
+      if (state.cliLoginModalTarget || state.isAddSpaceModalOpen) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         closeProjectModal();
@@ -237,16 +197,20 @@ export const ProjectModal: React.FC = () => {
 
   if (!modalState) return null;
 
+  const available = availableBuilderProviders.some(opt => opt.id === builderProvider && opt.available);
+  const buildMember = (): ProjectAgentMember => ({
+    id: `pagent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    sshHost: builderSshHost,
+    workingDir: builderDir.trim() || undefined,
+    provider: builderProvider,
+    modelId: normalizeSubModelId(builderProvider, builderModelId, builderModels),
+    effort: 'default',
+  });
+
   const handleAddAgentMember = () => {
-    const member: ProjectAgentMember = {
-      id: `pagent_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      sshHost: builderSshHost,
-      workingDir: builderDir.trim() || undefined,
-      provider: builderProvider,
-      modelId: normalizeSubModelId(builderProvider, builderModelId, builderModels),
-      effort: 'default',
-    };
-    setBundledAgents((prev) => [...prev, member]);
+    if (!available) return;
+    const member = buildMember();
+    setBundledAgents(prev => [...prev, member]);
   };
 
   const handleRemoveAgentMember = (id: string) => {
@@ -255,19 +219,8 @@ export const ProjectModal: React.FC = () => {
 
   const handleSaveProject = async (e: React.FormEvent) => {
     e.preventDefault();
-    const finalAgents =
-      bundledAgents.length > 0
-        ? bundledAgents
-        : [
-            {
-              id: `pagent_${Date.now().toString(36)}`,
-              sshHost: builderSshHost,
-              workingDir: builderDir.trim() || undefined,
-              provider: builderProvider,
-              modelId: normalizeSubModelId(builderProvider, builderModelId, builderModels),
-              effort: 'default',
-            },
-          ];
+    if (!bundledAgents.length && !available) return;
+    const finalAgents = bundledAgents.length ? bundledAgents : [buildMember()];
 
     const name = projectName.trim() || 'Multi-Agent Project';
     if (modalState.mode === 'edit' && editingProject) {
@@ -450,99 +403,8 @@ export const ProjectModal: React.FC = () => {
               </div>
             )}
 
-            {/* Workspace Folder */}
             {isDesktopApp && (
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-[11px] font-medium text-ink-secondary">
-                    Workspace Folder
-                  </label>
-                  {builderSshHost ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (isRemoteBrowserOpen) setIsRemoteBrowserOpen(false);
-                        else void browseRemoteDir(builderDir.trim() || undefined);
-                      }}
-                      className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
-                    >
-                      <FolderOpen className="w-3 h-3" />
-                      <span>{isRemoteBrowserOpen ? 'Hide browser' : 'Browse remote'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const picked = await window.gaziDesktop?.pickFolder?.();
-                        if (picked) setBuilderDir(picked);
-                      }}
-                      className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
-                    >
-                      <FolderOpen className="w-3 h-3" />
-                      <span>Choose folder</span>
-                    </button>
-                  )}
-                </div>
-                <input
-                  type="text"
-                  value={builderDir}
-                  onChange={(e) => setBuilderDir(e.target.value)}
-                  placeholder={builderSshHost ? '~/project-folder' : '/path/to/workspace'}
-                  className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-1.5 text-xs font-mono text-ink focus:outline-none focus:border-ink"
-                />
-
-                {builderSshHost && isRemoteBrowserOpen && (
-                  <div className="mt-2 rounded-xl border border-sage-hairline bg-surface p-2.5 space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono text-ink truncate">
-                        {remoteBrowseState.currentDir || '~'}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={
-                          remoteBrowseState.loading ||
-                          !remoteBrowseState.currentDir ||
-                          remoteBrowseState.currentDir === '/'
-                        }
-                        onClick={() => {
-                          const cur = remoteBrowseState.currentDir.replace(/\/+$/, '');
-                          const idx = cur.lastIndexOf('/');
-                          void browseRemoteDir(idx <= 0 ? '/' : cur.slice(0, idx));
-                        }}
-                        className="px-2 py-0.5 rounded bg-sage-subtle border border-sage-hairline text-ink-secondary hover:text-ink disabled:opacity-40 inline-flex items-center gap-1"
-                      >
-                        <ArrowUp className="w-3 h-3" />
-                        <span>Up</span>
-                      </button>
-                    </div>
-                    {remoteBrowseState.loading ? (
-                      <div className="py-2 flex items-center justify-center gap-1.5 text-xs text-muted">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Loading folders</span>
-                      </div>
-                    ) : remoteBrowseState.error ? (
-                      <div className="text-[11px] text-danger">{remoteBrowseState.error}</div>
-                    ) : (
-                      <div className="max-h-28 overflow-y-auto grid grid-cols-2 gap-1">
-                        {remoteBrowseState.dirs.map((dirName) => {
-                          const base = (remoteBrowseState.currentDir || '').replace(/\/+$/, '');
-                          return (
-                            <button
-                              key={dirName}
-                              type="button"
-                              onClick={() => void browseRemoteDir(`${base}/${dirName}`)}
-                              className="px-2 py-1 rounded-lg bg-sage-subtle hover:bg-sage-surface border border-sage-hairline text-left text-[11px] font-mono text-ink flex items-center gap-1.5 truncate"
-                            >
-                              <Folder className="w-3 h-3 text-muted shrink-0" />
-                              <span className="truncate">{dirName}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+              <WorkspaceFolderPicker host={builderSshHost} value={builderDir} onChange={setBuilderDir} />
             )}
 
             {/* Agent Selection (No Model Picker) */}
@@ -616,8 +478,9 @@ export const ProjectModal: React.FC = () => {
 
               <button
                 type="button"
+                disabled={!available}
                 onClick={handleAddAgentMember}
-                className="w-full py-2 px-3 rounded-pill border border-ink bg-surface hover:bg-sage-surface text-xs font-semibold text-ink inline-flex items-center justify-center gap-1.5 transition-colors"
+                className="disabled:opacity-40 w-full py-2 px-3 rounded-pill border border-ink bg-surface hover:bg-sage-surface text-xs font-semibold text-ink inline-flex items-center justify-center gap-1.5 transition-colors"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
                 <span>Add Agent to Project</span>
@@ -636,7 +499,8 @@ export const ProjectModal: React.FC = () => {
           </button>
           <button
             type="submit"
-            className="px-4 py-1.5 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent transition-colors"
+            disabled={!bundledAgents.length && !available}
+            className="disabled:opacity-40 px-4 py-1.5 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent transition-colors"
           >
             {modalState.mode === 'edit' ? 'Save Project' : 'Create Project'}
           </button>

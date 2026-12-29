@@ -1,6 +1,21 @@
-import { contextFor, mergeInputs } from './context';
+import { contextFor, mergeInputs, nativeSessionFor } from './context.ts';
+import {
+  applyCredentialsDraft,
+  classifyEndpointBaseUrl,
+  discardPendingLegacyCredentials,
+  getApprovedKeylessLocalEndpoints,
+  getCredentialStorageStatus,
+  getEndpointStatus,
+  getPendingLegacyCredentialNotice,
+  getProviderBaseUrl,
+  isCorruptedCredentialStorePreserved,
+  loadCredentials,
+  normalizeEndpointBaseUrl,
+  SETTINGS_STORAGE_KEY,
+  type PendingLegacyCredentialNotice,
+} from '../llm/credentials.ts';
 import { create } from 'zustand';
-import { db } from '../db';
+import { db } from '../db.ts';
 import type {
   CLIProvider,
   ContextAttachment,
@@ -14,25 +29,51 @@ import type {
   Turn,
   ViewMode,
   Workspace,
-} from '../types';
-import type { ImportedCLITurn, LocalCLIInfo } from '../vite-env';
+} from '../types.ts';
+import type { CredentialSaveResult, ImportedCLITurn, LocalCLIInfo } from '../vite-env';
 import {
   fetchProviderModels,
   generateChatTitle,
-  getProviderCredentialFingerprint,
   isCLIProvider,
   isProviderConfigured,
   PROVIDER_MODELS,
   streamLLMResponse,
   summarizeBranchForMerge,
   type ChatMessagePayload,
-} from '../llm/streaming';
-import { computeAutoLayout } from '../utils/layout';
-import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity';
+} from '../llm/streaming.ts';
+import { computeAutoLayout } from '../utils/layout.ts';
+import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity.ts';
+import { redactSensitiveText } from '../utils/redact.ts';
+
+function sameThreadBinding(a: ThreadNode, b: ThreadNode) {
+  return a.id === b.id && a.workspaceId === b.workspaceId &&
+    a.sshHost === b.sshHost && a.workingDir === b.workingDir &&
+    a.agentProvider === b.agentProvider && a.agentModelId === b.agentModelId &&
+    a.agentEffort === b.agentEffort && a.forkSnapshot === b.forkSnapshot &&
+    a.forkFromTurnId === b.forkFromTurnId && a.anchorSnippet === b.anchorSnippet &&
+    JSON.stringify(a.cliSessions) === JSON.stringify(b.cliSessions);
+}
+
+function sameInputs(actual: Turn[], expected: Turn[]) {
+  return actual.length === expected.length && actual.every((turn, i) => {
+    const source = expected[i];
+    return turn.id === source.id && turn.kind === source.kind &&
+      turn.userPrompt === source.userPrompt && turn.assistantResponse === source.assistantResponse &&
+      formatPromptForLLM('', turn.attachments) === formatPromptForLLM('', source.attachments);
+  });
+}
+
+function inactiveSessions(thread: ThreadNode) {
+  if (!thread.cliSessions) return undefined;
+  // Keep the owner visible to /resume in other tabs while this command runs,
+  // but remove its eligibility for automatic continuation or a native fork.
+  return Object.fromEntries(Object.entries(thread.cliSessions).map(([key, session]) =>
+    [key, {...session, contextTurnIds: undefined}]));
+}
 
 // Compare the exact model inputs with IndexedDB before dispatch. Other tabs may
 // have muted a source or appended a turn since this workspace was loaded.
-async function persistedContext(report: ContextLineageReport, append?: Turn) {
+async function persistedContext(report: ContextLineageReport, append?: Turn, expectedMerge?: Turn[]) {
   const {workspaceId, id} = report.targetThread;
   return db.transaction('rw', db.threads, db.turns, async () => {
     const [threads, turns] = await Promise.all([
@@ -40,20 +81,27 @@ async function persistedContext(report: ContextLineageReport, append?: Turn) {
       db.turns.where('workspaceId').equals(workspaceId).toArray(),
     ]);
     const current = contextFor(workspaceId, threads, turns, id);
-    if (!current || current.ownTurns.length !== report.ownTurns.length ||
-        current.effectiveTurns.length !== report.effectiveTurns.length ||
-        current.effectiveTurns.some(({turn}, i) => {
-          const expected = report.effectiveTurns[i].turn;
-          return turn.id !== expected.id || turn.userPrompt !== expected.userPrompt ||
-            turn.assistantResponse !== expected.assistantResponse;
-        })) return false;
+    if (!current || !sameThreadBinding(current.targetThread, report.targetThread) ||
+        current.ownTurns.length !== report.ownTurns.length ||
+        current.inheritedSegments.length !== report.inheritedSegments.length ||
+        current.inheritedSegments.some(({thread}, index) =>
+          !sameThreadBinding(thread, report.inheritedSegments[index].thread)) ||
+        !sameInputs(current.effectiveTurns.map(t => t.turn), report.effectiveTurns.map(t => t.turn))) return false;
+    if (append && current.ownTurns.some(t => t.status === 'streaming')) return false;
     if (append?.kind === 'merge') {
       const source = contextFor(workspaceId, threads, turns, append.mergedFromThreadId ?? '');
       const inputs = mergeInputs(source);
-      if (!source || source.targetThread.id === id || inputs.length !== append.sourceTurnIds?.length ||
-          inputs.some((t, i) => t.id !== append.sourceTurnIds?.[i])) return false;
+      if (!source || source.targetThread.id === id || !expectedMerge ||
+          !sameInputs(inputs, expectedMerge)) return false;
     }
-    if (append) await db.turns.add(append);
+    if (append) {
+      await db.turns.add(append);
+      // A failed/cancelled native command can already have changed its CLI history.
+      // Only the successful completion below may publish the new binding.
+      if (append.kind === 'chat' && isCLIProvider(append.provider)) {
+        await db.threads.update(id, {cliSessions: inactiveSessions(current.targetThread)});
+      }
+    }
     return true;
   });
 }
@@ -62,30 +110,18 @@ function contextChanged() {
   window.alert('Conversation context changed in another tab. Please reload and try again.');
 }
 
-const SETTINGS_STORAGE_KEY = 'branch_gui_provider_settings_v1';
-
-const envOpenAI = (import.meta.env.VITE_OPENAI_API_KEY as string | undefined)?.trim() ?? '';
-const envAnthropic = (import.meta.env.VITE_ANTHROPIC_API_KEY as string | undefined)?.trim() ?? '';
-const envGemini = (import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim() ?? '';
-
 const DEFAULT_SETTINGS: ProviderSettings = {
   theme: 'light',
-  activeProvider: envOpenAI
-    ? 'openai'
-    : envAnthropic
-    ? 'anthropic'
-    : envGemini
-    ? 'gemini'
-    : 'demo',
+  activeProvider: 'demo',
   reasoningEffort: 'default',
-  openaiApiKey: envOpenAI,
+  openaiApiKey: '',
   openaiBaseUrl:
-    (import.meta.env.VITE_OPENAI_BASE_URL as string | undefined)?.trim() ||
+    (import.meta.env?.VITE_OPENAI_BASE_URL as string | undefined)?.trim() ||
     'https://api.openai.com/v1',
   openaiModel: 'gpt-4.1-mini',
-  anthropicApiKey: envAnthropic,
+  anthropicApiKey: '',
   anthropicModel: 'claude-sonnet-4-20250514',
-  geminiApiKey: envGemini,
+  geminiApiKey: '',
   geminiModel: 'gemini-2.5-flash',
   codexCliModel: 'gpt-6.3-astra',
   agyCliModel: 'gemini-4-neon',
@@ -93,6 +129,7 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   cliWorkingDir: '',
   sshServers: [],
   collapsedSpaces: {},
+  approvedLocalEndpoints: [],
   systemPrompt:
     'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
 };
@@ -123,19 +160,39 @@ function sanitizeActiveProvider(
   return { ...settings, activeProvider: fallback };
 }
 
+function publicSettings({openaiApiKey, anthropicApiKey, geminiApiKey, ...settings}: ProviderSettings) {
+  return settings;
+}
+
 function loadSettings(): ProviderSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
-    if (!raw) return sanitizeActiveProvider(DEFAULT_SETTINGS);
-    return sanitizeActiveProvider({ ...DEFAULT_SETTINGS, ...JSON.parse(raw) });
+    if (!raw) return DEFAULT_SETTINGS;
+    return { ...DEFAULT_SETTINGS, ...publicSettings(JSON.parse(raw)) };
   } catch {
-    return sanitizeActiveProvider(DEFAULT_SETTINGS);
+    return DEFAULT_SETTINGS;
   }
 }
 
+let credentialsLoaded = false;
 function saveSettingsToStorage(settings: ProviderSettings) {
+  // Avoid overwriting legacy keys until the credentials backend has migrated them.
+  if (!credentialsLoaded) return;
   try {
-    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+    const clean = publicSettings(settings) as Record<string, unknown>;
+    const pending = getPendingLegacyCredentialNotice();
+    if (pending) {
+      const existingRaw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+      if (existingRaw) {
+        const existingObj = JSON.parse(existingRaw) as Record<string, unknown>;
+        for (const field of ['openaiApiKey', 'anthropicApiKey', 'geminiApiKey'] as const) {
+          if (typeof existingObj[field] === 'string' && existingObj[field]) {
+            clean[field] = existingObj[field];
+          }
+        }
+      }
+    }
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(clean));
   } catch {
     // ignore storage quota errors
   }
@@ -195,10 +252,11 @@ export function resolveThreadTarget(
     thread?.sshHost !== undefined
       ? thread.sshHost?.trim() || null
       : ws?.sshHost?.trim() || null;
-  const workingDir =
-    thread?.workingDir?.trim() ||
-    ws?.workingDir?.trim() ||
-    (!sshHost ? settings.cliWorkingDir.trim() || undefined : undefined);
+  // Project lanes have independent folders. A blank remote lane must not
+  // inherit another server's path, or use a subsequently changed local default.
+  const workingDir = thread?.workingDir?.trim() ||
+    (ws?.projectId && thread ? undefined : ws?.workingDir?.trim()) ||
+    (!ws && !thread && !sshHost ? settings.cliWorkingDir.trim() || undefined : undefined);
   const provider =
     thread?.agentProvider ??
     resolveLockedWorkspaceProvider(ws, wsTurns, settings.activeProvider);
@@ -245,8 +303,35 @@ export function getRootAncestorId(threadId: string, threads: ThreadNode[]): stri
 
 const ACCENTS: Array<ThreadNode['colorAccent']> = ['emerald', 'indigo', 'amber', 'cyan', 'rose'];
 
-const activeAbortControllers = new Map<string, AbortController>();
+const activeRuns = new Map<string, { controller: AbortController; threadId: string; workspaceId: string }>();
+function stopMatchingRuns(matches: (run: {threadId: string; workspaceId: string}) => boolean) {
+  for (const run of activeRuns.values()) if (matches(run)) run.controller.abort();
+}
+
+const runLock = (threadId: string) => 'gazi:run:' + threadId;
+async function withRunLock(threadId: string, run: () => Promise<void>) {
+  if (!globalThis.navigator?.locks) return run();
+  await navigator.locks.request(runLock(threadId), {ifAvailable: true}, async lock => {
+    if (!lock) return contextChanged();
+    await run();
+  });
+}
 let initPromise: Promise<void> | null = null;
+const apiProviders = ['openai', 'anthropic', 'gemini'] as const;
+const modelRequests = new Map<
+  LLMProvider,
+  { token: symbol; endpointKey: string; controller: AbortController }
+>();
+
+function cancelModelRequests(providers: readonly LLMProvider[]) {
+  for (const provider of providers) {
+    const active = modelRequests.get(provider);
+    if (active) {
+      active.controller.abort();
+      modelRequests.delete(provider);
+    }
+  }
+}
 
 export interface WorkspaceSummaryMeta {
   branchCount: number;
@@ -288,6 +373,67 @@ function pushNavSnapshot(
   };
 }
 
+let navigationRequest = 0;
+
+async function visitHistory(delta: -1 | 1): Promise<void> {
+  const {navHistory, navIndex} = useAppStore.getState();
+  const target = navIndex + delta;
+  if (navHistory[target]) await visitTarget(navHistory[target], target);
+}
+
+async function visitTarget(snap: NavSnapshot, historyIndex?: number): Promise<void> {
+  const request = ++navigationRequest;
+  const { workspaceId, viewMode } = snap;
+  const current = useAppStore.getState();
+  if (!current.workspaces.some(w => w.id === workspaceId)) return;
+  const switching = workspaceId !== current.activeWorkspaceId;
+  const data = switching ? await loadWorkspace(workspaceId) : current;
+  if (request !== navigationRequest || useAppStore.getState().activeWorkspaceId !== current.activeWorkspaceId) return;
+  const {threads, turns} = data;
+  const activeThreadId = threads.find(t => t.id === snap.activeThreadId)?.id ??
+    threads.find(t => t.parentThreadId === null)?.id ?? null;
+  const focusedTurnId = turns.find(t => t.id === snap.focusedTurnId && t.threadId === activeThreadId)?.id ?? null;
+  useAppStore.setState(state => ({
+    ...(switching ? {activeWorkspaceId: workspaceId, threads, turns} : {}),
+    activeThreadId, focusedTurnId, viewMode,
+    splitThreadId: null,
+    mergeModalThreadId: null,
+    mergeModalTargetThreadId: null,
+    resumeModalTarget: null,
+    ...(historyIndex !== undefined ? {navIndex: historyIndex}
+      : pushNavSnapshot(state, {workspaceId, viewMode, activeThreadId, focusedTurnId})),
+  }));
+}
+
+async function loadWorkspace(workspaceId: string) {
+  const [rows, turns] = await db.transaction('r', db.threads, db.turns, () => Promise.all([
+    db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
+    db.turns.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
+  ]));
+  // Renderer crashes can leave a streaming record in IndexedDB. A Web Lock
+  // outlives navigation but is released when the owning tab actually goes away.
+  if (globalThis.navigator?.locks && turns.some(t => t.status === 'streaming')) {
+    for (const [i, turn] of turns.entries()) {
+      if (turn.status !== 'streaming') continue;
+      await navigator.locks.request(runLock(turn.threadId), {ifAvailable: true}, async lock => {
+        if (!lock) return;
+        const saved = await db.turns.get(turn.id);
+        if (!saved) return;
+        if (saved.status === 'streaming') {
+          saved.status = 'error';
+          saved.errorMessage = 'Generation was interrupted.';
+          await db.turns.update(saved.id, {status: saved.status, errorMessage: saved.errorMessage});
+        }
+        turns[i] = saved;
+      });
+    }
+  }
+  const layout = computeAutoLayout(rows, 'TB', true);
+  const threads = rows.map(t => !t.hasManualPosition && layout.has(t.id)
+    ? {...t, position: layout.get(t.id)!} : t);
+  return {threads, turns};
+}
+
 interface AppState {
   initialized: boolean;
   projects: Project[];
@@ -323,9 +469,11 @@ interface AppState {
   deleteConfirmTarget: DeleteConfirmTarget | null;
 
   settings: ProviderSettings;
+  credentialStorageStatus: CredentialSaveResult['status'];
+  corruptedStorePreserved: boolean;
+  pendingLegacyNotice: PendingLegacyCredentialNotice | null;
   providerModels: Partial<Record<LLMProvider, string[]>>;
   loadingProviderModels: Partial<Record<LLMProvider, boolean>>;
-  fetchedProviderFingerprints: Partial<Record<LLMProvider, string>>;
   cliStatus: Partial<Record<CLIProvider, LocalCLIInfo>>;
   isDetectingCLIs: boolean;
   remoteCliStatus: Record<
@@ -360,7 +508,7 @@ interface AppState {
   ) => Promise<string>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
-  updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string) => Promise<void>;
+  updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string, threadId?: string | null) => Promise<void>;
   updateWorkspaceModel: (workspaceId: string, modelId: string, threadId?: string | null) => Promise<void>;
   updateWorkspaceEffort: (workspaceId: string, effort: string, threadId?: string | null) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
@@ -393,6 +541,7 @@ interface AppState {
   closeResumeModal: () => void;
   resumeCLISession: (opts: {
     targetThreadId?: string | null;
+    expectedTarget?: {provider: CLIProvider; sshHost: string | null; workingDir?: string};
     sessionId: string;
     sessionTitle: string;
     importedTurns: ImportedCLITurn[];
@@ -418,6 +567,12 @@ interface AppState {
   toggleGitGraph: (open?: boolean) => void;
   toggleFileExplorer: (open?: boolean) => void;
   updateSettings: (patch: Partial<ProviderSettings>) => void;
+  applyProviderSettingsDraft: (
+    draft: ProviderSettings,
+    opts?: { approveCustomLegacyOpenAI?: boolean; overwriteCorrupted?: boolean }
+  ) => Promise<CredentialSaveResult>;
+  retryLegacyCredentialMigration: () => Promise<CredentialSaveResult>;
+  discardLegacyCredentials: () => void;
   refreshAvailableModels: (force?: boolean) => Promise<void>;
   detectLocalCLIs: () => Promise<void>;
 
@@ -432,7 +587,7 @@ interface AppState {
 
   branchFromTurnAndAsk: (opts: {
     parentThreadId: string;
-    forkFromTurnId: string;
+    forkFromTurnId: string | null;
     forkSnapshot?: string;
     anchorSnippet?: string;
     prompt: string;
@@ -447,7 +602,8 @@ interface AppState {
   generateMergeSummaryDraft: (
     childThreadId: string,
     signal: AbortSignal,
-    onDelta: (delta: string) => void
+    onDelta: (delta: string) => void,
+    useSourceAgent?: boolean
   ) => Promise<void>;
   commitSquashMerge: (opts: {
     childThreadId: string;
@@ -504,9 +660,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   deleteConfirmTarget: null,
 
   settings: loadSettings(),
+  credentialStorageStatus: getCredentialStorageStatus(),
+  corruptedStorePreserved: false,
+  pendingLegacyNotice: null,
   providerModels: {},
   loadingProviderModels: {},
-  fetchedProviderFingerprints: {},
   cliStatus: {},
   isDetectingCLIs: false,
   remoteCliStatus: {},
@@ -531,15 +689,18 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshWorkspaceMeta: async () => {
-    const [allThreads, allTurns] = await Promise.all([db.threads.toArray(), db.turns.toArray()]);
-    const meta: Record<string, WorkspaceSummaryMeta> = {};
-    for (const t of allThreads) {
-      if (!meta[t.workspaceId]) meta[t.workspaceId] = { branchCount: 0, turnCount: 0 };
-      meta[t.workspaceId].branchCount += 1;
+    // Counting indexed workspace keys avoids loading every attachment and CLI transcript.
+    const [allThreads, allTurns] = await Promise.all([
+      db.threads.orderBy('workspaceId').keys(), db.turns.orderBy('workspaceId').keys(),
+    ]);
+    const meta: Record<string, WorkspaceSummaryMeta> = Object.create(null);
+    for (const key of allThreads) {
+      const id = String(key);
+      (meta[id] ??= {branchCount: 0, turnCount: 0}).branchCount++;
     }
-    for (const turn of allTurns) {
-      if (!meta[turn.workspaceId]) meta[turn.workspaceId] = { branchCount: 0, turnCount: 0 };
-      meta[turn.workspaceId].turnCount += 1;
+    for (const key of allTurns) {
+      const id = String(key);
+      (meta[id] ??= {branchCount: 0, turnCount: 0}).turnCount++;
     }
     set({ workspaceMeta: meta });
   },
@@ -548,72 +709,92 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (get().initialized) return;
     if (initPromise) return initPromise;
     initPromise = (async () => {
-      let workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
-
-    if (workspaces.length === 0) {
-      await seedStarterWorkspaces();
-    } else {
-      // 마이그레이션: 기존 워크스페이스 안에 여러 독립 Root 스레드가 있었다면 각각 별도 좌측 Root 대화 항목으로 분리
-      await migrateMultiRootWorkspaces();
-    }
-
-    workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
-    const rawProjects = await db.projects.orderBy('updatedAt').reverse().toArray();
-    const projects = rawProjects
-      .map((p) => ({
-        ...p,
-        agents: Array.isArray(p.agents) ? p.agents : [],
-      }))
-      .filter((p) => p.agents.length > 0);
-    await get().refreshWorkspaceMeta();
-
-    const firstId = workspaces[0]?.id ?? null;
-    if (firstId) {
-      const [threads, turns] = await Promise.all([
-        db.threads.where('workspaceId').equals(firstId).sortBy('createdAt'),
-        db.turns.where('workspaceId').equals(firstId).sortBy('createdAt'),
-      ]);
-      const layoutMap = computeAutoLayout(threads, 'TB', true);
-      const laidOutThreads = threads.map((t) =>
-        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
-      );
-      const rootThread = laidOutThreads.find((t) => t.parentThreadId === null) ?? laidOutThreads[0] ?? null;
-      const initialSnap: NavSnapshot = {
-        workspaceId: firstId,
-        viewMode: 'canvas',
-        activeThreadId: rootThread?.id ?? null,
-        focusedTurnId: null,
-      };
-      const firstWs = workspaces[0];
-      if (firstWs && !firstWs.defaultProvider) {
-        const locked = resolveLockedWorkspaceProvider(
-          firstWs,
-          turns,
-          get().settings.activeProvider
+      try {
+        const credRes = await loadCredentials(get().settings.openaiBaseUrl);
+        const mergedSettings = sanitizeActiveProvider(
+          {
+            ...get().settings,
+            openaiApiKey: credRes.openaiApiKey,
+            anthropicApiKey: credRes.anthropicApiKey,
+            geminiApiKey: credRes.geminiApiKey,
+            approvedLocalEndpoints: getApprovedKeylessLocalEndpoints(),
+          },
+          get().cliStatus
         );
-        const lockedModel = normalizeSubModelId(
-          locked,
-          turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked)
-        );
-        firstWs.defaultProvider = locked;
-        firstWs.defaultModelId = normalizeSubModelId(locked, firstWs.defaultModelId || lockedModel);
-        void db.workspaces.update(firstWs.id, {
-          defaultProvider: locked,
-          defaultModelId: firstWs.defaultModelId,
+        credentialsLoaded = true;
+        saveSettingsToStorage(mergedSettings);
+        set({
+          settings: mergedSettings,
+          credentialStorageStatus: credRes.storageStatus,
+          corruptedStorePreserved: credRes.corruptedStorePreserved,
+          pendingLegacyNotice: credRes.pendingLegacyNotice,
+        });
+      } catch {
+        set({
+          credentialStorageStatus: 'failed',
+          corruptedStorePreserved: isCorruptedCredentialStorePreserved(),
+          pendingLegacyNotice: getPendingLegacyCredentialNotice(),
         });
       }
-      set({
-        initialized: true,
-        projects,
-        workspaces,
-        activeWorkspaceId: firstId,
-        threads: laidOutThreads,
-        turns,
-        activeThreadId: rootThread?.id ?? null,
-        viewMode: 'canvas',
-        navHistory: [initialSnap],
-        navIndex: 0,
-      });
+      let workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
+
+      if (workspaces.length === 0) {
+        await seedStarterWorkspaces();
+      } else {
+        // 마이그레이션: 기존 워크스페이스 안에 여러 독립 Root 스레드가 있었다면 각각 별도 좌측 Root 대화 항목으로 분리
+        await migrateMultiRootWorkspaces();
+      }
+
+      workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
+      const rawProjects = await db.projects.orderBy('updatedAt').reverse().toArray();
+      const projects = rawProjects
+        .map((p) => ({
+          ...p,
+          agents: Array.isArray(p.agents) ? p.agents : [],
+        }))
+        .filter((p) => p.agents.length > 0);
+      await get().refreshWorkspaceMeta();
+
+      const firstId = workspaces[0]?.id ?? null;
+      if (firstId) {
+        const {threads: laidOutThreads, turns} = await loadWorkspace(firstId);
+        const rootThread = laidOutThreads.find((t) => t.parentThreadId === null) ?? laidOutThreads[0] ?? null;
+        const initialSnap: NavSnapshot = {
+          workspaceId: firstId,
+          viewMode: 'canvas',
+          activeThreadId: rootThread?.id ?? null,
+          focusedTurnId: null,
+        };
+        const firstWs = workspaces[0];
+        if (firstWs && !firstWs.defaultProvider) {
+          const locked = resolveLockedWorkspaceProvider(
+            firstWs,
+            turns,
+            get().settings.activeProvider
+          );
+          const lockedModel = normalizeSubModelId(
+            locked,
+            turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked)
+          );
+          firstWs.defaultProvider = locked;
+          firstWs.defaultModelId = normalizeSubModelId(locked, firstWs.defaultModelId || lockedModel);
+          void db.workspaces.update(firstWs.id, {
+            defaultProvider: locked,
+            defaultModelId: firstWs.defaultModelId,
+          });
+        }
+        set({
+          initialized: true,
+          projects,
+          workspaces,
+          activeWorkspaceId: firstId,
+          threads: laidOutThreads,
+          turns,
+          activeThreadId: rootThread?.id ?? null,
+          viewMode: 'canvas',
+          navHistory: [initialSnap],
+          navIndex: 0,
+        });
       } else {
         set({ initialized: true, projects, workspaces: [] });
       }
@@ -754,6 +935,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     });
 
+    navigationRequest++;
     const primaryRoot = initialThreads[0];
     const nextViewMode: ViewMode = trimmedPrompt ? 'focus' : 'canvas';
     set((state) => ({
@@ -795,7 +977,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   selectWorkspace: async (workspaceId) => {
     const wsObj = get().workspaces.find((w) => w.id === workspaceId);
-    const wsSshHost = wsObj?.sshHost?.trim() || null;
+    if (!wsObj) return;
+    const request = ++navigationRequest;
+    const wsSshHost = wsObj.sshHost?.trim() || null;
     const cliStatusForWs = wsSshHost
       ? get().remoteCliStatus[wsSshHost]?.clis
       : get().cliStatus;
@@ -819,10 +1003,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().updateSettings(patch);
     }
 
-    let [threads, turns] = await Promise.all([
-      db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
-      db.turns.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
-    ]);
+    const {threads, turns} = await loadWorkspace(workspaceId);
+    if (request !== navigationRequest) return;
 
     // 만약 스레드가 하나도 없는 빈 워크스페이스라면 기본 Root 스레드 1개 보장
     if (threads.length === 0) {
@@ -840,13 +1022,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         updatedAt: now,
       };
       await db.threads.add(rootThread);
-      threads = [rootThread];
+      if (request !== navigationRequest) return;
+      threads.push(rootThread);
     }
-
-    const layoutMap = computeAutoLayout(threads, 'TB', true);
-    threads = threads.map((t) =>
-      !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
-    );
 
     const rootThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
 
@@ -871,6 +1049,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaces: updatedWorkspaces,
       activeWorkspaceId: workspaceId,
       mergeModalThreadId: null,
+      mergeModalTargetThreadId: null,
+      resumeModalTarget: null,
       threads,
       turns,
       activeThreadId: rootThread?.id ?? null,
@@ -898,14 +1078,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   },
 
-  updateWorkspaceWorkingDir: async (workspaceId, workingDir) => {
+  updateWorkspaceWorkingDir: async (workspaceId, workingDir, threadId) => {
+    const ws = get().workspaces.find(w => w.id === workspaceId);
+    if (!ws) return;
     const cleanDir = workingDir.trim() || undefined;
     const now = Date.now();
-    await db.workspaces.update(workspaceId, { workingDir: cleanDir, updatedAt: now });
-    set((state) => ({
-      workspaces: state.workspaces.map((w) =>
-        w.id === workspaceId ? { ...w, workingDir: cleanDir, updatedAt: now } : w
-      ),
+    const change = await db.transaction('rw', db.threads, db.workspaces, db.turns, async () => {
+      const threads = await db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt');
+      const roots = threads.filter(t => t.parentThreadId === null);
+      const root = threadId
+        ? roots.find(t => t.id === getRootAncestorId(threadId, threads))
+        : roots.length === 1 ? roots[0] : undefined;
+      if (!root) return;
+      const ids = threads.filter(t => getRootAncestorId(t.id, threads) === root.id).map(t => t.id);
+      const busy = await db.turns.where('threadId').anyOf(ids).filter(t => t.status === 'streaming').count();
+      if (busy) return;
+      const patch = { workingDir: cleanDir, updatedAt: now, cliSessions: undefined };
+      await db.threads.where('id').anyOf(ids).modify(patch);
+      const wsPatch = root === roots[0] ? {workingDir: cleanDir, updatedAt: now} : {updatedAt: now};
+      await db.workspaces.update(workspaceId, wsPatch);
+      return {ids, patch, wsPatch};
+    });
+    if (!change) {
+      window.alert('Select an idle agent workspace before changing its folder.');
+      return;
+    }
+    set(state => ({
+      workspaces: state.workspaces.map(w => w.id === workspaceId ? {...w, ...change.wsPatch} : w),
+      threads: state.threads.map(t => change.ids.includes(t.id) ? {...t, ...change.patch} : t),
     }));
   },
 
@@ -991,6 +1191,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   deleteWorkspace: async (workspaceId) => {
+    stopMatchingRuns(run => run.workspaceId === workspaceId);
     await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
       await db.turns.where('workspaceId').equals(workspaceId).delete();
       await db.threads.where('workspaceId').equals(workspaceId).delete();
@@ -1006,6 +1207,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       };
     });
     await get().refreshWorkspaceMeta();
+    if (get().activeWorkspaceId !== workspaceId) return;
     if (remaining.length > 0) {
       await get().selectWorkspace(remaining[0].id);
     } else {
@@ -1157,6 +1359,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const projectWsIds = get()
       .workspaces.filter((w) => w.projectId === projectId)
       .map((w) => w.id);
+    stopMatchingRuns(run => projectWsIds.includes(run.workspaceId));
     await db.transaction('rw', db.projects, db.workspaces, db.threads, db.turns, async () => {
       await db.projects.delete(projectId);
       for (const wsId of projectWsIds) {
@@ -1198,20 +1401,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     }),
   closeResumeModal: () => set({ resumeModalTarget: null }),
 
-  resumeCLISession: async ({ targetThreadId, sessionId, sessionTitle, importedTurns }) => {
+  resumeCLISession: async ({ targetThreadId, expectedTarget, sessionId, sessionTitle, importedTurns }) => {
     const cleanSessionId = sessionId.trim();
     if (!cleanSessionId) return;
 
     const state = get();
     const activeWs = state.workspaces.find((w) => w.id === state.activeWorkspaceId);
     const resolvedThreadId = targetThreadId ?? state.activeThreadId;
-    const targetThread =
-      (resolvedThreadId ? state.threads.find((t) => t.id === resolvedThreadId) : undefined) ??
-      state.threads.find((t) => t.parentThreadId === null) ??
-      state.threads[0];
-
+    const targetThread = state.threads.find(t => t.id === resolvedThreadId);
+    if (!activeWs || !targetThread || targetThread.workspaceId !== activeWs.id) {
+      throw new Error('The target workspace has changed. Reopen the session picker.');
+    }
     const threadTarget = resolveThreadTarget(targetThread, activeWs, state.turns, state.settings);
-    if (!isCLIProvider(threadTarget.provider)) return;
+    if (!isCLIProvider(threadTarget.provider) || (expectedTarget && (
+      expectedTarget.provider !== threadTarget.provider || expectedTarget.sshHost !== threadTarget.sshHost ||
+      expectedTarget.workingDir !== threadTarget.workingDir))) {
+      throw new Error('The agent or working directory changed. Reopen the session picker.');
+    }
 
     const provider = threadTarget.provider;
     const modelId = threadTarget.modelId;
@@ -1220,9 +1426,24 @@ export const useAppStore = create<AppState>((set, get) => ({
     const workingDir = threadTarget.workingDir;
     const cliSessionKey = sshHost ? `${provider}@${sshHost}` : provider;
 
-    const existingOwnTurns = targetThread
-      ? state.turns.filter((t) => t.threadId === targetThread.id)
-      : [];
+    const existingOwnTurns = state.turns.filter(t => t.threadId === targetThread.id);
+    const ensureSessionAvailable = async () => {
+      const stored = await db.threads.get(targetThread.id);
+      if (!stored || !sameThreadBinding(stored, targetThread)) {
+        throw new Error('The workspace changed. Reload and try again.');
+      }
+      const owner = await db.threads.filter(t =>
+        t.cliSessions?.[cliSessionKey]?.sessionId === cleanSessionId).first();
+      if (owner && owner.id !== targetThread.id) {
+        throw new Error('This CLI session is attached to another chat. Open its existing chat to continue.');
+      }
+    };
+    const sessionFor = (turns: Turn[]) => ({
+      sessionId: cleanSessionId,
+      lastTurnId: turns.at(-1)?.id ?? '__resumed_root__',
+      contextTurnIds: turns.every(t => t.status === 'done') ? turns.map(t => t.id) : undefined,
+      workingDir,
+    });
 
     // If this exact session is already attached to the current non-empty thread, simply focus it
     if (
@@ -1260,7 +1481,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       const built: Turn[] = [];
       for (let i = 0; i < validImported.length; i++) {
         const item = validImported[i];
-        const sourceIds = built.map((b) => b.id);
+        // Imported sessions form a linear chain. Recording just the previous
+        // completed turn preserves transitive mute without quadratic ID storage.
+        const previous = built.at(-1);
+        const sourceIds = previous?.status === 'done' ? [previous.id] : previous?.sourceTurnIds ?? [];
+        const answer = item.assistantResponse.trim();
         const ts =
           typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
             ? item.createdAt
@@ -1273,8 +1498,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           kind: 'chat',
           sourceTurnIds: sourceIds,
           userPrompt: item.userPrompt.trim() || 'Continued conversation',
-          assistantResponse: item.assistantResponse.trim() || 'Session restored from CLI.',
-          status: 'done',
+          assistantResponse: answer,
+          status: answer ? 'done' : 'error',
+          errorMessage: answer ? undefined : 'The imported turn has no completed response.',
           provider,
           modelId,
           createdAt: ts,
@@ -1286,18 +1512,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     // Case 1: Current root thread / lane is empty -> populate directly in place
     if (targetThread && targetThread.parentThreadId === null && existingOwnTurns.length === 0) {
       const builtTurns = buildTurnsForTarget(targetThread.workspaceId, targetThread.id);
-      const lastTurnId =
-        builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : '__resumed_root__';
-      const nextCliSessions = {
-        ...(targetThread.cliSessions ?? {}),
-        [cliSessionKey]: { sessionId: cleanSessionId, lastTurnId },
-      };
+      const nextCliSessions = { [cliSessionKey]: sessionFor(builtTurns) };
       const isMultiRootProject =
         Boolean(activeWs?.projectId) &&
         state.threads.filter((t) => t.parentThreadId === null).length > 1;
       const nextThreadTitle = isMultiRootProject ? targetThread.title : cleanTitle;
 
       await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
+        await ensureSessionAvailable();
+        if (await db.turns.where('threadId').equals(targetThread.id).count()) {
+          throw new Error('The target conversation is no longer empty. Reload and try again.');
+        }
         if (builtTurns.length > 0) {
           await db.turns.bulkAdd(builtTurns);
         }
@@ -1315,7 +1540,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         });
       });
 
-      const lastFocusId = builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : null;
+      if (get().activeWorkspaceId !== targetThread.workspaceId) return;
+      const lastFocusId = builtTurns.at(-1)?.id ?? null;
       set((prev) => ({
         resumeModalTarget: null,
         turns: [...prev.turns, ...builtTurns],
@@ -1406,11 +1632,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             t.agentProvider === provider &&
             (t.sshHost || null) === (sshHost || null) &&
             (t.workingDir || '') === (workingDir || '')
-        ) ??
-        initialThreads.find(
-          (t) => t.agentProvider === provider && (t.sshHost || null) === (sshHost || null)
-        ) ??
-        initialThreads[0];
+        );
+      if (!matchThread) throw new Error('This agent and folder are no longer in the project.');
       resumedRootId = matchThread.id;
     } else {
       const singleRoot: ThreadNode = {
@@ -1435,9 +1658,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const builtTurns = buildTurnsForTarget(newWs.id, resumedRootId);
-    const lastTurnId =
-      builtTurns.length > 0 ? builtTurns[builtTurns.length - 1].id : '__resumed_root__';
-
     initialThreads = initialThreads.map((t) =>
       t.id === resumedRootId
         ? {
@@ -1445,13 +1665,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             agentModelId: modelId,
             agentEffort: effort,
             cliSessions: {
-              [cliSessionKey]: { sessionId: cleanSessionId, lastTurnId },
+              [cliSessionKey]: sessionFor(builtTurns),
             },
           }
         : t
     );
 
     await db.transaction('rw', db.projects, db.workspaces, db.threads, db.turns, async () => {
+      await ensureSessionAvailable();
       await db.workspaces.add(newWs);
       await db.threads.bulkAdd(initialThreads);
       if (builtTurns.length > 0) {
@@ -1549,7 +1770,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...state.remoteCliStatus,
           [host]: {
             ok: res.ok,
-            error: res.error,
+            error: res.error ? redactSensitiveText(res.error) : null,
             loading: false,
             clis: res.clis,
           },
@@ -1561,7 +1782,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...state.remoteCliStatus,
           [host]: {
             ok: false,
-            error: err instanceof Error ? err.message : String(err),
+            error: redactSensitiveText(err),
             loading: false,
             clis: {},
           },
@@ -1584,7 +1805,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         set({ isSettingsOpen: false });
       }
-      void get().refreshAvailableModels(false);
       return;
     }
     set({ isSettingsOpen: true });
@@ -1658,220 +1878,204 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  goBack: async () => {
-    const { navHistory, navIndex, activeWorkspaceId } = get();
-    if (navIndex <= 0) return;
-    const targetIdx = navIndex - 1;
-    const snap = navHistory[targetIdx];
-    if (!snap) return;
-
-    if (snap.workspaceId !== activeWorkspaceId) {
-      const wsExists = get().workspaces.some((w) => w.id === snap.workspaceId);
-      if (!wsExists) return;
-      const [rawThreads, turns] = await Promise.all([
-        db.threads.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
-        db.turns.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
-      ]);
-      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
-      const threads = rawThreads.map((t) =>
-        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
-      );
-      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
-      const validThreadId =
-        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
-          ? snap.activeThreadId
-          : fallbackThread?.id ?? null;
-
-      set({
-        activeWorkspaceId: snap.workspaceId,
-        threads,
-        turns,
-        activeThreadId: validThreadId,
-        focusedTurnId: snap.focusedTurnId,
-        splitThreadId: null,
-        mergeModalThreadId: null,
-        viewMode: snap.viewMode,
-        navIndex: targetIdx,
-      });
-    } else {
-      const threads = get().threads;
-      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
-      const validThreadId =
-        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
-          ? snap.activeThreadId
-          : fallbackThread?.id ?? null;
-
-      set({
-        activeThreadId: validThreadId,
-        focusedTurnId: snap.focusedTurnId,
-        viewMode: snap.viewMode,
-        navIndex: targetIdx,
-      });
-    }
-  },
-
-  goForward: async () => {
-    const { navHistory, navIndex, activeWorkspaceId } = get();
-    if (navIndex >= navHistory.length - 1) return;
-    const targetIdx = navIndex + 1;
-    const snap = navHistory[targetIdx];
-    if (!snap) return;
-
-    if (snap.workspaceId !== activeWorkspaceId) {
-      const wsExists = get().workspaces.some((w) => w.id === snap.workspaceId);
-      if (!wsExists) return;
-      const [rawThreads, turns] = await Promise.all([
-        db.threads.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
-        db.turns.where('workspaceId').equals(snap.workspaceId).sortBy('createdAt'),
-      ]);
-      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
-      const threads = rawThreads.map((t) =>
-        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
-      );
-      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
-      const validThreadId =
-        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
-          ? snap.activeThreadId
-          : fallbackThread?.id ?? null;
-
-      set({
-        activeWorkspaceId: snap.workspaceId,
-        threads,
-        turns,
-        activeThreadId: validThreadId,
-        focusedTurnId: snap.focusedTurnId,
-        splitThreadId: null,
-        mergeModalThreadId: null,
-        viewMode: snap.viewMode,
-        navIndex: targetIdx,
-      });
-    } else {
-      const threads = get().threads;
-      const fallbackThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
-      const validThreadId =
-        snap.activeThreadId && threads.some((t) => t.id === snap.activeThreadId)
-          ? snap.activeThreadId
-          : fallbackThread?.id ?? null;
-
-      set({
-        activeThreadId: validThreadId,
-        focusedTurnId: snap.focusedTurnId,
-        viewMode: snap.viewMode,
-        navIndex: targetIdx,
-      });
-    }
-  },
-
-  navigateToTarget: async ({ workspaceId, threadId, turnId = null, viewMode = 'focus' }) => {
-    const currentWsId = get().activeWorkspaceId;
-    if (workspaceId !== currentWsId) {
-      const [rawThreads, turns] = await Promise.all([
-        db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
-        db.turns.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
-      ]);
-      const layoutMap = computeAutoLayout(rawThreads, 'TB', true);
-      const threads = rawThreads.map((t) =>
-        !t.hasManualPosition && layoutMap.has(t.id) ? { ...t, position: layoutMap.get(t.id)! } : t
-      );
-      const validThreadId = threads.some((t) => t.id === threadId)
-        ? threadId
-        : (threads.find((t) => t.parentThreadId === null) ?? threads[0])?.id ?? null;
-
-      set((state) => ({
-        activeWorkspaceId: workspaceId,
-        threads,
-        turns,
-        activeThreadId: validThreadId,
-        focusedTurnId: turnId,
-        splitThreadId: null,
-        mergeModalThreadId: null,
-        viewMode,
-        ...pushNavSnapshot(state, {
-          workspaceId,
-          viewMode,
-          activeThreadId: validThreadId,
-          focusedTurnId: turnId,
-        }),
-      }));
-    } else {
-      set((state) => ({
-        activeThreadId: threadId,
-        focusedTurnId: turnId,
-        splitThreadId: null,
-        viewMode,
-        ...pushNavSnapshot(state, {
-          workspaceId,
-          viewMode,
-          activeThreadId: threadId,
-          focusedTurnId: turnId,
-        }),
-      }));
-    }
-  },
+  goBack: () => visitHistory(-1),
+  goForward: () => visitHistory(1),
+  navigateToTarget: ({ workspaceId, threadId, turnId = null, viewMode = 'focus' }) =>
+    visitTarget({workspaceId, activeThreadId: threadId, focusedTurnId: turnId, viewMode}),
 
   updateSettings: (patch) => {
     const current = get().settings;
     const next: ProviderSettings = { ...current, ...patch };
 
-    if (current.activeProvider === 'demo' && !patch.activeProvider) {
-      if (patch.openaiApiKey?.trim()) next.activeProvider = 'openai';
-      else if (patch.anthropicApiKey?.trim()) next.activeProvider = 'anthropic';
-      else if (patch.geminiApiKey?.trim()) next.activeProvider = 'gemini';
+    if (patch.openaiBaseUrl !== undefined && next.openaiApiKey &&
+        (!patch.openaiApiKey || patch.openaiApiKey === current.openaiApiKey)) {
+      try {
+        if (
+          normalizeEndpointBaseUrl(current.openaiBaseUrl) !==
+          normalizeEndpointBaseUrl(next.openaiBaseUrl)
+        ) {
+          next.openaiApiKey = '';
+        }
+      } catch {
+        next.openaiApiKey = '';
+      }
     }
-
     saveSettingsToStorage(next);
-    set({ settings: next });
-
-    const keyChanged =
-      patch.openaiApiKey !== undefined ||
-      patch.openaiBaseUrl !== undefined ||
-      patch.anthropicApiKey !== undefined ||
-      patch.geminiApiKey !== undefined;
-    if (keyChanged && !get().isSettingsOpen) {
-      void get().refreshAvailableModels(false);
+    const changed = apiProviders.filter(
+      (provider) =>
+        current[`${provider}ApiKey`] !== next[`${provider}ApiKey`] ||
+        (provider === 'openai' && current.openaiBaseUrl !== next.openaiBaseUrl)
+    );
+    if (!changed.length) {
+      set({ settings: next });
+      return;
     }
+    cancelModelRequests(changed);
+    const providerModels = { ...get().providerModels };
+    const loadingProviderModels = { ...get().loadingProviderModels };
+    for (const provider of changed) {
+      delete providerModels[provider];
+      delete loadingProviderModels[provider];
+    }
+    set({ settings: next, providerModels, loadingProviderModels });
+    if (!get().isSettingsOpen) void get().refreshAvailableModels(false);
+  },
+
+  applyProviderSettingsDraft: async (draft, opts) => {
+    const urlCheck = classifyEndpointBaseUrl(draft.openaiBaseUrl);
+    if (!urlCheck.ok) {
+      throw new Error(urlCheck.reason);
+    }
+
+    const prevSettings = get().settings;
+    const res = await applyCredentialsDraft(draft, opts);
+    if (res.stale) {
+      return res.saveResult;
+    }
+
+    let desiredActive = draft.activeProvider;
+    if (prevSettings.activeProvider === 'demo' && draft.activeProvider === 'demo') {
+      if (res.appliedKeys.openaiApiKey) desiredActive = 'openai';
+      else if (res.appliedKeys.anthropicApiKey) desiredActive = 'anthropic';
+      else if (res.appliedKeys.geminiApiKey) desiredActive = 'gemini';
+    }
+
+    const mergedRaw: ProviderSettings = {
+      ...prevSettings,
+      ...draft,
+      activeProvider: desiredActive,
+      openaiBaseUrl: res.normalizedOpenAIBaseUrl,
+      openaiApiKey: res.appliedKeys.openaiApiKey,
+      anthropicApiKey: res.appliedKeys.anthropicApiKey,
+      geminiApiKey: res.appliedKeys.geminiApiKey,
+      approvedLocalEndpoints: res.approvedLocalEndpoints,
+      sshServers: get().settings.sshServers,
+      collapsedSpaces: get().settings.collapsedSpaces,
+    };
+
+    const nextSettings = sanitizeActiveProvider(mergedRaw, get().cliStatus);
+
+    const changedProviders = apiProviders.filter((provider) => {
+      const keyChanged = prevSettings[`${provider}ApiKey`] !== nextSettings[`${provider}ApiKey`];
+      const urlChanged =
+        provider === 'openai' && prevSettings.openaiBaseUrl !== nextSettings.openaiBaseUrl;
+      const unapproved = getEndpointStatus(provider, nextSettings) !== 'approved';
+      return keyChanged || urlChanged || unapproved;
+    });
+
+    if (changedProviders.length > 0) {
+      cancelModelRequests(changedProviders);
+    }
+    const providerModels = { ...get().providerModels };
+    const loadingProviderModels = { ...get().loadingProviderModels };
+    for (const provider of changedProviders) {
+      delete providerModels[provider];
+      delete loadingProviderModels[provider];
+    }
+
+    credentialsLoaded = true;
+    saveSettingsToStorage(nextSettings);
+    set({
+      settings: nextSettings,
+      providerModels,
+      loadingProviderModels,
+      credentialStorageStatus: res.saveResult.status,
+      corruptedStorePreserved: isCorruptedCredentialStorePreserved(),
+      pendingLegacyNotice: getPendingLegacyCredentialNotice(),
+    });
+
+    void get().refreshAvailableModels(true);
+    return res.saveResult;
+  },
+
+  retryLegacyCredentialMigration: async () => {
+    const credRes = await loadCredentials(get().settings.openaiBaseUrl);
+    const merged = sanitizeActiveProvider(
+      {
+        ...get().settings,
+        openaiApiKey: credRes.openaiApiKey,
+        anthropicApiKey: credRes.anthropicApiKey,
+        geminiApiKey: credRes.geminiApiKey,
+        approvedLocalEndpoints: getApprovedKeylessLocalEndpoints(),
+      },
+      get().cliStatus
+    );
+    credentialsLoaded = true;
+    saveSettingsToStorage(merged);
+    set({
+      settings: merged,
+      credentialStorageStatus: credRes.storageStatus,
+      corruptedStorePreserved: credRes.corruptedStorePreserved,
+      pendingLegacyNotice: credRes.pendingLegacyNotice,
+    });
+    void get().refreshAvailableModels(true);
+    return { status: credRes.storageStatus };
+  },
+
+  discardLegacyCredentials: () => {
+    discardPendingLegacyCredentials();
+    set({ pendingLegacyNotice: null });
+    saveSettingsToStorage(get().settings);
   },
 
   refreshAvailableModels: async (force = false) => {
-    const { settings, fetchedProviderFingerprints } = get();
-    const providers: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
-
-    const nextModels = { ...get().providerModels };
-    const nextFingerprints = { ...fetchedProviderFingerprints };
-    const toFetch: Array<{ provider: LLMProvider; fingerprint: string }> = [];
-
-    for (const provider of providers) {
-      if (!isProviderConfigured(provider, settings)) {
-        delete nextModels[provider];
-        delete nextFingerprints[provider];
-        continue;
-      }
-      const fp = getProviderCredentialFingerprint(provider, settings);
-      if (force || fetchedProviderFingerprints[provider] !== fp || !nextModels[provider]?.length) {
-        toFetch.push({ provider, fingerprint: fp });
-      }
-    }
-
-    set({
-      providerModels: nextModels,
-      fetchedProviderFingerprints: nextFingerprints,
-    });
-
-    if (toFetch.length === 0) return;
-
-    const loadingPatch: Partial<Record<LLMProvider, boolean>> = { ...get().loadingProviderModels };
-    for (const item of toFetch) loadingPatch[item.provider] = true;
-    set({ loadingProviderModels: loadingPatch });
-
+    const { settings, providerModels } = get();
     await Promise.all(
-      toFetch.map(async ({ provider, fingerprint }) => {
-        const models = await fetchProviderModels(provider, get().settings);
+      apiProviders.map(async (provider) => {
+        if (getEndpointStatus(provider, settings) !== 'approved') {
+          cancelModelRequests([provider]);
+          return;
+        }
+        let endpointKey: string;
+        try {
+          endpointKey = `${provider}|${getProviderBaseUrl(provider, settings)}`;
+        } catch {
+          return;
+        }
+        const existingReq = modelRequests.get(provider);
+        if (
+          !force &&
+          (providerModels[provider]?.length || existingReq?.endpointKey === endpointKey)
+        ) {
+          return;
+        }
+        cancelModelRequests([provider]);
+        const controller = new AbortController();
+        const token = Symbol();
+        modelRequests.set(provider, { token, endpointKey, controller });
+        set((state) => ({
+          loadingProviderModels: { ...state.loadingProviderModels, [provider]: true },
+        }));
+
+        const models = await fetchProviderModels(provider, settings, controller.signal);
+
+        const activeReq = modelRequests.get(provider);
+        if (controller.signal.aborted || !activeReq || activeReq.token !== token) {
+          return;
+        }
+        modelRequests.delete(provider);
+
+        const latestSettings = get().settings;
+        let latestKey = '';
+        try {
+          latestKey = `${provider}|${getProviderBaseUrl(provider, latestSettings)}`;
+        } catch {
+          latestKey = '';
+        }
+        if (
+          getEndpointStatus(provider, latestSettings) !== 'approved' ||
+          latestKey !== endpointKey
+        ) {
+          set((state) => {
+            const nextLoading = { ...state.loadingProviderModels };
+            delete nextLoading[provider];
+            return { loadingProviderModels: nextLoading };
+          });
+          return;
+        }
+
         set((state) => ({
           providerModels: { ...state.providerModels, [provider]: models },
-          fetchedProviderFingerprints: {
-            ...state.fetchedProviderFingerprints,
-            [provider]: fingerprint,
-          },
           loadingProviderModels: { ...state.loadingProviderModels, [provider]: false },
         }));
       })
@@ -1922,10 +2126,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!wsId) throw new Error('No active session.');
 
     const parentThread = state.threads.find((t) => t.id === parentThreadId);
-    const fork = state.buildContextReport(parentThreadId)?.ownTurns.find(t => t.id === forkFromTurnId);
-    if (!parentThread || !fork) return '';
-    const prefix = forkSnapshot ?? (fork.status === 'streaming' ? fork.assistantResponse : undefined);
-    if (prefix !== undefined && !fork.assistantResponse.startsWith(prefix)) return '';
+    const report = state.buildContextReport(parentThreadId);
+    if (!parentThread || !report) return '';
+    const fork = report.ownTurns.find(t => t.id === forkFromTurnId);
+    const prefix = forkSnapshot ?? (fork?.status === 'streaming' ? fork.assistantResponse : undefined);
+    if (forkFromTurnId !== null && !fork) return '';
+    if (prefix !== undefined && !fork?.assistantResponse.startsWith(prefix)) return '';
+    if (anchorSnippet && !fork) return '';
     const siblings = state.threads.filter((t) => t.parentThreadId === parentThreadId);
     const now = Date.now();
 
@@ -1958,15 +2165,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       updatedAt: now,
     };
 
-    // Persist the visible prefix before validating the child against storage.
-    if (fork.status === 'streaming') {
-      await db.turns.where('id').equals(fork.id).modify(t => {
-        if (t.status === 'streaming' && fork.assistantResponse.startsWith(t.assistantResponse)) {
-          t.assistantResponse = fork.assistantResponse;
-        }
-      });
+    // Serialize with deletes and workspace changes; a fork never inherits a stale target.
+    const saved = await db.transaction('rw', db.threads, db.turns, async () => {
+      const stored = await db.threads.get(parentThreadId);
+      if (!stored || !sameThreadBinding(stored, parentThread)) return false;
+      if (fork?.status === 'streaming') {
+        await db.turns.where('id').equals(fork.id).modify(t => {
+          if (t.status === 'streaming' && fork.assistantResponse.startsWith(t.assistantResponse)) {
+            t.assistantResponse = fork.assistantResponse;
+          }
+        });
+      }
+      await db.threads.add(newThread);
+      return true;
+    });
+    if (!saved) {
+      contextChanged();
+      return '';
     }
-    await db.threads.add(newThread);
 
     const nextThreads = [...state.threads, newThread];
     const layoutMap = computeAutoLayout(nextThreads, 'TB', true);
@@ -2013,96 +2229,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   createBranchFromThreadHead: async (parentThreadId) => {
-    const state = get();
-    const wsId = state.activeWorkspaceId;
-    if (!wsId) return '';
-
-    const parentThread = state.threads.find((t) => t.id === parentThreadId);
-    if (!parentThread) return '';
-
-    const report = state.buildContextReport(parentThreadId);
-    const ownTurns = report?.ownTurns ?? [];
-
-    // Find the latest non-error turn in parentThread to fork from (if any exist)
-    let forkTurn: Turn | null = null;
-    for (let i = ownTurns.length - 1; i >= 0; i--) {
-      const candidate = ownTurns[i];
-      if (candidate.status === 'streaming' || (candidate.status === 'done' && !candidate.excludedFromContext && candidate.assistantResponse.trim())) {
-        forkTurn = candidate;
-        break;
-      }
-    }
-
-    if (forkTurn) {
-      return get().branchFromTurnAndAsk({
-        parentThreadId,
-        forkFromTurnId: forkTurn.id,
-        forkSnapshot: forkTurn.status === 'streaming' ? forkTurn.assistantResponse : undefined,
-        prompt: '',
-        openMode: 'focus',
-      });
-    }
-
-    // Parent thread has 0 eligible turns yet: create a clean child branch within the same agent zone
-    const siblings = state.threads.filter((t) => t.parentThreadId === parentThreadId);
-    const now = Date.now();
-    const basePos = parentThread.position ?? { x: 310, y: 56 };
-    const wsForHead = state.workspaces.find((w) => w.id === wsId);
-    const parentTarget = resolveThreadTarget(parentThread, wsForHead, state.turns, state.settings);
-    const newThread: ThreadNode = {
-      id: uid('th'),
-      workspaceId: wsId,
-      title: 'Child branch',
+    const report = get().buildContextReport(parentThreadId);
+    if (!report) return '';
+    const allowed = new Set(mergeInputs(report).map(t => t.id));
+    const latest = report.ownTurns.slice().reverse().find(t =>
+      allowed.has(t.id) || (t.status === 'streaming' && !t.excludedFromContext));
+    return get().branchFromTurnAndAsk({
       parentThreadId,
-      forkFromTurnId: null,
-      colorAccent: ACCENTS[(state.threads.length + 1) % ACCENTS.length],
-      position: {
-        x: basePos.x + siblings.length * 400,
-        y: basePos.y + 330,
-      },
-      hasManualPosition: false,
-      sshHost: parentTarget.sshHost,
-      workingDir: parentTarget.workingDir,
-      agentProvider: parentTarget.provider,
-      agentModelId: parentTarget.modelId,
-      agentEffort: parentTarget.effort,
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    await db.threads.add(newThread);
-
-    const nextThreads = [...state.threads, newThread];
-    const layoutMap = computeAutoLayout(nextThreads, 'TB', true);
-    const positionedThreads = nextThreads.map((t) => {
-      const p = layoutMap.get(t.id);
-      return p && !t.hasManualPosition ? { ...t, position: p } : t;
+      forkFromTurnId: latest?.id ?? null,
+      prompt: '',
+      openMode: 'focus',
     });
-
-    await Promise.all(
-      positionedThreads.map((t) => db.threads.update(t.id, { position: t.position }))
-    );
-
-    if (get().activeWorkspaceId !== wsId) return newThread.id;
-    set((prev) => ({
-      threads: positionedThreads,
-      activeThreadId: newThread.id,
-      focusedTurnId: null,
-      splitThreadId: null,
-      viewMode: 'focus' as ViewMode,
-      ...pushNavSnapshot(prev, {
-        workspaceId: wsId,
-        viewMode: 'focus',
-        activeThreadId: newThread.id,
-        focusedTurnId: null,
-      }),
-    }));
-
-    await get().refreshWorkspaceMeta();
-    return newThread.id;
   },
 
-  sendPromptInThread: async (threadId, prompt, attachments) => {
+  sendPromptInThread: (threadId, prompt, attachments) => withRunLock(threadId, async () => {
     const trimmed = prompt.trim();
     const hasAttachments = Boolean(attachments && attachments.length > 0);
     if (!trimmed && !hasAttachments) return;
@@ -2229,6 +2369,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               agentProvider: provider,
               agentModelId: modelId,
               agentEffort: activeEffort,
+              ...(isCLIProvider(provider) ? {cliSessions: inactiveSessions(t)} : {}),
             }
           : t
       ),
@@ -2253,7 +2394,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshWorkspaceMeta();
 
     const controller = new AbortController();
-    activeAbortControllers.set(newTurn.id, controller);
+    activeRuns.set(newTurn.id, {controller, threadId, workspaceId: thread.workspaceId});
 
     let accumulated = '';
     let lastDbFlush = 0;
@@ -2263,71 +2404,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     const effectiveCliCwd = threadTarget.workingDir;
     const cliSessionKey = effectiveSshHost ? `${provider}@${effectiveSshHost}` : provider;
 
-    // Resolve native CLI resume/fork session while injecting any newly merged cross-server summaries
-    let cliResumeSessionId: string | undefined;
-    let cliForkSessionId: string | undefined;
-    let pendingMergedBlocks: string[] | undefined;
-    if (isCLIProvider(provider)) {
-      const ownCliSession = thread.cliSessions?.[cliSessionKey];
-      if (ownCliSession && report.totalMutedTurns === 0) {
-        if (ownCliSession.lastTurnId === '__resumed_root__') {
-          if (report.effectiveTurns.every((item) => item.turn.kind === 'merge')) {
-            cliResumeSessionId = ownCliSession.sessionId;
-            if (report.effectiveTurns.length > 0) {
-              pendingMergedBlocks = report.effectiveTurns.map(({ turn: mTurn }) => {
-                const fromTag = [
-                  mTurn.mergedFromBranchName || mTurn.mergedFromTitle || 'branch',
-                  mTurn.mergedFromAgentLabel ? `(${mTurn.mergedFromAgentLabel})` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' ');
-                return `--- Merged from ${fromTag} ---\n${mTurn.assistantResponse}`;
-              });
-            }
-          }
-        } else {
-          const lastIdx = report.effectiveTurns.findIndex(
-            (item) => item.turn.id === ownCliSession.lastTurnId
-          );
-          if (lastIdx >= 0) {
-            const trailingItems = report.effectiveTurns.slice(lastIdx + 1);
-            if (trailingItems.every((item) => item.turn.kind === 'merge')) {
-              cliResumeSessionId = ownCliSession.sessionId;
-              if (trailingItems.length > 0) {
-                pendingMergedBlocks = trailingItems.map(({ turn: mTurn }) => {
-                  const fromTag = [
-                    mTurn.mergedFromBranchName || mTurn.mergedFromTitle || 'branch',
-                    mTurn.mergedFromAgentLabel ? `(${mTurn.mergedFromAgentLabel})` : '',
-                  ]
-                    .filter(Boolean)
-                    .join(' ');
-                  return `--- Merged from ${fromTag} ---\n${mTurn.assistantResponse}`;
-                });
-              }
-            }
-          }
-        }
-      } else if (
-        threadTurns.length === 0 &&
-        thread.parentThreadId &&
-        thread.forkFromTurnId &&
-        report.totalBlockedAfterForkTurns === 0 &&
-        report.totalMutedTurns === 0 &&
-        provider !== 'agy-cli'
-      ) {
-        const parentThread = get().threads.find((t) => t.id === thread.parentThreadId);
-        const parentCliSession = parentThread?.cliSessions?.[cliSessionKey];
-        if (parentCliSession && parentCliSession.lastTurnId === thread.forkFromTurnId) {
-          cliForkSessionId = parentCliSession.sessionId;
-        }
-      }
-    }
+    const native = isCLIProvider(provider)
+      ? nativeSessionFor(report, provider, cliSessionKey, effectiveCliCwd) : {};
 
     try {
       const current = get().buildContextReport(threadId);
       if (!current || current.ownTurns.at(-1)?.id !== newTurn.id ||
-          current.effectiveTurns.length !== sourceTurnIds.length ||
-          current.effectiveTurns.some(({turn}, i) => turn.id !== sourceTurnIds[i])) {
+          current.targetThread.workingDir !== thread.workingDir ||
+          !sameInputs(current.effectiveTurns.map(t => t.turn), report.effectiveTurns.map(t => t.turn))) {
         throw new Error('Conversation context changed. Please send your message again.');
       }
 
@@ -2345,9 +2429,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           ? {
               cwd: effectiveCliCwd,
               sshHost: effectiveSshHost,
-              resumeSessionId: cliResumeSessionId,
-              forkSessionId: cliForkSessionId,
-              pendingMergedBlocks,
+              ...native,
               onSessionId: (sid) => {
                 capturedCliSessionId = sid;
               },
@@ -2371,29 +2453,32 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       controller.signal.throwIfAborted();
       if (!accumulated.trim()) throw new Error('Empty response received.');
-      await db.turns.update(newTurn.id, {
-        assistantResponse: accumulated,
-        status: 'done',
+      // Commit the response and its session stamp together. Never re-bind a
+      // failed command, a deleted turn, or the parent ID returned as a fork.
+      const sid = capturedCliSessionId || native.resumeSessionId;
+      const nextCliSessions = sid && sid !== native.forkSessionId && isCLIProvider(provider)
+        ? { [cliSessionKey]: {
+            sessionId: sid,
+            lastTurnId: newTurn.id,
+            contextTurnIds: [...sourceTurnIds, newTurn.id],
+            workingDir: effectiveCliCwd,
+          } }
+        : undefined;
+      const committed = await db.transaction('rw', db.threads, db.turns, async () => {
+        const stored = await db.turns.get(newTurn.id);
+        if (stored?.status !== 'streaming') return false;
+        await db.turns.update(newTurn.id, { assistantResponse: accumulated, status: 'done' });
+        if (isCLIProvider(provider)) await db.threads.update(threadId, {cliSessions: nextCliSessions});
+        return true;
       });
-
-      if (isCLIProvider(provider) && capturedCliSessionId) {
-        const latestThread = get().threads.find((t) => t.id === threadId);
-        const nextCliSessions = {
-          ...(latestThread?.cliSessions ?? {}),
-          [cliSessionKey]: { sessionId: capturedCliSessionId, lastTurnId: newTurn.id },
-        };
-        await db.threads.update(threadId, { cliSessions: nextCliSessions });
-        set((prev) => ({
-          threads: prev.threads.map((t) =>
-            t.id === threadId ? { ...t, cliSessions: nextCliSessions } : t
-          ),
-        }));
-      }
-
+      if (!committed) return;
       set((prev) => ({
         turns: prev.turns.map((t) =>
           t.id === newTurn.id ? { ...t, assistantResponse: accumulated, status: 'done' } : t
         ),
+        threads: isCLIProvider(provider)
+          ? prev.threads.map(t => t.id === threadId ? {...t, cliSessions: nextCliSessions} : t)
+          : prev.threads,
       }));
 
       // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (Ollama 등 단일 동시성 로컬 LLM 큐 충돌 방지)
@@ -2416,16 +2501,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     } catch (err) {
       const errorMessage = controller.signal.aborted ? 'Generation stopped.'
-        : err instanceof Error ? err.message : String(err);
+        : redactSensitiveText(err);
       const failure = { status: 'error' as const, errorMessage, assistantResponse: accumulated };
-      await db.turns.update(newTurn.id, failure);
-      set(prev => ({turns: prev.turns.map(t => t.id === newTurn.id ? {...t, ...failure} : t)}));
+      await db.transaction('rw', db.turns, db.threads, async () => {
+        if (await db.turns.update(newTurn.id, failure) && isCLIProvider(provider)) {
+          await db.threads.update(threadId, {cliSessions: undefined});
+        }
+      });
+      set(prev => ({
+        turns: prev.turns.map(t => t.id === newTurn.id ? {...t, ...failure} : t),
+        threads: isCLIProvider(provider)
+          ? prev.threads.map(t => t.id === threadId ? {...t, cliSessions: undefined} : t)
+          : prev.threads,
+      }));
     } finally {
-      activeAbortControllers.delete(newTurn.id);
+      activeRuns.delete(newTurn.id);
     }
-  },
+  }),
 
-  generateMergeSummaryDraft: async (childThreadId, signal, onDelta) => {
+  generateMergeSummaryDraft: async (childThreadId, signal, onDelta, useSourceAgent = false) => {
     const state = get();
     const childThread = state.threads.find((t) => t.id === childThreadId);
     if (!childThread) throw new Error('Source branch not found.');
@@ -2452,12 +2546,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       settings: state.settings,
       provider: sourceTarget.provider,
       modelId: sourceTarget.modelId,
-      cliSession: isCLIProvider(sourceTarget.provider)
-        ? {
-            sshHost: sourceTarget.sshHost ?? undefined,
-            cwd: sourceTarget.workingDir,
-          }
-        : undefined,
+      summaryAgent: useSourceAgent && isCLIProvider(sourceTarget.provider)
+        ? {cwd: sourceTarget.workingDir, sshHost: sourceTarget.sshHost ?? undefined} : undefined,
       signal,
       onDelta,
     });
@@ -2476,21 +2566,23 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const state = get();
     const childThread = state.threads.find((t) => t.id === childThreadId);
-    if (!childThread) return;
+    if (!childThread) throw new Error('Source branch not found.');
 
     const destId = targetThreadId ?? childThread.parentThreadId;
-    if (!destId || destId === childThread.id) return;
+    if (!destId || destId === childThread.id) throw new Error('Choose a different target branch.');
 
     const parentThread = state.threads.find((t) => t.id === destId);
-    if (!parentThread) return;
+    if (!parentThread) throw new Error('Target branch not found.');
 
     const childTurns = mergeInputs(state.buildContextReport(childThreadId));
     const sourceTurnIds = childTurns.map(t => t.id);
     if (!sourceTurnIds.length || sourceTurnIds.length !== draftSources.length ||
-        sourceTurnIds.some((id, i) => id !== draftSources[i])) return;
+        sourceTurnIds.some((id, i) => id !== draftSources[i])) {
+      throw new Error('Source context changed. Please regenerate the summary.');
+    }
     const lastChildTurn = childTurns.at(-1);
     const parent = state.buildContextReport(parentThread.id);
-    if (!parent) return;
+    if (!parent) throw new Error('Invalid target context.');
     const parentTurns = parent.ownTurns;
 
     // Compute DFS branch identifier and color at merge time as a persistent fallback
@@ -2505,6 +2597,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const destTarget = resolveThreadTarget(parentThread, wsObj, state.turns, state.settings);
     const isSameZoneDirectParent = childThread.parentThreadId === parentThread.id;
 
+    if (!isSameZoneDirectParent &&
+        getRootAncestorId(childThread.id, wsThreads) === getRootAncestorId(parentThread.id, wsThreads)) {
+      throw new Error('Choose the direct parent or a different agent zone.');
+    }
     const now = Date.now();
     const mergeTurn: Turn = {
       id: uid('turn'),
@@ -2527,7 +2623,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       createdAt: now,
     };
 
-    if (!await persistedContext(parent, mergeTurn)) return contextChanged();
+    if (parent.ownTurns.some(t => t.status === 'streaming')) {
+      throw new Error('Please wait for the destination agent to finish.');
+    }
+    if (!await persistedContext(parent, mergeTurn, childTurns)) {
+      throw new Error('The destination or source changed. Reload and regenerate the summary.');
+    }
     await db.threads.update(parentThread.id, { updatedAt: now });
     if (isSameZoneDirectParent) {
       await db.threads.update(childThread.id, { collapsedOnCanvas: true });
@@ -2571,17 +2672,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (followUpPrompt !== undefined) {
       const dispatchText =
         followUpPrompt.trim() ||
-        `Review the merged conclusions from ${childBranchName} (${sourceTarget.agentLabel}) and continue based on them.`;
+        'Review the merged conclusions and continue based on them.';
       await get().sendPromptInThread(parentThread.id, dispatchText);
     }
   },
 
   stopStreamingTurn: (turnId) => {
-    const ctrl = activeAbortControllers.get(turnId);
-    if (ctrl) {
-      ctrl.abort();
-      activeAbortControllers.delete(turnId);
-    }
+    const run = activeRuns.get(turnId);
+    if (run) run.controller.abort();
+    else window.alert('This request belongs to another tab. Stop it there, or reload to refresh its status.');
   },
 
   toggleTurnContextMute: async (turnId) => {
@@ -2728,6 +2827,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const deleteIds = Array.from(toDelete);
+    stopMatchingRuns(run => toDelete.has(run.threadId));
     await db.transaction('rw', db.threads, db.turns, async () => {
       for (const id of deleteIds) {
         await db.turns.where('threadId').equals(id).delete();
@@ -2776,7 +2876,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         db.threads.update(t.id, { position: t.position, hasManualPosition: false })
       )
     );
-    set({ threads: updated });
+    set(state => ({
+      threads: state.threads.map(t => layoutMap.has(t.id)
+        ? {...t, position: layoutMap.get(t.id)!, hasManualPosition: false} : t),
+    }));
   },
 
   buildContextReport: (threadId) => {

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { AgentMarkdown } from './AgentMarkdown';
 import {
   ArrowRight,
   ChevronDown,
@@ -202,9 +201,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const hasOtherAgentZones = threads.some(
     (t) => t.parentThreadId === null && t.id !== currentZoneRootId
   );
-  const hasCompletedOwnTurns = report.ownTurns.some(
-    (t) => t.status === 'done' && !t.excludedFromContext && Boolean(t.assistantResponse.trim())
-  );
+  const hasCompletedOwnTurns = report.effectiveTurns.some(item => !item.isInherited);
   const canMergeCurrentThread =
     hasCompletedOwnTurns && (parentThread !== null || hasOtherAgentZones);
 
@@ -379,7 +376,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
         {isMergeExpanded && (
           <div className="markdown-body pt-1">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+            <AgentMarkdown text={turn.assistantResponse} />
           </div>
         )}
       </section>
@@ -493,7 +490,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               <>
                 {turn.assistantResponse && (
                   <div className="markdown-body">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+                    <AgentMarkdown text={turn.assistantResponse} />
                   </div>
                 )}
                 <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger flex flex-wrap items-center justify-between gap-2.5">
@@ -525,7 +522,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             ) : turn.assistantResponse ? (
               <>
                 <div className="markdown-body">
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+                  <AgentMarkdown text={turn.assistantResponse} />
                 </div>
                 {turn.status === 'done' && (
                   <div className="flex md:hidden items-center gap-1.5 pt-1">
@@ -729,10 +726,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             }}
             slashContext={{
               canMerge: canMergeCurrentThread,
-              onBranch: async (branchPrompt) => {
+              onBranch: async (branchPrompt, attachments) => {
                 const newId = await createBranchFromThreadHead(thread.id);
-                if (newId && branchPrompt?.trim()) {
-                  await sendPromptInThread(newId, branchPrompt.trim());
+                if (newId && (branchPrompt?.trim() || attachments?.length)) {
+                  await sendPromptInThread(newId, branchPrompt?.trim() || '', attachments);
                 }
               },
               onMerge: () => setMergeModalThreadId(thread.id),

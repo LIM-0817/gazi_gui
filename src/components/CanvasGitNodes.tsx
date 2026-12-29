@@ -42,18 +42,11 @@ export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
           modelId={d.modelId}
           className="w-4 h-4 shrink-0"
         />
-        <div className="min-w-0">
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-ink truncate">{d.agentName}</span>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface border border-sage-hairline text-[10.5px] font-medium text-ink-secondary shrink-0">
-              {d.sshHost ? <Server className="w-2.5 h-2.5" /> : <Laptop className="w-2.5 h-2.5" />}
-              <span>{d.sshHost || 'This computer'}</span>
-            </span>
-          </div>
-          <div className="text-[10.5px] font-mono text-muted truncate mt-0.5">
-            {d.modelId}
-          </div>
-        </div>
+        <span className="text-xs font-semibold text-ink truncate">{d.agentName}</span>
+        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface border border-sage-hairline text-[10.5px] font-medium text-ink-secondary shrink-0">
+          {d.sshHost ? <Server className="w-2.5 h-2.5" /> : <Laptop className="w-2.5 h-2.5" />}
+          <span>{d.sshHost || 'This computer'}</span>
+        </span>
       </div>
 
       {d.workspaceBadge && (

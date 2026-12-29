@@ -1,3 +1,4 @@
+import { isCLIProvider } from '../llm/streaming';
 import { mergeInputs } from '../store/context';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, GitMerge, Loader2, RefreshCw, Send, X } from 'lucide-react';
@@ -20,6 +21,7 @@ export const SquashMergeModal: React.FC = () => {
   const [selectedTargetId, setSelectedTargetId] = useState<string>('');
   const [summaryText, setSummaryText] = useState('');
   const [followUpPrompt, setFollowUpPrompt] = useState('');
+  const [isCommitting, setIsCommitting] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -83,10 +85,11 @@ export const SquashMergeModal: React.FC = () => {
   const stale =
     draftSources.length !== childTurns.length ||
     childTurns.some((t, i) => t.id !== draftSources[i]);
+  const targetBusy = turns.some(t => t.threadId === targetThread?.id && t.status === 'streaming');
   const blocked =
-    !targetThread || !summaryText.trim() || isGenerating || stale || !draftSources.length;
+    isCommitting || targetBusy || !targetThread || !summaryText.trim() || isGenerating || stale || !draftSources.length;
 
-  const runSummaryGeneration = async (sourceId: string) => {
+  const runSummaryGeneration = async (sourceId: string, useSourceAgent = false) => {
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -102,7 +105,7 @@ export const SquashMergeModal: React.FC = () => {
         if (ctrl.signal.aborted) return;
         acc += delta;
         setSummaryText(acc);
-      });
+      }, useSourceAgent);
     } catch (err) {
       if (!ctrl.signal.aborted) {
         setSummaryText('');
@@ -116,7 +119,7 @@ export const SquashMergeModal: React.FC = () => {
   };
 
   useEffect(() => {
-    if (mergeModalThreadId) {
+    if (mergeModalThreadId && candidateTargets.length > 0) {
       void runSummaryGeneration(mergeModalThreadId);
     }
     return () => {
@@ -138,14 +141,22 @@ export const SquashMergeModal: React.FC = () => {
 
   const handleConfirmMerge = async (sendImmediately: boolean) => {
     if (blocked || !targetThread) return;
-    await commitSquashMerge({
-      childThreadId: sourceThread.id,
-      targetThreadId: targetThread.id,
-      summaryText,
-      draftSources,
-      ...(sendImmediately ? { followUpPrompt } : {}),
-      navigateToParent: true,
-    });
+    setIsCommitting(true);
+    setErrorMsg(null);
+    try {
+      await commitSquashMerge({
+        childThreadId: sourceThread.id,
+        targetThreadId: targetThread.id,
+        summaryText,
+        draftSources,
+        ...(sendImmediately && isCrossAgentMerge ? { followUpPrompt } : {}),
+        navigateToParent: true,
+      });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsCommitting(false);
+    }
   };
 
   return (
@@ -153,7 +164,7 @@ export const SquashMergeModal: React.FC = () => {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void handleConfirmMerge(Boolean(followUpPrompt.trim()));
+          // Sending work across agents requires the explicit send action.
         }}
         className="w-full max-w-lg rounded-2xl bg-surface border border-sage-hairline shadow-2xl overflow-hidden flex flex-col"
       >
@@ -175,6 +186,7 @@ export const SquashMergeModal: React.FC = () => {
           </div>
           <button
             type="button"
+            disabled={isCommitting}
             onClick={() => setMergeModalThreadId(null)}
             aria-label="Close"
             className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
@@ -217,7 +229,11 @@ export const SquashMergeModal: React.FC = () => {
             ) : (
               <select
                 value={selectedTargetId}
-                onChange={(e) => setSelectedTargetId(e.target.value)}
+                disabled={isCommitting}
+                onChange={(e) => {
+                  setSelectedTargetId(e.target.value);
+                  setFollowUpPrompt('');
+                }}
                 className="flex-1 min-w-[180px] rounded-pill bg-surface border border-sage-hairline px-2.5 py-1 text-xs text-ink focus:outline-none focus:border-ink"
               >
                 {candidateTargets.map((cand) => {
@@ -233,9 +249,19 @@ export const SquashMergeModal: React.FC = () => {
             )}
           </div>
 
-          {(errorMsg || stale) && (
+          {isCrossAgentMerge && destTargetInfo && (
+            <p className="text-[11px] break-all text-ink-secondary">
+              Destination · {destTargetInfo.agentLabel} · {destTargetInfo.workingDir || '~'}
+            </p>
+          )}
+          {isCLIProvider(sourceTargetInfo.provider) && (
+            <p className="text-[11px] text-muted">
+              Review the draft before merging. The initial extract uses up to four recent replies. Running the source agent uses its configured tool permissions.
+            </p>
+          )}
+          {(errorMsg || stale || targetBusy) && (
             <div className="p-3 rounded-xl bg-danger-surface border border-danger/20 text-xs text-danger">
-              {errorMsg || 'Context changed. Please regenerate the summary.'}
+              {errorMsg || (targetBusy ? 'Wait for the destination to finish.' : 'Context changed. Please regenerate the summary.')}
             </div>
           )}
 
@@ -247,18 +273,19 @@ export const SquashMergeModal: React.FC = () => {
 
               <button
                 type="button"
-                disabled={isGenerating}
-                onClick={() => void runSummaryGeneration(sourceThread.id)}
+                disabled={isGenerating || isCommitting}
+                onClick={() => void runSummaryGeneration(sourceThread.id, true)}
                 className="flex items-center gap-1 text-[11px] font-medium text-muted hover:text-ink disabled:opacity-40"
               >
                 <RefreshCw className={`w-3 h-3 ${isGenerating ? 'animate-spin' : ''}`} />
-                <span>Regenerate</span>
+                <span>{isCLIProvider(sourceTargetInfo.provider) ? 'Summarize with source agent' : 'Regenerate'}</span>
               </button>
             </div>
 
             <div className="relative">
               <textarea
                 rows={5}
+                readOnly={isGenerating || isCommitting}
                 value={summaryText}
                 onChange={(e) => setSummaryText(e.target.value)}
                 placeholder="Generating key summary"
@@ -292,6 +319,7 @@ export const SquashMergeModal: React.FC = () => {
         <div className="px-5 py-3.5 border-t border-sage-hairline bg-sage-subtle flex items-center justify-end gap-2">
           <button
             type="button"
+            disabled={isCommitting}
             onClick={() => setMergeModalThreadId(null)}
             className="px-3.5 py-1.5 rounded-pill text-xs font-medium text-muted hover:text-ink"
           >

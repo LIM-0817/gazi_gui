@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   ChevronDown,
@@ -12,11 +12,9 @@ import {
   Folder,
   FolderOpen,
   FolderTree,
-  Laptop,
   Loader2,
   RefreshCw,
   Search,
-  Server,
   X,
 } from 'lucide-react';
 import { resolveThreadTarget, useAppStore } from '../store/useAppStore';
@@ -40,14 +38,6 @@ function formatFileSize(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function getFolderDisplayName(pathStr?: string): string {
-  const clean = (pathStr || '').trim().replace(/\/+$/, '');
-  if (!clean) return '';
-  if (clean === '~' || clean === '/') return clean;
-  const segs = clean.split('/').filter(Boolean);
-  return segs[segs.length - 1] || clean;
 }
 
 function renderFileIcon(fileName: string) {
@@ -115,13 +105,12 @@ export const WorkspaceFileExplorer: React.FC = () => {
     [workspaces, activeWorkspaceId]
   );
 
-  const targetThread = useMemo(() => {
-    return (
-      (activeThreadId ? threads.find((t) => t.id === activeThreadId) : undefined) ??
-      threads.find((t) => t.parentThreadId === null) ??
-      threads[0]
-    );
-  }, [threads, activeThreadId]);
+  const targetThread = useMemo(
+    () => activeThreadId
+      ? threads.find(t => t.id === activeThreadId)
+      : threads.find(t => t.parentThreadId === null),
+    [threads, activeThreadId]
+  );
 
   const threadTarget = useMemo(
     () => resolveThreadTarget(targetThread, activeWs, turns, settings),
@@ -131,6 +120,28 @@ export const WorkspaceFileExplorer: React.FC = () => {
   const sshHost = threadTarget.sshHost;
   const workingDir = threadTarget.workingDir || (sshHost ? '~' : '');
 
+  if (!isOpen || !activeWorkspaceId || targetThread?.workspaceId !== activeWorkspaceId) return null;
+  return (
+    <FileTree
+      key={JSON.stringify([activeWorkspaceId, targetThread.id, sshHost, workingDir])}
+      sshHost={sshHost}
+      workingDir={workingDir}
+      isDesktopApp={isDesktopApp}
+      toggleFileExplorer={toggleFileExplorer}
+      updateFolder={path => updateWorkspaceWorkingDir(activeWorkspaceId, path, targetThread.id)}
+    />
+  );
+};
+
+function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, updateFolder}: {
+  sshHost: string | null;
+  workingDir: string;
+  isDesktopApp: boolean;
+  toggleFileExplorer: (open?: boolean) => void;
+  updateFolder: (path: string) => Promise<void>;
+}) {
+  const treeRequest = useRef(0);
+  const previewRequest = useRef(0);
   const [resolvedRoot, setResolvedRoot] = useState('');
   const [childrenByPath, setChildrenByPath] = useState<Record<string, WorkspaceFileEntry[]>>({});
   const [expandedPaths, setExpandedPaths] = useState<Record<string, boolean>>({});
@@ -148,6 +159,7 @@ export const WorkspaceFileExplorer: React.FC = () => {
   const loadDirectory = useCallback(
     async (dirPath: string, isRoot = false) => {
       if (!window.gaziDesktop?.listWorkspaceEntries) return;
+      const request = treeRequest.current;
       const key = isRoot ? '__ROOT__' : dirPath;
       setLoadingPaths((prev) => ({ ...prev, [key]: true }));
       if (isRoot) setRootError(null);
@@ -155,8 +167,10 @@ export const WorkspaceFileExplorer: React.FC = () => {
       try {
         const res = await window.gaziDesktop.listWorkspaceEntries({
           dirPath,
+          rootPath: workingDir,
           sshHost: sshHost || undefined,
         });
+        if (treeRequest.current !== request) return;
         if (!res.ok) {
           if (isRoot) {
             setRootError(res.error || 'Unable to load workspace folder.');
@@ -172,18 +186,22 @@ export const WorkspaceFileExplorer: React.FC = () => {
           setChildrenByPath((prev) => ({ ...prev, [dirPath]: res.entries }));
         }
       } catch (err) {
-        if (isRoot) {
+        if (treeRequest.current === request && isRoot) {
           setRootError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        setLoadingPaths((prev) => ({ ...prev, [key]: false }));
+        if (treeRequest.current === request) setLoadingPaths((prev) => ({ ...prev, [key]: false }));
       }
     },
-    [sshHost]
+    [sshHost, workingDir]
   );
 
   const refreshRoot = useCallback(() => {
+    treeRequest.current++;
+    previewRequest.current++;
     setExpandedPaths({});
+    setLoadingPaths({});
+    setChildrenByPath({});
     setSelectedFile(null);
     setFilePreview(null);
     if (!workingDir) {
@@ -196,11 +214,9 @@ export const WorkspaceFileExplorer: React.FC = () => {
   }, [workingDir, loadDirectory]);
 
   useEffect(() => {
-    if (!isOpen || !isDesktopApp) return;
+    if (!isDesktopApp) return;
     refreshRoot();
-  }, [isOpen, isDesktopApp, sshHost, workingDir, refreshRoot]);
-
-  if (!isOpen) return null;
+  }, [isDesktopApp, refreshRoot]);
 
   const handleToggleFolder = async (entry: WorkspaceFileEntry) => {
     const nextOpen = !expandedPaths[entry.path];
@@ -211,6 +227,7 @@ export const WorkspaceFileExplorer: React.FC = () => {
   };
 
   const handleSelectFile = async (entry: WorkspaceFileEntry) => {
+    const request = ++previewRequest.current;
     if (selectedFile?.path === entry.path) {
       setSelectedFile(null);
       setFilePreview(null);
@@ -223,20 +240,22 @@ export const WorkspaceFileExplorer: React.FC = () => {
     try {
       const res = await window.gaziDesktop.readWorkspaceFilePreview({
         filePath: entry.path,
+        rootPath: workingDir,
         sshHost: sshHost || undefined,
       });
-      setFilePreview(res);
+      if (previewRequest.current === request) setFilePreview(res);
+    } catch {
+      if (previewRequest.current === request) setFilePreview(null);
     } finally {
-      setLoadingPreview(false);
+      if (previewRequest.current === request) setLoadingPreview(false);
     }
   };
 
   const handlePickFolder = async () => {
-    if (!activeWorkspaceId) return;
     if (!sshHost && window.gaziDesktop?.pickFolder) {
       const picked = await window.gaziDesktop.pickFolder();
       if (picked) {
-        await updateWorkspaceWorkingDir(activeWorkspaceId, picked);
+        await updateFolder(picked);
       }
       return;
     }
@@ -348,7 +367,6 @@ export const WorkspaceFileExplorer: React.FC = () => {
 
   const rootEntries = resolvedRoot ? childrenByPath[resolvedRoot] ?? [] : [];
   const isRootLoading = Boolean(loadingPaths.__ROOT__);
-  const rootName = getFolderDisplayName(resolvedRoot || workingDir);
 
   return (
     <>
@@ -363,14 +381,6 @@ export const WorkspaceFileExplorer: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <FolderTree className="w-3.5 h-3.5 text-ink shrink-0" />
             <h3 className="text-xs font-semibold text-ink truncate">Explorer</h3>
-            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-subtle border border-sage-hairline text-[10px] font-medium text-muted truncate">
-              {sshHost ? (
-                <Server className="w-2.5 h-2.5 shrink-0" />
-              ) : (
-                <Laptop className="w-2.5 h-2.5 shrink-0" />
-              )}
-              <span className="truncate">{sshHost || 'This computer'}</span>
-            </span>
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
@@ -423,14 +433,14 @@ export const WorkspaceFileExplorer: React.FC = () => {
           </div>
         ) : (
           <>
-            {/* Active Workspace Path Bar */}
+            {/* Quick Filter Bar */}
             <div className="px-3 py-2 border-b border-sage-hairline-light bg-surface/75 space-y-2 shrink-0">
-              {editingRemotePath ? (
+              {editingRemotePath && (
                 <form
                   onSubmit={(e) => {
                     e.preventDefault();
-                    if (activeWorkspaceId && remotePathDraft.trim()) {
-                      void updateWorkspaceWorkingDir(activeWorkspaceId, remotePathDraft.trim());
+                    if (remotePathDraft.trim()) {
+                      void updateFolder(remotePathDraft.trim());
                     }
                     setEditingRemotePath(false);
                   }}
@@ -453,29 +463,8 @@ export const WorkspaceFileExplorer: React.FC = () => {
                     Set
                   </button>
                 </form>
-              ) : (
-                <div className="flex items-center justify-between gap-1.5">
-                  <div
-                    title={resolvedRoot || workingDir}
-                    className="min-w-0 flex items-center gap-1.5"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                    <span className="font-mono text-[11.5px] font-semibold text-ink truncate">
-                      @ {rootName}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handlePickFolder()}
-                    title="Change workspace folder"
-                    className="px-2 py-0.5 rounded-md border border-sage-hairline bg-surface hover:bg-sage-surface text-[10.5px] text-ink-secondary hover:text-ink transition-colors shrink-0 cursor-pointer"
-                  >
-                    Change
-                  </button>
-                </div>
               )}
 
-              {/* Quick Filter */}
               <div className="relative flex items-center">
                 <Search className="w-3 h-3 text-muted absolute left-2.5 pointer-events-none" />
                 <input

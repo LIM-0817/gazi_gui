@@ -7,14 +7,11 @@ export const ContextInspectorDrawer: React.FC = () => {
   const activeThreadId = useAppStore(
     (s) => (s.inspectSplit && s.viewMode === 'focus' && s.splitThreadId) || s.activeThreadId
   );
-  const threads = useAppStore((s) => s.threads);
-  const turns = useAppStore((s) => s.turns);
+  useAppStore((s) => s.threads);
+  useAppStore((s) => s.turns);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
   const buildContextReport = useAppStore((s) => s.buildContextReport);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
-
-  void threads;
-  void turns;
 
   if (!isOpen || !activeThreadId) return null;
 
@@ -86,6 +83,11 @@ export const ContextInspectorDrawer: React.FC = () => {
                       item.turn.userPrompt === '[Selected snippet]' &&
                       ' ' + item.turn.assistantResponse}
                   </div>
+                  {item.turn.attachments?.map(file => (
+                    <div key={file.id} className="truncate text-[11px] text-muted">
+                      Attached {file.kind} · {file.name}
+                    </div>
+                  ))}
                 </div>
               ))}
             </div>

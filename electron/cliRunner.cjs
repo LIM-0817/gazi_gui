@@ -1,10 +1,38 @@
-const { spawn, execFile } = require('node:child_process');
+const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { redactSensitiveText } = require('./redact.cjs');
 
 const activeProcesses = new Map();
 const activeLoginProcesses = new Map();
+const busySessions = new Set();
+const verifiedSessions = new Map();
+const pendingStarts = new Map();
+const sessionIdPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const isSessionId = (value) => typeof value === 'string' && sessionIdPattern.test(value);
+const validProvider = (provider) => typeof provider === 'string' && Object.hasOwn(BUILTIN_SLASH_COMMANDS, provider);
+const processGroups = process.platform !== 'win32';
+
+// Subprocesses may spawn their own helpers. child.killed only means a signal
+// was sent, not that the process actually exited.
+function terminate(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  function signal(name) {
+    try {
+      if (processGroups) process.kill(-child.pid, name);
+      else child.kill(name);
+    } catch {
+      // Already exited.
+    }
+  }
+  signal('SIGTERM');
+  const timer = setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) signal('SIGKILL');
+  }, 1500);
+  timer.unref();
+  child.once('exit', () => clearTimeout(timer));
+}
 
 function stripAnsi(str) {
   return String(str || '')
@@ -14,7 +42,7 @@ function stripAnsi(str) {
 }
 
 function sanitizeCliStderr(raw) {
-  const clean = stripAnsi(raw);
+  const clean = redactSensitiveText(stripAnsi(raw));
   const filteredLines = clean
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
@@ -110,14 +138,22 @@ function buildAugmentedPath() {
     path.join(home, '.asdf', 'shims'),
     path.join(home, '.bun', 'bin'),
   ];
-  const current = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  // npm adds repository-local shims to PATH; do not execute those as agents.
+  const current = (process.env.PATH || '').split(path.delimiter)
+    .filter((dir) => path.isAbsolute(dir) && !dir.split(path.sep).includes('node_modules'));
   const merged = Array.from(new Set([...extraDirs, ...current]));
   return merged.join(path.delimiter);
 }
 
 function buildCliEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(?:VITE_|ELECTRON_|NODE_OPTIONS$|NODE_PATH$|BASH_ENV$|ENV$|DYLD_|LD_PRELOAD$|CSC_|APPLE_)/i.test(key)) {
+      delete env[key];
+    }
+  }
   return {
-    ...process.env,
+    ...env,
     PATH: buildAugmentedPath(),
     NO_COLOR: '1',
     TERM: 'dumb',
@@ -130,7 +166,7 @@ function resolveBinary(binName) {
     const candidate = path.join(dir, binName);
     try {
       fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
+      if (fs.statSync(candidate).isFile()) return candidate;
     } catch {
       // continue
     }
@@ -138,15 +174,15 @@ function resolveBinary(binName) {
   return null;
 }
 
-function execQuick(binPath, args, timeoutMs = 6000) {
+function execQuick(binPath, args, timeoutMs = 6000, maxBuffer = 1024 * 1024) {
   return new Promise((resolve) => {
-    execFile(
+    childProcess.execFile(
       binPath,
       args,
-      { env: buildCliEnv(), timeout: timeoutMs, maxBuffer: 1024 * 1024 },
+      { cwd: os.homedir(), env: buildCliEnv(), timeout: timeoutMs, maxBuffer },
       (err, stdout, stderr) => {
         if (err) {
-          resolve({ ok: false, stdout: stdout || '', stderr: stderr || err.message });
+          resolve({ ok: false, stdout: stdout || '', stderr: stderr || String(err.code || 'Command failed') });
           return;
         }
         resolve({ ok: true, stdout: stdout || '', stderr: stderr || '' });
@@ -168,7 +204,7 @@ function parseCodexModelsCache(rawText) {
     const modelEfforts = { default: defaultEfforts };
 
     for (const m of list) {
-      if (!m || typeof m.slug !== 'string' || m.visibility === 'hide') continue;
+      if (!m || typeof m.slug !== 'string' || m.visibility === 'hide' || Object.hasOwn(Object.prototype, m.slug)) continue;
       if (!slugs.includes(m.slug)) slugs.push(m.slug);
       const levels = Array.isArray(m.supported_reasoning_levels)
         ? m.supported_reasoning_levels
@@ -215,16 +251,17 @@ function normalizeAgyModelsList(rawIds) {
   };
 
   for (const id of rawIds) {
+    if (!/^[a-z0-9][a-z0-9._-]*$/i.test(id)) continue;
     const match = id.match(AGY_EFFORT_SUFFIX_RE);
     if (match) {
       const tier = match[1].toLowerCase();
       const base = id.slice(0, -match[0].length);
       if (!baseModels.includes(base)) baseModels.push(base);
-      if (!modelEfforts[base]) modelEfforts[base] = [];
+      if (!Object.hasOwn(modelEfforts, base)) modelEfforts[base] = [];
       if (!modelEfforts[base].includes(tier)) modelEfforts[base].push(tier);
     } else {
       if (!baseModels.includes(id)) baseModels.push(id);
-      if (!modelEfforts[id]) modelEfforts[id] = [];
+      if (!Object.hasOwn(modelEfforts, id)) modelEfforts[id] = [];
     }
   }
 
@@ -270,7 +307,15 @@ async function fetchLocalAgyModels(agyBin) {
 function readSkillDescription(skillDir) {
   try {
     const skillMd = path.join(skillDir, 'SKILL.md');
-    const raw = fs.readFileSync(skillMd, 'utf8').slice(0, 1200);
+    const fd = fs.openSync(skillMd, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    let raw;
+    try {
+      if (!fs.fstatSync(fd).isFile()) return null;
+      const head = Buffer.alloc(4096);
+      raw = head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)).toString('utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
     const descMatch = raw.match(/^description:\s*>?-?\s*(.+)$/im);
     if (descMatch) {
       const clean = descMatch[1].replace(/^["']|["']$/g, '').trim();
@@ -283,7 +328,9 @@ function readSkillDescription(skillDir) {
 }
 
 function scanLocalSlashCommands(provider, cwd) {
+  if (!validProvider(provider)) return [];
   const home = os.homedir();
+  if (cwd) cwd = normalizeLocalWorkspacePath(cwd);
   const commands = [...(BUILTIN_SLASH_COMMANDS[provider] || [])];
   const seen = new Set(commands.map((c) => c.command));
 
@@ -298,6 +345,7 @@ function scanLocalSlashCommands(provider, cwd) {
 
   const scanSkillDirs = (dirPath, labelPrefix) => {
     try {
+      if (labelPrefix === 'Workspace') dirPath = resolveWorkspaceEntry(cwd, dirPath);
       for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
         if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
         const desc =
@@ -312,6 +360,7 @@ function scanLocalSlashCommands(provider, cwd) {
 
   const scanMarkdownCommands = (dirPath, labelPrefix) => {
     try {
+      if (labelPrefix === 'Workspace') dirPath = resolveWorkspaceEntry(cwd, dirPath);
       for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
         const base = entry.name.slice(0, -3);
@@ -394,7 +443,7 @@ async function checkLocalAuth(provider, binPath) {
     }
     return { loggedIn: res.ok, detail: res.ok ? 'Logged in' : 'Not logged in' };
   }
-  return { loggedIn: true, detail: null };
+  return { loggedIn: false, detail: 'Unknown CLI provider' };
 }
 
 async function detectCLIs() {
@@ -478,7 +527,7 @@ function shellQuote(str) {
 }
 
 function validateSshHost(sshHost) {
-  const host = String(sshHost || '').trim();
+  const host = typeof sshHost === 'string' ? sshHost.trim() : '';
   if (!host || host.startsWith('-') || !/^[a-zA-Z0-9._@:-]+$/.test(host)) {
     throw new Error(`Invalid SSH host alias: ${host}`);
   }
@@ -486,13 +535,10 @@ function validateSshHost(sshHost) {
 }
 
 function buildRemoteCwdPrefix(cwd) {
-  const trimmed = (cwd || '').trim();
-  if (!trimmed) return '';
-  if (trimmed === '~') return 'cd "$HOME" && ';
-  if (trimmed.startsWith('~/')) {
-    return `cd "$HOME/${trimmed.slice(2).replace(/(["$`\\])/g, '\\$1')}" && `;
-  }
-  return `cd ${shellQuote(trimmed)} && `;
+  const target = cwd || '~';
+  const dest = target === '~' ? '"$HOME"'
+    : target.startsWith('~/') ? '"$HOME"/' + shellQuote(target.slice(2)) : shellQuote(target);
+  return 'unset CDPATH; cd -- ' + dest + ' || exit 1; ';
 }
 
 const REMOTE_PATH_PREFIX =
@@ -608,19 +654,18 @@ async function detectRemoteCLIs(sshHost) {
     if (line.startsWith('BIN|')) {
       const [, bin, binPath, version] = line.split('|');
       const id = mapBinToId[bin];
-      if (!id || !binPath) continue;
-      const localCodexFallback = readLocalCodexCachedModels();
+      if (!validProvider(id) || !binPath) continue;
       result[id] = {
         available: true,
         path: binPath,
         version: version || 'installed',
-        loggedIn: true,
+        loggedIn: false,
         authDetail: null,
         models:
           id === 'claude-cli'
             ? CLAUDE_CLI_MODELS
             : id === 'codex-cli'
-            ? localCodexFallback.models
+            ? FALLBACK_CODEX_MODELS
             : FALLBACK_AGY_MODELS,
         modelEfforts:
           id === 'claude-cli'
@@ -632,14 +677,14 @@ async function detectRemoteCLIs(sshHost) {
                 'claude-fable': claudeEfforts,
               }
             : id === 'codex-cli'
-            ? localCodexFallback.modelEfforts
+            ? { default: claudeEfforts }
             : { default: ['low', 'medium', 'high', 'xhigh'] },
         slashCommands: [...(BUILTIN_SLASH_COMMANDS[id] || [])],
       };
     } else if (line.startsWith('AUTH|')) {
       const [, bin, statusStr, detailRaw] = line.split('|');
       const id = mapBinToId[bin];
-      if (!id || !result[id]?.available) continue;
+      if (!validProvider(id) || !result[id]?.available) continue;
       const detail = sanitizeCliStderr(detailRaw || '');
       const ok = statusStr === '0' && !/not logged in|not signed in/i.test(detail);
       result[id].loggedIn = ok;
@@ -720,9 +765,10 @@ async function listRemoteDirs(sshHost, dirPath = '~') {
   }
 
   const target = (dirPath || '~').trim() || '~';
+  if (!workspacePath(target)) return { ok: false, error: 'Invalid remote folder.', currentDir: target, dirs: [] };
   const script = [
     `${buildRemoteCwdPrefix(target)}pwd;`,
-    'for d in */; do [ -d "$d" ] && printf "DIR|%s\\n" "${d%/}"; done',
+    'for d in */; do [ -d "$d" ] && printf "DIR|%s\\n" "${d%/}"; done; true',
   ].join(' ');
 
   const res = await execQuick(
@@ -762,153 +808,171 @@ async function listRemoteDirs(sshHost, dirPath = '~') {
   return { ok: true, error: null, currentDir, dirs };
 }
 
-function buildCliCommandParts(opts, includeLocalCwdFlag = false, safeCwd = '') {
+// Keep prompts out of argv and the SSH command, including attached source files.
+// Sending a single turn on stdin also prevents leading '-' from becoming flags.
+function buildCliCommand(opts) {
   const { provider, modelId, effort, prompt, resumeSessionId, forkSessionId } = opts;
-  const rawModel = modelId && modelId !== 'default' ? modelId : null;
+  if (!validProvider(provider)) throw new Error('Unsupported CLI provider.');
+  if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16 * 1024 * 1024) {
+    throw new Error('Missing or oversized agent prompt.');
+  }
+  if (modelId && (typeof modelId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:@/+~-]{0,191}$/.test(modelId))) {
+    throw new Error('Invalid model identifier.');
+  }
+  if (effort && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(effort))) {
+    throw new Error('Invalid reasoning effort.');
+  }
+  if ((resumeSessionId && forkSessionId) || (forkSessionId && provider === 'agy-cli') ||
+      [resumeSessionId, forkSessionId].some(id => id != null && !isSessionId(id))) {
+    throw new Error('Invalid native session selection.');
+  }
+  const model = modelId && modelId !== 'default' ? modelId : null;
   const useEffort = effort && effort !== 'default' ? effort : null;
-
+  const sessionId = forkSessionId || resumeSessionId;
   if (provider === 'agy-cli') {
-    const cleanModel =
-      rawModel && useEffort ? rawModel.replace(AGY_EFFORT_SUFFIX_RE, '') : rawModel;
-    const isPlanSlash = /^\/plan(\s|$)/i.test(prompt.trim());
-    const finalPrompt = isPlanSlash
-      ? prompt.trim().replace(/^\/plan\s*/i, '') ||
-        'Inspect the workspace and create a clear step-by-step implementation plan before making any code edits.'
-      : prompt;
-
-    const parts = ['agy', '-p', finalPrompt, '--output-format', 'stream-json'];
-    if (isPlanSlash) parts.push('--mode', 'plan');
-    if (cleanModel) parts.push('--model', cleanModel);
+    const parts = ['agy', '--input-format', 'stream-json', '--output-format', 'stream-json'];
+    let content = prompt;
+    if (/^\/plan(\s|$)/i.test(prompt.trim())) {
+      parts.push('--mode', 'plan');
+      content = prompt.trim().replace(/^\/plan\s*/i, '') ||
+        'Inspect the workspace and propose a step-by-step plan before editing.';
+    }
+    if (model) parts.push('--model', useEffort ? model.replace(AGY_EFFORT_SUFFIX_RE, '') : model);
     if (useEffort) parts.push('--effort', useEffort);
-    if (resumeSessionId) parts.push('--conversation', resumeSessionId);
-    return parts;
+    if (sessionId) parts.push('--conversation', sessionId);
+    return { parts, stdin: JSON.stringify({ event: 'user', message: { content } }) + '\n' };
   }
-
   if (provider === 'claude-cli') {
-    const claudeModelArg = rawModel
-      ? rawModel.replace(/^claude-(sonnet|opus|haiku|fable)$/i, '$1')
-      : null;
-    const parts = [
-      'claude',
-      '-p',
-      prompt,
-      '--output-format',
-      'stream-json',
-      '--verbose',
-      '--include-partial-messages',
-    ];
-    if (claudeModelArg) parts.push('--model', claudeModelArg);
+    const parts = ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+    if (model) parts.push('--model', model.replace(/^claude-(sonnet|opus|haiku|fable)$/i, '$1'));
     if (useEffort) parts.push('--effort', useEffort);
-    if (forkSessionId) {
-      parts.push('--resume', forkSessionId, '--fork-session');
-    } else if (resumeSessionId) {
-      parts.push('--resume', resumeSessionId);
-    }
-    return parts;
+    if (sessionId) parts.push('--resume', sessionId);
+    if (forkSessionId) parts.push('--fork-session');
+    return { parts, stdin: prompt };
   }
-
-  if (provider === 'codex-cli') {
-    const trimmed = prompt.trim();
-    const isReviewSlash = !forkSessionId && !resumeSessionId && /^\/review(\s|$)/i.test(trimmed);
-    if (isReviewSlash) {
-      const reviewNote = trimmed.replace(/^\/review\s*/i, '').trim();
-      const parts = ['codex', 'exec', 'review', '--json', '--skip-git-repo-check'];
-      if (rawModel) parts.push('-m', rawModel);
-      if (useEffort) parts.push('--effort', useEffort);
-      if (reviewNote) {
-        parts.push(reviewNote);
-      } else {
-        parts.push('--uncommitted');
-      }
-      return parts;
-    }
-
-    if (forkSessionId) {
-      const parts = ['codex', 'exec', 'fork', '--json', '--skip-git-repo-check'];
-      if (rawModel) parts.push('-m', rawModel);
-      if (useEffort) parts.push('--effort', useEffort);
-      parts.push(forkSessionId, prompt);
-      return parts;
-    }
-
-    if (resumeSessionId) {
-      const parts = ['codex', 'exec', 'resume', '--json', '--skip-git-repo-check'];
-      if (rawModel) parts.push('-m', rawModel);
-      if (useEffort) parts.push('--effort', useEffort);
-      parts.push(resumeSessionId, prompt);
-      return parts;
-    }
-
-    const parts = ['codex', 'exec', '--json', '--skip-git-repo-check'];
-    if (includeLocalCwdFlag && safeCwd) parts.push('-C', safeCwd);
-    if (rawModel) parts.push('-m', rawModel);
-    if (useEffort) parts.push('--effort', useEffort);
-    parts.push(prompt);
-    return parts;
-  }
-
-  throw new Error(`Unsupported CLI provider: ${provider}`);
-}
-
-function buildRemoteSpawnSpec(opts) {
-  const host = validateSshHost(opts.sshHost);
-  const cmdParts = buildCliCommandParts(opts, false);
-  const quotedCmd = cmdParts.map(shellQuote).join(' ');
-  const remoteScript = `${REMOTE_PATH_PREFIX}${buildRemoteCwdPrefix(opts.cwd)}exec ${quotedCmd}`;
-
-  return {
-    binPath: 'ssh',
-    args: [
-      '-n',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'LogLevel=ERROR',
-      '-o',
-      'ConnectTimeout=10',
-      '-o',
-      'ServerAliveInterval=15',
-      '--',
-      host,
-      `bash -lc ${shellQuote(remoteScript)}`,
-    ],
-    cwd: os.homedir(),
-  };
+  const parts = ['codex', 'exec'];
+  const review = !sessionId && /^\/review(\s|$)/i.test(prompt.trim());
+  if (review) parts.push('review');
+  else if (sessionId) parts.push(forkSessionId ? 'fork' : 'resume');
+  parts.push('--json', '--skip-git-repo-check');
+  if (model) parts.push('-m', model);
+  if (useEffort) parts.push('--effort', useEffort);
+  if (sessionId) parts.push(sessionId);
+  const stdin = review ? prompt.trim().replace(/^\/review\s*/i, '') : prompt;
+  parts.push(stdin ? '-' : '--uncommitted');
+  return { parts, stdin };
 }
 
 function buildSpawnSpec(opts) {
-  if (opts.sshHost && String(opts.sshHost).trim()) {
-    return buildRemoteSpawnSpec(opts);
+  const { parts, stdin } = buildCliCommand(opts);
+  const cwd = opts.cwd ?? '~';
+  if (!workspacePath(cwd)) {
+    throw new Error('Choose an absolute workspace folder.');
   }
-  const safeCwd = opts.cwd && fs.existsSync(opts.cwd) ? opts.cwd : os.homedir();
-  const cmdParts = buildCliCommandParts(opts, true, safeCwd);
-  const binName = cmdParts[0];
-  const binPath = resolveBinary(binName);
-  if (!binPath) throw new Error(`${binName} CLI was not found in PATH.`);
-  return { binPath, args: cmdParts.slice(1), cwd: safeCwd };
+  if (opts.sshHost != null) {
+    const host = validateSshHost(opts.sshHost);
+    const script = REMOTE_PATH_PREFIX + buildRemoteCwdPrefix(cwd) +
+      'exec ' + parts.map(shellQuote).join(' ');
+    return {
+      binPath: 'ssh',
+      args: ['-T', '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10',
+        '-o', 'ServerAliveInterval=15', '--', host, 'bash -lc ' + shellQuote(script)],
+      cwd: os.homedir(), stdin,
+    };
+  }
+  const safeCwd = normalizeLocalWorkspacePath(cwd);
+  if (!fs.existsSync(safeCwd) || !fs.statSync(safeCwd).isDirectory()) {
+    throw new Error('Workspace folder is unavailable. Choose an existing directory.');
+  }
+  const binPath = resolveBinary(parts[0]);
+  if (!binPath) throw new Error(parts[0] + ' CLI was not found in PATH.');
+  return { binPath, args: parts.slice(1), cwd: safeCwd, stdin };
 }
 
-function startCLIStream(opts, sendEvent) {
-  const { requestId, provider } = opts;
+function sessionKey(opts, sessionId) {
+  return JSON.stringify([opts.provider, opts.sshHost?.trim() || '', sessionId]);
+}
 
-  let spec;
-  try {
-    spec = buildSpawnSpec(opts);
-  } catch (err) {
-    sendEvent({
-      type: 'error',
-      message: err instanceof Error ? err.message : String(err),
-    });
+function sessionWorkspace(opts) {
+  return opts.sshHost ? opts.cwd || '~' : normalizeLocalWorkspacePath(opts.cwd || '~');
+}
+
+function rememberSession(opts, sessionId) {
+  const key = sessionKey(opts, sessionId);
+  if (verifiedSessions.size >= 2048) verifiedSessions.delete(verifiedSessions.keys().next().value);
+  verifiedSessions.set(key, sessionWorkspace(opts));
+}
+
+async function requireSession(opts, id) {
+  if (!isSessionId(id) || !validProvider(opts.provider)) throw new Error('Invalid native session.');
+  const key = sessionKey(opts, id);
+  if (verifiedSessions.get(key) === sessionWorkspace(opts)) return;
+  const res = await listCLISessions({ provider: opts.provider, cwd: opts.cwd, sshHost: opts.sshHost });
+  if (!res.ok || !res.sessions.some(s => s.sessionId === id && s.sameWorkspace)) {
+    throw new Error(res.error || 'Session not found in this workspace. Select a session with /resume.');
+  }
+}
+
+async function startCLIStream(opts, sendEvent) {
+  const { requestId, resumeSessionId, forkSessionId } = opts;
+  if (!isSessionId(requestId) || activeProcesses.has(requestId) || pendingStarts.has(requestId)) {
+    sendEvent({ type: 'error', message: 'Invalid or duplicate agent request.' });
     return;
   }
+  const id = resumeSessionId || forkSessionId;
+  if (id) {
+    const token = {};
+    pendingStarts.set(requestId, token);
+    try {
+      await requireSession(opts, id);
+    } catch (err) {
+      if (pendingStarts.get(requestId) === token) {
+        pendingStarts.delete(requestId);
+        sendEvent({ type: 'error', message: redactSensitiveText(err.message) });
+      }
+      return;
+    }
+    if (pendingStarts.get(requestId) !== token) return;
+    pendingStarts.delete(requestId);
+  }
+  runCLIStream(opts, sendEvent);
+}
 
-  const child = spawn(spec.binPath, spec.args, {
-    cwd: spec.cwd,
-    env: buildCliEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
+function runCLIStream(opts, sendEvent) {
+  const { requestId, provider } = opts;
+  let spec;
+  let child;
+  const locks = new Set();
+  const lock = (id) => {
+    const key = sessionKey(opts, id);
+    if (locks.has(key)) return true;
+    if (busySessions.has(key)) return false;
+    busySessions.add(key);
+    locks.add(key);
+    return true;
+  };
+  const release = () => {
+    for (const key of locks) busySessions.delete(key);
+    if (activeProcesses.get(requestId) === child) activeProcesses.delete(requestId);
+  };
+  try {
+    spec = buildSpawnSpec(opts);
+    const session = opts.resumeSessionId || opts.forkSessionId;
+    if (session && !lock(session)) throw new Error('This session is already running.');
+    child = childProcess.spawn(spec.binPath, spec.args, {
+      cwd: spec.cwd,
+      env: buildCliEnv(),
+      detached: processGroups,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+  } catch (err) {
+    release();
+    sendEvent({ type: 'error', message: redactSensitiveText(err.message || 'Unable to start the agent.') });
+    return;
+  }
   activeProcesses.set(requestId, child);
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
 
   let stdoutBuf = '';
   let stderrText = '';
@@ -917,18 +981,33 @@ function startCLIStream(opts, sendEvent) {
   let errorMessage = null;
   let finished = false;
   const codexItemLengths = new Map();
+  let completed = false;
+  child.stdin.on('error', () => {
+    if (!finished && !child.aborted) errorMessage = 'Agent closed the prompt input unexpectedly.';
+  });
+  child.stdin.end(spec.stdin);
 
   const emitDelta = (delta) => {
     if (typeof delta !== 'string' || delta.length === 0) return;
+    if (emittedText.length + delta.length > 16 * 1024 * 1024) {
+      errorMessage = 'Agent response exceeded the size limit.';
+      terminate(child);
+      return;
+    }
     emittedText += delta;
     sendEvent({ type: 'delta', text: delta });
   };
 
   const emitSession = (id) => {
-    if (typeof id === 'string' && id.trim() && id !== sessionId) {
-      sessionId = id.trim();
-      sendEvent({ type: 'session', sessionId });
+    if (id === sessionId) return;
+    if (!isSessionId(id) || (sessionId && id !== sessionId) ||
+        (opts.forkSessionId && id === opts.forkSessionId) || !lock(id)) {
+      errorMessage = 'The agent returned an invalid or conflicting session ID.';
+      terminate(child);
+      return;
     }
+    sessionId = id;
+    sendEvent({ type: 'session', sessionId });
   };
 
   const handleJsonLine = (line) => {
@@ -938,6 +1017,7 @@ function startCLIStream(opts, sendEvent) {
     try {
       obj = JSON.parse(trimmed);
     } catch {
+      errorMessage = 'Incomplete agent response.';
       return;
     }
 
@@ -951,6 +1031,7 @@ function startCLIStream(opts, sendEvent) {
           emitDelta(obj.step_update.text_delta);
         }
       } else if (obj.event === 'result' && obj.result) {
+        completed = true;
         if (obj.result.status && obj.result.status !== 'SUCCESS') {
           errorMessage =
             obj.result.error || `Antigravity CLI exited with status ${obj.result.status}`;
@@ -967,7 +1048,7 @@ function startCLIStream(opts, sendEvent) {
     }
 
     if (provider === 'claude-cli') {
-      if (obj.session_id) emitSession(obj.session_id);
+      if (obj.session_id && !obj.parent_tool_use_id) emitSession(obj.session_id);
 
       if (
         obj.type === 'stream_event' &&
@@ -976,7 +1057,8 @@ function startCLIStream(opts, sendEvent) {
       ) {
         emitDelta(obj.event.delta.text);
       } else if (obj.type === 'result') {
-        if (obj.is_error) {
+        completed = true;
+        if (obj.is_error || (obj.subtype && obj.subtype !== 'success')) {
           errorMessage =
             typeof obj.result === 'string' && obj.result.trim()
               ? obj.result.trim()
@@ -989,7 +1071,9 @@ function startCLIStream(opts, sendEvent) {
     }
 
     if (provider === 'codex-cli') {
-      if (obj.type === 'thread.started' && obj.thread_id) {
+      if (obj.type === 'turn.completed') {
+        completed = true;
+      } else if (obj.type === 'thread.started' && obj.thread_id) {
         emitSession(obj.thread_id);
       } else if (
         (obj.type === 'item.updated' || obj.type === 'item.completed') &&
@@ -1020,7 +1104,14 @@ function startCLIStream(opts, sendEvent) {
   };
 
   child.stdout.on('data', (chunk) => {
-    stdoutBuf += chunk.toString('utf8');
+    if (finished || child.aborted) return;
+    stdoutBuf += chunk;
+    if (stdoutBuf.length > 16 * 1024 * 1024) {
+      stdoutBuf = '';
+      errorMessage = 'Agent output exceeded the event size limit.';
+      terminate(child);
+      return;
+    }
     const lines = stdoutBuf.split(/\r?\n/);
     stdoutBuf = lines.pop() ?? '';
     for (const line of lines) {
@@ -1030,73 +1121,60 @@ function startCLIStream(opts, sendEvent) {
 
   child.stderr.on('data', (chunk) => {
     if (stderrText.length < 4000) {
-      stderrText += chunk.toString('utf8');
+      stderrText += chunk.slice(0, 4000 - stderrText.length);
     }
   });
 
   child.on('error', (err) => {
     if (finished) return;
     finished = true;
-    activeProcesses.delete(requestId);
-    sendEvent({ type: 'error', message: `Failed to start ${provider}: ${err.message}` });
+    release();
+    sendEvent({ type: 'error', message: redactSensitiveText(`Failed to start ${provider}: ${err.message}`) });
   });
 
   child.on('close', (code, signal) => {
     if (finished) return;
     finished = true;
-    activeProcesses.delete(requestId);
+    if (!child.aborted && stdoutBuf.trim()) handleJsonLine(stdoutBuf);
+    release();
 
-    if (stdoutBuf.trim()) {
-      handleJsonLine(stdoutBuf);
-    }
-
-    if (signal === 'SIGTERM' || signal === 'SIGKILL') {
+    if (child.aborted) {
       sendEvent({ type: 'aborted' });
       return;
     }
 
     if (errorMessage) {
-      sendEvent({ type: 'error', message: errorMessage });
+      sendEvent({ type: 'error', message: redactSensitiveText(errorMessage) });
       return;
     }
 
-    if (code !== 0 && !emittedText.trim()) {
+    if (code !== 0 || signal || !completed || !emittedText.trim()) {
       const cleanedStderr = sanitizeCliStderr(stderrText);
-      const detail = cleanedStderr.slice(0, 360) || `Process exited with code ${code}`;
-      sendEvent({ type: 'error', message: detail });
+      const detail = cleanedStderr.slice(0, 360) ||
+        (code ? 'Agent exited with code ' + code : 'Agent exited without a complete response.');
+      sendEvent({ type: 'error', message: redactSensitiveText(detail) });
       return;
     }
 
+    if (sessionId) rememberSession(opts, sessionId);
     sendEvent({ type: 'done', sessionId });
   });
 }
 
 function abortCLIStream(requestId) {
+  pendingStarts.delete(requestId);
   const child = activeProcesses.get(requestId);
   if (!child) return;
-  activeProcesses.delete(requestId);
-  try {
-    child.kill('SIGTERM');
-    setTimeout(() => {
-      if (!child.killed) {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }
-    }, 1500);
-  } catch {
-    // ignore
-  }
+  child.aborted = true;
+  terminate(child);
 }
 
 async function checkCLIAuth(provider, sshHost) {
   const binMap = { 'codex-cli': 'codex', 'agy-cli': 'agy', 'claude-cli': 'claude' };
   const bin = binMap[provider];
-  if (!bin) return { loggedIn: false, detail: 'Unknown CLI provider' };
+  if (!validProvider(provider)) return { loggedIn: false, detail: 'Unknown CLI provider' };
 
-  if (!sshHost || !String(sshHost).trim()) {
+  if (sshHost == null) {
     const binPath = resolveBinary(bin);
     return checkLocalAuth(provider, binPath);
   }
@@ -1161,8 +1239,8 @@ async function checkCLIAuth(provider, sshHost) {
 function loginCLIWithApiKey({ provider, sshHost, apiKey }) {
   return new Promise((resolve) => {
     const cleanKey = String(apiKey || '').trim();
-    if (!cleanKey) {
-      resolve({ ok: false, message: 'API key is empty.' });
+    if (!cleanKey || /[\x00-\x1f]/.test(cleanKey) || cleanKey.length > 4096) {
+      resolve({ ok: false, message: 'Invalid API key.' });
       return;
     }
     if (provider !== 'codex-cli') {
@@ -1171,7 +1249,7 @@ function loginCLIWithApiKey({ provider, sshHost, apiKey }) {
     }
 
     let child;
-    if (sshHost && String(sshHost).trim()) {
+    if (sshHost != null) {
       let host;
       try {
         host = validateSshHost(sshHost);
@@ -1179,7 +1257,7 @@ function loginCLIWithApiKey({ provider, sshHost, apiKey }) {
         resolve({ ok: false, message: err.message });
         return;
       }
-      child = spawn(
+      child = childProcess.spawn(
         'ssh',
         [
           '-o',
@@ -1200,40 +1278,34 @@ function loginCLIWithApiKey({ provider, sshHost, apiKey }) {
         resolve({ ok: false, message: 'codex CLI not found in PATH.' });
         return;
       }
-      child = spawn(binPath, ['login', '--with-api-key'], {
+      child = childProcess.spawn(binPath, ['login', '--with-api-key'], {
         cwd: os.homedir(),
         env: buildCliEnv(),
         stdio: ['pipe', 'pipe', 'pipe'],
       });
     }
 
-    let output = '';
-    child.stdout.on('data', (d) => {
-      output += d.toString('utf8');
-    });
-    child.stderr.on('data', (d) => {
-      output += d.toString('utf8');
-    });
-    child.on('error', (err) => {
-      resolve({ ok: false, message: err.message });
-    });
+    // An unsuccessful login can echo the credential. Never forward its output.
+    child.stdout.resume();
+    child.stderr.resume();
+    const timer = setTimeout(() => child.kill('SIGKILL'), 30000);
+    timer.unref();
+    const failed = () => resolve({ ok: false, message: 'API key login failed.' });
+    child.stdin.on('error', failed);
+    child.on('error', failed);
     child.on('close', (code) => {
-      const clean = sanitizeCliStderr(output);
-      if (code === 0) {
-        resolve({ ok: true, message: clean || 'Logged in with API key.' });
-      } else {
-        resolve({ ok: false, message: clean || `Login exited with code ${code}` });
-      }
+      clearTimeout(timer);
+      if (code === 0) resolve({ ok: true, message: 'Logged in with API key.' });
+      else failed();
     });
-
-    child.stdin.write(`${cleanKey}\n`);
-    child.stdin.end();
+    child.stdin.end(cleanKey + '\n');
   });
 }
 
 function openCLILoginInTerminal({ provider, sshHost }) {
   return new Promise((resolve) => {
-    const isRemote = Boolean(sshHost && String(sshHost).trim());
+    if (!validProvider(provider)) return resolve({ ok: false, error: 'Unknown CLI provider.' });
+    const isRemote = sshHost != null;
     let loginCmd;
     if (provider === 'codex-cli') {
       loginCmd = isRemote ? 'codex login --device-auth' : 'codex login';
@@ -1260,7 +1332,7 @@ function openCLILoginInTerminal({ provider, sshHost }) {
 
     if (process.platform === 'darwin') {
       const escaped = terminalScript.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      execFile(
+      childProcess.execFile(
         'osascript',
         [
           '-e',
@@ -1303,7 +1375,11 @@ function extractUrlAndCode(cleanText) {
 
 function startCLILogin(opts, sendEvent) {
   const { loginId, provider, sshHost, mode } = opts;
-  const isRemote = Boolean(sshHost && String(sshHost).trim());
+  if (!validProvider(provider) || !isSessionId(loginId) || activeLoginProcesses.has(loginId)) {
+    sendEvent({ type: 'error', message: 'Invalid login request.' });
+    return;
+  }
+  const isRemote = sshHost != null;
 
   let binPath;
   let args;
@@ -1349,17 +1425,24 @@ function startCLILogin(opts, sendEvent) {
       }
     }
   } catch (err) {
-    sendEvent({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    sendEvent({ type: 'error', message: redactSensitiveText(err) });
     return;
   }
 
-  const child = spawn(binPath, args, {
+  const child = childProcess.spawn(binPath, args, {
     cwd: os.homedir(),
     env: buildCliEnv(),
     stdio: ['pipe', 'pipe', 'pipe'],
+    detached: processGroups,
   });
+  child.submittedCodes = new Set();
 
   activeLoginProcesses.set(loginId, child);
+  child.stdout.setEncoding('utf8');
+  child.stderr.setEncoding('utf8');
+  child.stdin.on('error', () => {
+    if (!child.aborted) terminate(child);
+  });
   let accumulatedClean = '';
   let finished = false;
 
@@ -1368,7 +1451,7 @@ function startCLILogin(opts, sendEvent) {
     const cleanChunk = stripAnsi(rawStr)
       .replace(/\r\n/g, '\n')
       .replace(/\r/g, '\n');
-    const filtered = cleanChunk
+    let filtered = cleanChunk
       .split('\n')
       .filter((line) => {
         const t = line.trim();
@@ -1382,7 +1465,12 @@ function startCLILogin(opts, sendEvent) {
       .join('\n');
 
     if (!filtered) return;
-    accumulatedClean += filtered;
+    if (child.aborted) return;
+    for (const submitted of child.submittedCodes) {
+      filtered = filtered.split(submitted).join('[REDACTED]');
+    }
+    filtered = redactSensitiveText(filtered);
+    accumulatedClean = (accumulatedClean + filtered).slice(-16384);
     const { url, deviceCode } = extractUrlAndCode(accumulatedClean);
     sendEvent({
       type: 'output',
@@ -1399,15 +1487,16 @@ function startCLILogin(opts, sendEvent) {
     if (finished) return;
     finished = true;
     activeLoginProcesses.delete(loginId);
-    sendEvent({ type: 'error', message: err.message });
+    sendEvent({ type: 'error', message: redactSensitiveText(err.message) });
   });
 
   child.on('close', async (code) => {
     if (finished) return;
     finished = true;
     activeLoginProcesses.delete(loginId);
+    if (child.aborted) return;
     const authRes = await checkCLIAuth(provider, sshHost);
-    if (authRes.loggedIn || code === 0) {
+    if (authRes.loggedIn) {
       sendEvent({
         type: 'done',
         ok: true,
@@ -1427,7 +1516,12 @@ function sendCLILoginInput(loginId, input) {
   const child = activeLoginProcesses.get(loginId);
   if (!child || !child.stdin || child.stdin.destroyed) return;
   try {
-    child.stdin.write(`${String(input || '')}\n`);
+    const raw = String(input || '');
+    const trimmed = raw.trim();
+    if (trimmed.length >= 4 && child.submittedCodes) {
+      child.submittedCodes.add(trimmed);
+    }
+    child.stdin.write(`${raw}\n`);
   } catch {
     // ignore
   }
@@ -1436,15 +1530,12 @@ function sendCLILoginInput(loginId, input) {
 function abortCLILogin(loginId) {
   const child = activeLoginProcesses.get(loginId);
   if (!child) return;
-  activeLoginProcesses.delete(loginId);
-  try {
-    child.kill('SIGTERM');
-  } catch {
-    // ignore
-  }
+  child.aborted = true;
+  terminate(child);
 }
 
 function abortAllCLIStreams() {
+  pendingStarts.clear();
   for (const requestId of Array.from(activeProcesses.keys())) {
     abortCLIStream(requestId);
   }
@@ -1618,6 +1709,20 @@ function walkCodexJsonlFiles(rootDir, maxDepth = 4) {
   return results;
 }
 
+// Keep a lightweight session header pass cheap: most files belong to other projects.
+function readTranscript(file, prefixOnly = false) {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) throw new Error('Expected a regular transcript file.');
+    if (!prefixOnly) return fs.readFileSync(fd, 'utf8');
+    const head = Buffer.alloc(Math.min(stat.size, 128 * 1024));
+    return head.subarray(0, fs.readSync(fd, head, 0, head.length, 0)).toString('utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function listLocalCodexSessions(normTarget, includeAllWorkspaces) {
   const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
   const files = walkCodexJsonlFiles(codexRoot, 4).slice(0, 220);
@@ -1626,7 +1731,7 @@ function listLocalCodexSessions(normTarget, includeAllWorkspaces) {
   for (const file of files) {
     let raw;
     try {
-      raw = fs.readFileSync(file.fullPath, 'utf8');
+      raw = readTranscript(file.fullPath, true);
     } catch {
       continue;
     }
@@ -1662,7 +1767,12 @@ function listLocalCodexSessions(normTarget, includeAllWorkspaces) {
     let lastPrompt = '';
     let turnCount = 0;
 
-    for (const line of lines) {
+    try {
+      raw = readTranscript(file.fullPath);
+    } catch {
+      continue;
+    }
+    for (const line of raw.split(/\r?\n/)) {
       const l = line.trim();
       if (!l.startsWith('{')) continue;
       let obj;
@@ -1743,7 +1853,7 @@ function listLocalClaudeSessions(normTarget, includeAllWorkspaces) {
   for (const file of candidateFiles.slice(0, 220)) {
     let raw;
     try {
-      raw = fs.readFileSync(file.fullPath, 'utf8');
+      raw = readTranscript(file.fullPath);
     } catch {
       continue;
     }
@@ -1823,7 +1933,7 @@ function readAgyTranscriptTurnsLocal(sessionId) {
     const fullPath = path.join(logsDir, 'transcript_full.jsonl');
     try {
       if (fs.existsSync(fullPath)) {
-        const lines = fs.readFileSync(fullPath, 'utf8').split(/\r?\n/);
+        const lines = readTranscript(fullPath).split(/\r?\n/);
         for (const line of lines) {
           const t = line.trim();
           if (!t.startsWith('{')) continue;
@@ -1845,7 +1955,7 @@ function readAgyTranscriptTurnsLocal(sessionId) {
 
   const turns = [];
   let currentTurn = null;
-  const rawLines = fs.readFileSync(compactPath, 'utf8').split(/\r?\n/);
+  const rawLines = readTranscript(compactPath).split(/\r?\n/);
 
   for (const line of rawLines) {
     const t = line.trim();
@@ -1937,7 +2047,7 @@ function listLocalAgySessions(normTarget, includeAllWorkspaces) {
       const rows = stmt.all();
       for (const row of rows) {
         const cid = String(row.conversation_id || '').trim();
-        if (!cid || Number(row.nesting_depth || 0) > 0 || Number(row.step_count || 0) <= 0) continue;
+        if (!isSessionId(cid) || Number(row.nesting_depth || 0) > 0 || Number(row.step_count || 0) <= 0) continue;
         const dbFile = path.join(convDir, `${cid}.db`);
         if (!fs.existsSync(dbFile)) continue;
 
@@ -2024,7 +2134,7 @@ function listLocalAgySessions(normTarget, includeAllWorkspaces) {
     }
 
     for (const item of entries) {
-      if (seenIds.has(item.cid)) continue;
+      if (!isSessionId(item.cid) || seenIds.has(item.cid)) continue;
       let workspacePath = '';
       if (DatabaseSync) {
         let c = null;
@@ -2077,169 +2187,76 @@ function listLocalAgySessions(normTarget, includeAllWorkspaces) {
   return sessions;
 }
 
-function loadLocalCLISessionTurns(provider, sessionId) {
-  const cleanId = String(sessionId || '').trim();
-  if (!cleanId || !/^[a-zA-Z0-9._-]+$/.test(cleanId)) {
-    return { ok: false, error: 'Invalid session ID.', turns: [] };
-  }
-
+function loadLocalCLISessionTurns(provider, sessionId, cwd) {
   if (provider === 'agy-cli') {
-    try {
-      const turns = readAgyTranscriptTurnsLocal(cleanId);
-      return { ok: true, error: null, turns };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err), turns: [] };
+    return { ok: true, error: null, turns: readAgyTranscriptTurnsLocal(sessionId) };
+  }
+  const isCodex = provider === 'codex-cli';
+  const filename = sessionId + '.jsonl';
+  const workspace = normalizeLocalWorkspacePath(cwd);
+  let file;
+  if (isCodex) {
+    const root = path.join(os.homedir(), '.codex', 'sessions');
+    file = walkCodexJsonlFiles(root).find(f => f.name === filename || f.name.endsWith('-' + filename))?.fullPath;
+  } else {
+    const root = path.join(os.homedir(), '.claude', 'projects');
+    for (const pd of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!pd.isDirectory()) continue;
+      const candidate = path.join(root, pd.name, filename);
+      if (fs.existsSync(candidate) && fs.lstatSync(candidate).isFile()) {
+        file = candidate;
+        break;
+      }
     }
   }
+  if (!file) throw new Error('Session transcript is no longer available.');
 
-  if (provider === 'codex-cli') {
-    const codexRoot = path.join(os.homedir(), '.codex', 'sessions');
-    const files = walkCodexJsonlFiles(codexRoot, 4);
-    let targetFile = files.find((f) => f.name.endsWith(`${cleanId}.jsonl`))?.fullPath || null;
-
-    if (!targetFile) {
-      for (const f of files.slice(0, 220)) {
-        try {
-          const head = fs.readFileSync(f.fullPath, 'utf8').slice(0, 2048);
-          if (head.includes(cleanId)) {
-            targetFile = f.fullPath;
-            break;
-          }
-        } catch {
-          // ignore
-        }
+  const turns = [];
+  let current;
+  let sessionCwd;
+  const flush = () => {
+    if (!current) return;
+    const { userPrompt, createdAt, parts } = current;
+    turns.push({ userPrompt, createdAt, assistantResponse: parts.join('\n\n').trim() });
+  };
+  for (const line of readTranscript(file).split(/\r?\n/)) {
+    let obj;
+    try { obj = JSON.parse(line); } catch { continue; }
+    if (!obj || typeof obj !== 'object') continue;
+    if (isCodex) {
+      if (obj.type === 'session_meta') {
+        const id = obj.payload?.session_id || obj.payload?.id;
+        if (id && id !== sessionId) throw new Error('Session identifier changed.');
+        sessionCwd ||= obj.payload?.cwd;
       }
-    }
-
-    if (!targetFile) {
-      return { ok: true, error: null, turns: [] };
-    }
-
-    const turns = [];
-    let currentTurn = null;
-    const lines = fs.readFileSync(targetFile, 'utf8').split(/\r?\n/);
-
-    for (const line of lines) {
-      const l = line.trim();
-      if (!l.startsWith('{')) continue;
-      let obj;
-      try {
-        obj = JSON.parse(l);
-      } catch {
-        continue;
-      }
+      if (obj.type === 'turn_context') sessionCwd ||= obj.payload?.cwd;
       if (obj.type !== 'response_item' || obj.payload?.type !== 'message') continue;
-      if (obj.payload.role === 'user') {
-        const txt = extractCodexMessageText(obj.payload, 'user');
-        if (!txt) continue;
-        if (currentTurn && currentTurn.userPrompt) {
-          turns.push({
-            userPrompt: currentTurn.userPrompt,
-            assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
-            createdAt: currentTurn.createdAt,
-          });
-        }
-        const metaTs = obj.payload?.internal_chat_message_metadata_passthrough?.create_time;
-        const createdAt = typeof metaTs === 'number' ? Math.round(metaTs * 1000) : undefined;
-        currentTurn = { userPrompt: txt, assistantParts: [], createdAt };
-      } else if (obj.payload.role === 'assistant') {
-        const txt = extractCodexMessageText(obj.payload, 'assistant');
-        if (!txt) continue;
-        if (!currentTurn) {
-          currentTurn = { userPrompt: 'Continued conversation', assistantParts: [] };
-        }
-        currentTurn.assistantParts.push(txt);
-      }
+    } else {
+      sessionCwd ||= obj.cwd;
     }
-
-    if (currentTurn && currentTurn.userPrompt) {
-      turns.push({
-        userPrompt: currentTurn.userPrompt,
-        assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
-        createdAt: currentTurn.createdAt,
-      });
+    const userPrompt = isCodex ? extractCodexMessageText(obj.payload, 'user') : extractClaudeUserText(obj);
+    if (userPrompt) {
+      flush();
+      const seconds = obj.payload?.internal_chat_message_metadata_passthrough?.create_time;
+      const time = typeof seconds === 'number' ? Math.round(seconds * 1000) : Date.parse(obj.timestamp);
+      current = { userPrompt, createdAt: Number.isFinite(time) ? time : undefined, parts: [] };
+      continue;
     }
-
-    return { ok: true, error: null, turns };
+    const answer = isCodex ? extractCodexMessageText(obj.payload, 'assistant') : extractClaudeAssistantText(obj);
+    if (!answer) continue;
+    current ||= { userPrompt: 'Continued conversation', parts: [] };
+    current.parts.push(answer);
   }
-
-  if (provider === 'claude-cli') {
-    const projectsRoot = path.join(os.homedir(), '.claude', 'projects');
-    let targetFile = null;
-    try {
-      for (const pd of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
-        if (!pd.isDirectory()) continue;
-        const candidate = path.join(projectsRoot, pd.name, `${cleanId}.jsonl`);
-        if (fs.existsSync(candidate)) {
-          targetFile = candidate;
-          break;
-        }
-      }
-    } catch {
-      targetFile = null;
-    }
-
-    if (!targetFile) {
-      return { ok: true, error: null, turns: [] };
-    }
-
-    const turns = [];
-    let currentTurn = null;
-    const lines = fs.readFileSync(targetFile, 'utf8').split(/\r?\n/);
-
-    for (const line of lines) {
-      const l = line.trim();
-      if (!l.startsWith('{')) continue;
-      let obj;
-      try {
-        obj = JSON.parse(l);
-      } catch {
-        continue;
-      }
-      if (obj.type === 'user') {
-        const txt = extractClaudeUserText(obj);
-        if (!txt) continue;
-        if (currentTurn && currentTurn.userPrompt) {
-          turns.push({
-            userPrompt: currentTurn.userPrompt,
-            assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
-            createdAt: currentTurn.createdAt,
-          });
-        }
-        const ts = obj.timestamp ? Date.parse(String(obj.timestamp)) : NaN;
-        currentTurn = {
-          userPrompt: txt,
-          assistantParts: [],
-          createdAt: Number.isFinite(ts) ? ts : undefined,
-        };
-      } else if (obj.type === 'assistant') {
-        const txt = extractClaudeAssistantText(obj);
-        if (!txt) continue;
-        if (!currentTurn) {
-          currentTurn = { userPrompt: 'Continued conversation', assistantParts: [] };
-        }
-        currentTurn.assistantParts.push(txt);
-      }
-    }
-
-    if (currentTurn && currentTurn.userPrompt) {
-      turns.push({
-        userPrompt: currentTurn.userPrompt,
-        assistantResponse: currentTurn.assistantParts.join('\n\n').trim(),
-        createdAt: currentTurn.createdAt,
-      });
-    }
-
-    return { ok: true, error: null, turns };
+  if (!sessionCwd || normalizeLocalWorkspacePath(sessionCwd) !== workspace) {
+    throw new Error('Session does not match the selected workspace.');
   }
-
-  return { ok: false, error: `Unsupported CLI provider: ${provider}`, turns: [] };
+  flush();
+  return { ok: true, error: null, turns };
 }
 
 const REMOTE_SESSION_PYTHON_SCRIPT = `
-import sys, os, json, glob, re, sqlite3
+import sys, os, json, re, sqlite3
 from urllib.parse import urlparse, unquote
-from datetime import datetime
 
 mode = sys.argv[1]
 provider = sys.argv[2]
@@ -2252,7 +2269,7 @@ def norm_path(p):
     if not s or s == "~":
         s = home
     elif s.startswith("~/"):
-        s = os.path.join(home, s[2:])
+        s = os.path.join(home, s[2:].lstrip("/"))
     s = s.rstrip("/") or "/"
     try:
         return os.path.realpath(s).rstrip("/") or "/"
@@ -2566,13 +2583,13 @@ if mode == "list":
             conn = None
             try:
                 try:
-                    conn = sqlite3.connect(sdb)
+                    conn = sqlite3.connect(f"file:{sdb}?mode=ro", uri=True)
                 except Exception:
                     conn = sqlite3.connect(f"file:{sdb}?immutable=1", uri=True)
                 rows = conn.execute("SELECT conversation_id, title, preview, step_count, last_modified_time, workspace_uris, nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC LIMIT 200").fetchall()
                 for cid, title, preview, scnt, lmod, wuris, ndepth in rows:
                     cid = (cid or "").strip()
-                    if not cid or int(ndepth or 0) > 0 or int(scnt or 0) <= 0:
+                    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", cid) or int(ndepth or 0) > 0 or int(scnt or 0) <= 0:
                         continue
                     dbf = os.path.join(cdir, cid + ".db")
                     if not os.path.isfile(dbf):
@@ -2612,143 +2629,118 @@ if mode == "list":
     print(json.dumps({"ok": True, "sessions": out}))
 
 elif mode == "load":
-    sid = re.sub(r"[^a-zA-Z0-9._-]", "", arg3)
+    sid = arg3
+    target = norm_path(sys.argv[5])
     turns = []
     if provider == "agy-cli":
         turns = agy_turns(sid)
-    elif provider == "codex-cli":
-        root = os.path.join(home, ".codex", "sessions")
+    else:
+        codex = provider == "codex-cli"
+        name = sid + ".jsonl"
         tf = None
-        if os.path.isdir(root):
+        if codex:
+            root = os.path.join(home, ".codex", "sessions")
             for dp, _, fns in os.walk(root):
                 for fn in fns:
-                    if fn.endswith(sid + ".jsonl"):
+                    if fn == name or fn.endswith("-" + name):
                         tf = os.path.join(dp, fn)
                         break
                 if tf:
                     break
-        if tf and os.path.isfile(tf):
-            cur = None
-            with open(tf, "r", encoding="utf-8", errors="replace") as fh:
-                for ln in fh:
-                    ln = ln.strip()
-                    if not ln.startswith("{"):
-                        continue
-                    try:
-                        o = json.loads(ln)
-                    except Exception:
-                        continue
-                    p = o.get("payload") or {}
-                    if o.get("type") != "response_item" or p.get("type") != "message":
-                        continue
-                    if p.get("role") == "user":
-                        txt = codex_msg(p, "user")
-                        if not txt:
-                            continue
-                        if cur and cur["userPrompt"]:
-                            turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
-                        cur = {"userPrompt": txt, "parts": []}
-                    elif p.get("role") == "assistant":
-                        txt = codex_msg(p, "assistant")
-                        if not txt:
-                            continue
-                        if not cur:
-                            cur = {"userPrompt": "Continued conversation", "parts": []}
-                        cur["parts"].append(txt)
-            if cur and cur["userPrompt"]:
-                turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
-    elif provider == "claude-cli":
-        proot = os.path.join(home, ".claude", "projects")
-        tf = None
-        if os.path.isdir(proot):
-            for pd in os.listdir(proot):
-                cand = os.path.join(proot, pd, sid + ".jsonl")
+        else:
+            root = os.path.join(home, ".claude", "projects")
+            for pd in os.listdir(root):
+                cand = os.path.join(root, pd, name)
                 if os.path.isfile(cand):
                     tf = cand
                     break
-        if tf:
-            cur = None
-            with open(tf, "r", encoding="utf-8", errors="replace") as fh:
-                for ln in fh:
-                    ln = ln.strip()
-                    if not ln.startswith("{"):
+        if not tf or not os.path.isfile(tf) or os.path.commonpath([norm_path(root), norm_path(tf)]) != norm_path(root):
+            print(json.dumps({"ok": False, "error": "Session transcript is no longer available."}))
+            sys.exit(0)
+        def flush(row):
+            if row:
+                turns.append({"userPrompt": row["userPrompt"], "assistantResponse": "\\n\\n".join(row["parts"]).strip()})
+        cur = None
+        session_cwd = ""
+        with open(tf, "r", encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                try:
+                    o = json.loads(ln)
+                except Exception:
+                    continue
+                if not isinstance(o, dict):
+                    continue
+                if codex:
+                    p = o.get("payload")
+                    if not isinstance(p, dict):
                         continue
-                    try:
-                        o = json.loads(ln)
-                    except Exception:
+                    if o.get("type") == "session_meta" and (p.get("session_id") or p.get("id") or sid) != sid:
+                        print(json.dumps({"ok": False, "error": "Session identifier changed."}))
+                        sys.exit(0)
+                    if o.get("type") in ("session_meta", "turn_context"):
+                        session_cwd = session_cwd or p.get("cwd")
+                    if o.get("type") != "response_item":
                         continue
-                    if o.get("type") == "user":
-                        txt = claude_user(o)
-                        if not txt:
-                            continue
-                        if cur and cur["userPrompt"]:
-                            turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
-                        cur = {"userPrompt": txt, "parts": []}
-                    elif o.get("type") == "assistant":
-                        txt = claude_asst(o)
-                        if not txt:
-                            continue
-                        if not cur:
-                            cur = {"userPrompt": "Continued conversation", "parts": []}
-                        cur["parts"].append(txt)
-            if cur and cur["userPrompt"]:
-                turns.append({"userPrompt": cur["userPrompt"], "assistantResponse": "\\n\\n".join(cur["parts"]).strip()})
+                    prompt = codex_msg(p, "user")
+                    answer = codex_msg(p, "assistant")
+                else:
+                    session_cwd = session_cwd or o.get("cwd")
+                    prompt = claude_user(o)
+                    answer = claude_asst(o)
+                if prompt:
+                    flush(cur)
+                    cur = {"userPrompt": prompt, "parts": []}
+                elif answer:
+                    cur = cur or {"userPrompt": "Continued conversation", "parts": []}
+                    cur["parts"].append(answer)
+        if not session_cwd or norm_path(session_cwd) != target:
+            print(json.dumps({"ok": False, "error": "Session does not match the selected workspace."}))
+            sys.exit(0)
+        flush(cur)
     print(json.dumps({"ok": True, "turns": turns}))
 `;
 
-async function runRemoteSessionPython(sshHost, mode, provider, arg3, includeAllWorkspaces = false) {
-  let host;
+async function queryRemotePython(sshHost, script, args, label) {
   try {
-    host = validateSshHost(sshHost);
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-
-  const pyCmd = [
-    REMOTE_PATH_PREFIX,
-    'PYBIN=$(command -v python3 || command -v python || true);',
-    'if [ -z "$PYBIN" ]; then printf \'{"ok":false,"error":"python3 is not available on remote host"}\\n\'; exit 0; fi;',
-    `"$PYBIN" -c ${shellQuote(REMOTE_SESSION_PYTHON_SCRIPT)} ${shellQuote(mode)} ${shellQuote(provider)} ${shellQuote(arg3 || '')} ${includeAllWorkspaces ? '1' : '0'}`,
-  ].join(' ');
-
-  const res = await execQuick(
-    'ssh',
-    [
-      '-n',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'LogLevel=ERROR',
-      '-o',
-      'ConnectTimeout=10',
-      '--',
-      host,
-      `bash -lc ${shellQuote(pyCmd)}`,
-    ],
-    15000
-  );
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      error: (sanitizeCliStderr(res.stderr || res.stdout) || 'SSH session query failed').slice(0, 240),
-    };
-  }
-
-  const lines = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
-  const lastLine = lines[lines.length - 1] || '';
-  try {
-    return JSON.parse(lastLine);
+    const host = validateSshHost(sshHost);
+    const pyCmd = REMOTE_PATH_PREFIX + 'exec python3 -I -c ' +
+      [script, ...args].map(shellQuote).join(' ');
+    const res = await execQuick(
+      'ssh',
+      ['-n', '-o', 'BatchMode=yes', '-o', 'LogLevel=ERROR', '-o', 'ConnectTimeout=10',
+        '--', host, 'bash -lc ' + shellQuote(pyCmd)],
+      15000, 16 * 1024 * 1024
+    );
+    if (!res.ok) {
+      return { ok: false, error: sanitizeCliStderr(res.stderr).slice(0, 240) || 'SSH query failed.' };
+    }
+    const value = JSON.parse(res.stdout.trim().split(/\r?\n/).at(-1));
+    if (typeof value?.ok !== 'boolean') throw new Error('Invalid response');
+    return value;
   } catch {
-    return {
-      ok: false,
-      error: 'Unable to parse remote session list response.',
-    };
+    return { ok: false, error: 'Unable to read remote ' + label + ' response.' };
   }
 }
 
-async function listCLISessions({ provider, cwd, sshHost, includeAllWorkspaces = false } = {}) {
-  if (sshHost && String(sshHost).trim()) {
+function runRemoteSessionPython(host, mode, provider, arg, includeAll = false, cwd = '~') {
+  return queryRemotePython(host, REMOTE_SESSION_PYTHON_SCRIPT,
+    [mode, provider, arg, includeAll ? '1' : '0', cwd], 'session');
+}
+
+async function listCLISessions(opts = {}) {
+  if (!validProvider(opts.provider) || (opts.cwd != null && !workspacePath(opts.cwd))) {
+    return { ok: false, error: 'Invalid session workspace or provider.', sessions: [] };
+  }
+  const result = await readSessionIndex(opts);
+  result.sessions = result.sessions.filter(s => s && isSessionId(s.sessionId));
+  for (const session of result.sessions) {
+    if (session.sameWorkspace === true) rememberSession(opts, session.sessionId);
+  }
+  return result;
+}
+
+async function readSessionIndex({ provider, cwd, sshHost, includeAllWorkspaces = false }) {
+  if (sshHost != null) {
     const remoteRes = await runRemoteSessionPython(
       sshHost,
       'list',
@@ -2786,35 +2778,50 @@ async function listCLISessions({ provider, cwd, sshHost, includeAllWorkspaces = 
   }
 }
 
-async function loadCLISessionTurns({ provider, sessionId, sshHost } = {}) {
-  if (sshHost && String(sshHost).trim()) {
-    const remoteRes = await runRemoteSessionPython(sshHost, 'load', provider, sessionId, false);
+async function loadCLISessionTurns({ provider, sessionId, sshHost, cwd } = {}) {
+  try {
+    await requireSession({ provider, sessionId, sshHost, cwd }, sessionId);
+  } catch (err) {
+    return { ok: false, error: err.message, turns: [] };
+  }
+  if (sshHost != null) {
+    const remoteRes = await runRemoteSessionPython(sshHost, 'load', provider, sessionId, false, cwd);
     return {
       ok: Boolean(remoteRes.ok),
       error: remoteRes.error || null,
       turns: Array.isArray(remoteRes.turns) ? remoteRes.turns : [],
     };
   }
-  return loadLocalCLISessionTurns(provider, sessionId);
+  try {
+    return loadLocalCLISessionTurns(provider, sessionId, cwd);
+  } catch (err) {
+    return { ok: false, error: err.message, turns: [] };
+  }
 }
 
 const REMOTE_EXPLORER_PYTHON_SCRIPT = `
-import sys, os, json
+import sys, os, json, stat
 
 mode = sys.argv[1]
 target_raw = sys.argv[2] if len(sys.argv) > 2 else "~"
 home = os.path.expanduser("~")
 
 def resolve_target(p):
-    s = (p or "").strip()
+    s = p or ""
     if not s or s == "~":
         return home
     if s.startswith("~/"):
-        return os.path.abspath(os.path.join(home, s[2:]))
-    return os.path.abspath(os.path.expanduser(s))
+        return os.path.abspath(os.path.join(home, s[2:].lstrip("/")))
+    return os.path.abspath(s)
+
+raw_target_abs = resolve_target(target_raw)
+root = os.path.realpath(resolve_target(sys.argv[3]))
+resolved = os.path.realpath(raw_target_abs)
+if not os.path.isdir(root) or os.path.commonpath([root, resolved]) != root:
+    print(json.dumps({"ok": False, "error": "Path is outside the selected workspace."}))
+    sys.exit(0)
 
 if mode == "list":
-    resolved = resolve_target(target_raw)
     if not os.path.exists(resolved):
         print(json.dumps({"ok": False, "error": f"Directory not found: {resolved}", "resolvedPath": resolved, "entries": []}))
         sys.exit(0)
@@ -2826,17 +2833,17 @@ if mode == "list":
         with os.scandir(resolved) as it:
             for entry in it:
                 name = entry.name
-                if name == ".DS_Store":
+                if name == ".DS_Store" or entry.is_symlink():
                     continue
                 full_p = os.path.join(resolved, name)
                 try:
-                    is_dir = entry.is_dir(follow_symlinks=True)
+                    is_dir = entry.is_dir(follow_symlinks=False)
                 except Exception:
                     is_dir = False
                 item = {"name": name, "path": full_p, "kind": "dir" if is_dir else "file"}
                 if not is_dir:
                     try:
-                        item["size"] = entry.stat(follow_symlinks=True).st_size
+                        item["size"] = entry.stat(follow_symlinks=False).st_size
                     except Exception:
                         pass
                 items.append(item)
@@ -2846,14 +2853,20 @@ if mode == "list":
     items.sort(key=lambda x: (0 if x["kind"] == "dir" else 1, x["name"].lower()))
     print(json.dumps({"ok": True, "error": None, "resolvedPath": resolved, "entries": items[:500]}))
 elif mode == "read":
-    resolved = resolve_target(target_raw)
+    if os.path.islink(raw_target_abs):
+        print(json.dumps({"ok": False, "error": "Symbolic links cannot be previewed.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
+        sys.exit(0)
     if not os.path.isfile(resolved):
         print(json.dumps({"ok": False, "error": "File not found.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
         sys.exit(0)
     try:
-        sz = os.path.getsize(resolved)
         max_b = 65536
-        with open(resolved, "rb") as fh:
+        fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as fh:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError("Not a regular file.")
+            sz = st.st_size
             buf = fh.read(max_b + 1)
         trunc = len(buf) > max_b
         if trunc:
@@ -2868,60 +2881,37 @@ elif mode == "read":
         print(json.dumps({"ok": False, "error": str(e), "content": "", "truncated": False, "isBinary": False, "size": 0}))
 `;
 
-async function runRemoteExplorerPython(sshHost, mode, targetPath) {
-  let host;
-  try {
-    host = validateSshHost(sshHost);
-  } catch (err) {
-    return { ok: false, error: err.message };
-  }
-
-  const pyCmd = [
-    REMOTE_PATH_PREFIX,
-    'PYBIN=$(command -v python3 || command -v python || true);',
-    'if [ -z "$PYBIN" ]; then printf \'{"ok":false,"error":"python3 is not available on remote host"}\\n\'; exit 0; fi;',
-    `"$PYBIN" -c ${shellQuote(REMOTE_EXPLORER_PYTHON_SCRIPT)} ${shellQuote(mode)} ${shellQuote(targetPath || '~')}`,
-  ].join(' ');
-
-  const res = await execQuick(
-    'ssh',
-    [
-      '-n',
-      '-o',
-      'BatchMode=yes',
-      '-o',
-      'LogLevel=ERROR',
-      '-o',
-      'ConnectTimeout=8',
-      '--',
-      host,
-      `bash -lc ${shellQuote(pyCmd)}`,
-    ],
-    12000
-  );
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      error: (sanitizeCliStderr(res.stderr || res.stdout) || 'SSH directory query failed').slice(0, 240),
-    };
-  }
-
-  const lines = (res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
-  const lastLine = lines[lines.length - 1] || '';
-  try {
-    return JSON.parse(lastLine);
-  } catch {
-    return { ok: false, error: 'Unable to parse remote directory response.' };
-  }
+function runRemoteExplorerPython(host, mode, target, root) {
+  return queryRemotePython(host, REMOTE_EXPLORER_PYTHON_SCRIPT, [mode, target, root], 'explorer');
 }
 
-async function listWorkspaceEntries({ dirPath, sshHost } = {}) {
-  if (sshHost && String(sshHost).trim()) {
+function workspacePath(value) {
+  return typeof value === 'string' && value.trim() === value && !/[\x00-\x1f]/.test(value) &&
+    (value === '~' || value.startsWith('~/') || path.isAbsolute(value));
+}
+
+function resolveWorkspaceEntry(rootPath, target) {
+  const expand = p => p === '~' ? os.homedir() :
+    p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
+  const root = fs.realpathSync(expand(rootPath));
+  const file = fs.realpathSync(expand(target));
+  const rel = path.relative(root, file);
+  if (!fs.statSync(root).isDirectory() || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+    throw new Error('Path is outside the selected workspace.');
+  }
+  return file;
+}
+
+async function listWorkspaceEntries({ dirPath, sshHost, rootPath } = {}) {
+  if (!workspacePath(dirPath) || !workspacePath(rootPath)) {
+    return { ok: false, error: 'Select a workspace directory.', entries: [], resolvedPath: '' };
+  }
+  if (sshHost != null) {
     const remoteRes = await runRemoteExplorerPython(
       sshHost,
       'list',
-      String(dirPath || '~').trim() || '~'
+      dirPath,
+      rootPath
     );
     return {
       ok: Boolean(remoteRes.ok),
@@ -2931,30 +2921,9 @@ async function listWorkspaceEntries({ dirPath, sshHost } = {}) {
     };
   }
 
-  const raw = String(dirPath || '').trim();
-  if (!raw) {
-    return {
-      ok: false,
-      error: 'No workspace folder configured.',
-      resolvedPath: '',
-      entries: [],
-    };
-  }
-
-  const home = os.homedir();
-  const expanded =
-    raw === '~' ? home : raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
-  const resolvedPath = path.resolve(expanded);
-
+  let resolvedPath = '';
   try {
-    if (!fs.existsSync(resolvedPath)) {
-      return {
-        ok: false,
-        error: `Directory not found: ${resolvedPath}`,
-        resolvedPath,
-        entries: [],
-      };
-    }
+    resolvedPath = resolveWorkspaceEntry(rootPath, dirPath);
     const rootStat = fs.statSync(resolvedPath);
     if (!rootStat.isDirectory()) {
       return {
@@ -2970,17 +2939,10 @@ async function listWorkspaceEntries({ dirPath, sshHost } = {}) {
     for (const d of dirents) {
       if (d.name === '.DS_Store') continue;
       const fullPath = path.join(resolvedPath, d.name);
-      let isDir = d.isDirectory();
+      if (d.isSymbolicLink() || (!d.isFile() && !d.isDirectory())) continue;
+      const isDir = d.isDirectory();
       let size;
-      if (d.isSymbolicLink()) {
-        try {
-          const st = fs.statSync(fullPath);
-          isDir = st.isDirectory();
-          if (!isDir) size = st.size;
-        } catch {
-          isDir = false;
-        }
-      } else if (!isDir) {
+      if (!isDir) {
         try {
           size = fs.statSync(fullPath).size;
         } catch {
@@ -3016,9 +2978,12 @@ async function listWorkspaceEntries({ dirPath, sshHost } = {}) {
   }
 }
 
-async function readWorkspaceFilePreview({ filePath, sshHost } = {}) {
-  if (sshHost && String(sshHost).trim()) {
-    const remoteRes = await runRemoteExplorerPython(sshHost, 'read', filePath);
+async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
+  if (!workspacePath(filePath) || !workspacePath(rootPath)) {
+    return { ok: false, error: 'Select a workspace file.', content: '', truncated: false, isBinary: false, size: 0 };
+  }
+  if (sshHost != null) {
+    const remoteRes = await runRemoteExplorerPython(sshHost, 'read', filePath, rootPath);
     return {
       ok: Boolean(remoteRes.ok),
       error: remoteRes.error || null,
@@ -3029,26 +2994,16 @@ async function readWorkspaceFilePreview({ filePath, sshHost } = {}) {
     };
   }
 
-  const raw = String(filePath || '').trim();
-  if (!raw) {
-    return {
-      ok: false,
-      error: 'No file selected.',
-      content: '',
-      truncated: false,
-      isBinary: false,
-      size: 0,
-    };
-  }
-
-  const home = os.homedir();
-  const expanded =
-    raw === '~' ? home : raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw;
-  const resolved = path.resolve(expanded);
-
   let fd = null;
   try {
-    const st = fs.statSync(resolved);
+    const expand = p => p === '~' ? os.homedir() :
+      p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
+    if (fs.lstatSync(expand(filePath)).isSymbolicLink()) {
+      throw new Error('Symbolic links cannot be previewed.');
+    }
+    const resolved = resolveWorkspaceEntry(rootPath, filePath);
+    fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
     if (!st.isFile()) {
       return {
         ok: false,
@@ -3062,7 +3017,6 @@ async function readWorkspaceFilePreview({ filePath, sshHost } = {}) {
     const maxBytes = 65536;
     const readLen = Math.min(st.size, maxBytes);
     const buf = Buffer.alloc(readLen);
-    fd = fs.openSync(resolved, 'r');
     const bytesRead = fs.readSync(fd, buf, 0, readLen, 0);
     const slice = buf.subarray(0, bytesRead);
     const checkLen = Math.min(slice.length, 4096);
@@ -3094,7 +3048,7 @@ async function readWorkspaceFilePreview({ filePath, sshHost } = {}) {
   } catch (err) {
     return {
       ok: false,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactSensitiveText(err),
       content: '',
       truncated: false,
       isBinary: false,
@@ -3129,4 +3083,6 @@ module.exports = {
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,
+  sanitizeCliStderr,
+  REMOTE_EXPLORER_PYTHON_SCRIPT,
 };

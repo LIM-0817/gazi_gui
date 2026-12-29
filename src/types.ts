@@ -68,9 +68,17 @@ export interface ThreadNode {
   agentProvider?: LLMProvider;
   agentModelId?: string;
   agentEffort?: string;
-  cliSessions?: Record<string, { sessionId: string; lastTurnId: string }>;
+  cliSessions?: Record<string, CLISessionBinding>;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface CLISessionBinding {
+  sessionId: string;
+  lastTurnId: string;
+  // Legacy bindings without a context stamp are replayed via filtered history.
+  contextTurnIds?: string[];
+  workingDir?: string;
 }
 
 export interface ContextAttachment {
@@ -122,6 +130,7 @@ export interface ProviderSettings {
   cliWorkingDir: string;
   sshServers: SSHServer[];
   collapsedSpaces?: Record<string, boolean>;
+  approvedLocalEndpoints?: string[];
   systemPrompt: string;
 }
 

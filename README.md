@@ -9,12 +9,11 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.0-10B981?style=flat-square" alt="v0.2.0" />
+  <img src="https://img.shields.io/badge/Version-v0.2.1-10B981?style=flat-square" alt="v0.2.1" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
   <img src="https://img.shields.io/badge/React_Flow-v12-FF0072?style=flat-square" alt="React Flow v12" />
-  <img src="https://img.shields.io/badge/Local_LLM_%26_BYOK-Supported-38B865?style=flat-square" alt="Local LLM & BYOK" />
   <img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="AGPL-3.0 License" />
 </p>
 
@@ -43,14 +42,13 @@ Terminal coding agents (**Codex CLI**, **Claude Code**, **Antigravity CLI**) and
 | **Multi-Server Collaboration** | Copy-pasting outputs between terminals | **Multi-Agent Projects** — isolated agent zones on one 2D canvas with **Cross-Agent Squash-Merge** |
 | **Side Investigations** | Tangents pollute the active agent session | **Fork from any turn** into an isolated child branch (native CLI fork/resume) |
 | **Past CLI Sessions** | Trapped in terminal history | **`/resume` Session Picker** loads workspace CLI history into a branchable tree |
-| **Local & Cloud LLMs** | Separate apps for CLI agents vs API models | Supports **CLI Agents**, **Ollama / Local LLMs**, and **OpenAI / Anthropic / Gemini** |
 
 ---
 
 ## Architecture: Isolated Branching & Cross-Server Agent Merge
 
-1. **Within an Agent Zone**: Every branch only receives its exact **ancestor chain up to the fork point** (or native CLI `--fork-session` / `codex exec fork`). Sibling branches never leak into each other.
-2. **Across Bundled Server Agents (`Projects`)**: Each server agent operates in its own vertically partitioned zone on the 2D Canvas. When one agent finishes researching or profiling on Server A, **Squash-Merge** distills its findings and injects the summary directly into another agent's session on Server B (or `This computer`).
+1. **Within an Agent Zone**: GaziGUI constructs the transcript up to each fork point. Native CLI resume/fork requires a matching agent, host, workspace and visible history. Selected snippets, mid-stream snapshots and changed context use filtered replay when a full native fork would include extra history.
+2. **Across Bundled Server Agents (`Projects`)**: Each server agent operates in its own vertically partitioned zone on the 2D Canvas. When one agent finishes researching or profiling on Server A, **Squash-Merge** lets you review and edit the material sent to Server B (or `This computer`). For CLI branches it starts with a local extract of up to four recent replies. **Summarize with source agent** explicitly runs a fresh agent with its usual tool permissions. **Merge Only** saves the reviewed text to the destination for its next turn. **Merge & Send to Agent** also starts a follow-up immediately.
 
 ```mermaid
 flowchart TD
@@ -86,11 +84,11 @@ flowchart TD
 - **Herdr-Style `SPACES`**: Organize chats under **`This computer`** and remote servers imported directly from `~/.ssh/config`. Every chat displays its **`@ <workspace>`** folder badge on the right.
 - **Collapsible Workspace File Explorer**: Click the top-right folder-tree button (separated by a vertical divider to the right of the `Canvas | Chat` switcher) to open or collapse the right-hand **Explorer** panel:
   - Lazy-loads directory trees and file sizes on both **`This computer`** and **remote SSH servers**.
-  - Includes instant file filtering, quick workspace folder switching, one-click full-path copy, and an **inline read-only code preview pane** when clicking any source file.
+  - Includes instant file filtering, one-click full-path copy, and an **inline read-only code preview pane** when clicking any source file.
   - Automatically follows whichever server agent lane you select inside a Multi-Server Project.
 
 ### 3. Workspace `/resume` & Non-Destructive Deletion
-- **Same-Workspace `/resume`**: Type `/resume` in any CLI agent chat to list saved `Codex CLI`, `Claude Code`, or `Antigravity CLI` conversations from that exact server and `@ <workspace>`. Selecting a session imports its prior turns onto the canvas and attaches its native session ID so your next message resumes seamlessly.
+- **Same-Workspace `/resume`**: Type `/resume` in any CLI agent chat to list saved `Codex CLI`, `Claude Code`, or `Antigravity CLI` conversations from that exact server and `@ <workspace>`. Selecting a same-workspace session imports its prior turns and binds the session ID. Sessions from other folders are browse-only. Older GUI bindings without a verifiable history are replayed from the eligible transcript.
 - **Safe Local-Only Delete**: Deleting a chat or branch in GaziGUI shows a clear confirmation notice and **only removes the view from GaziGUI's local database**—your underlying CLI session files on disk (`~/.codex`, `~/.claude`, `~/.gemini/antigravity-cli`) remain untouched and resumable anytime.
 
 ### 4. Multi-Server `PROJECTS`
@@ -171,57 +169,37 @@ Toggle the right-hand **Explorer** drawer from the top-right toolbar button (sep
 
 ---
 
+## Scope and local data
+
+- Branches in GaziGUI intentionally isolate **conversation context** while operating directly on your chosen workspace folder (without creating separate Git worktrees or filesystem copies). Native CLI sessions reflect files and tool outputs in that workspace.
+- Only use trusted workspaces and SSH hosts. A folder picked in the desktop dialog is authorized immediately. Typed or restored folders require confirmation on first access per run. File preview is restricted to that root. The CLI itself uses its own security policy. Stopping an SSH run cannot guarantee termination of detached processes on the server.
+- Chats, attachments and imported messages are stored locally in IndexedDB. Muting removes a turn and dependent answers from future GUI context. It does not recall previously transmitted data. Check files for secrets before attaching them.
+- Stored credentials use Electron async `safeStorage` when available, bound strictly to the approved provider and normalized full Base URL (protocol, host, port, and path), and verified via read-back decryption before removing legacy `localStorage` entries. Native CLI coding agents use their own installed CLI authentication and configurations.
+- Official release artifacts are checked against `SHA256SUMS` and deep bundle code signatures (`codesign --verify --deep --strict`). Local/open-source builds use ad-hoc signing; public distribution outside local testing is recommended with Apple Developer ID signing and notarization.
+- GaziGUI handles its navigation and branch commands. Other command support depends on the installed CLI's noninteractive mode. Workspace skill discovery requires an authorized local folder. SSH session import and file previews require Python 3 on the remote host.
+
+## Development checks
+
+Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a desktop, `npm run test:desktop` starts Electron with a temporary profile, blocked outbound HTTP and a mock agent. This checks the renderer, preload, IPC and database initialization without connecting to your accounts.
+
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.0-arm64.dmg`** from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.1-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
-   - *(Since GaziGUI is an open-source app signed with a deep ad-hoc code signature rather than a paid Apple notarization certificate, macOS Gatekeeper may show a prompt on first launch. Open **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/GaziGUI.app` once in Terminal.)*
-4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, **Antigravity CLI**, a **Local LLM**, or your own API key.
-
----
-
-## Connecting a Local LLM
-
-Alongside CLI coding agents, GaziGUI connects to any OpenAI-compatible local inference server (**Ollama**, **LM Studio**, **vLLM**, **llama.cpp**) with zero API keys required.
-
-### 1. Local Ollama (Same Machine)
-
-```bash
-ollama pull qwen3:8b
-ollama serve
-```
-
-1. Open **Settings** (bottom-left sidebar) → select **OpenAI / Compatible**.
-2. Leave **API Key** blank and click **`Use local Ollama`** (`http://localhost:11434/v1`).
-3. Click **Done**, then start a chat with **Local LLM** and pick any installed model from the composer toggle.
-
-### 2. Remote GPU Server (via SSH Tunnel)
-
-If Ollama or vLLM runs on a remote Linux GPU box, forward its port over SSH:
-
-```bash
-ssh -N -L 11434:localhost:11434 user@your-server-ip
-```
-
-Keep the tunnel open and set **Base URL** in GaziGUI to `http://localhost:11434/v1`.
-
-### 3. Supported Local Endpoints
-
-| Server | Default Base URL |
-| :--- | :--- |
-| **Ollama** | `http://localhost:11434/v1` |
-| **LM Studio** | `http://localhost:1234/v1` |
-| **vLLM** | `http://localhost:8000/v1` |
-| **llama.cpp (`llama-server`)** | `http://localhost:8080/v1` |
-
-> **CORS tip (Ollama):** If models do not appear in the toggle, start Ollama with `OLLAMA_ORIGINS="*" ollama serve` (or add `Environment="OLLAMA_ORIGINS=*"` under `[Service]` in `sudo systemctl edit ollama.service` on Linux and restart Ollama).
+4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
 
 ---
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.0`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.0) — Coding-Agent-Native & Multi-Server Workspace *(Latest)*
+### [`v0.2.1`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.1) — Security & UI Refinement Patch *(Latest)*
+Hardened desktop security boundaries, credential handling, and UI polish across the coding-agent workspace:
+- **Streamlined Coding-Agent UI**: Simplified **Settings** exclusively around Themes, Local CLI Agents, and Remote SSH Servers; decluttered the **Workspace File Explorer** header; and removed redundant model sub-labels from **Multi-Server Project** zone cards on the 2D Canvas.
+- **Electron Sandbox, CSP & Workspace Hardening**: Enforces `sandbox: true` and main-frame IPC origin checks, blocks remote Markdown image auto-loading via `AgentMarkdown` and strict build CSP (`img-src 'self' data: blob:`), jails local and SSH Workspace File Explorer previews to regular non-symlink files inside approved roots, delivers CLI prompts strictly over `stdin`, and redacts sensitive tokens/keys from error logs.
+- **Safe Legacy Key Migration & Request Gating**: Migrates any legacy stored credentials to Electron async `safeStorage` with read-back verification before scrubbing `localStorage`, enforces full Base URL binding and HTTPS/loopback-only transport without redirects, and adds 46 automated security and context-isolation regression tests.
+
+### [`v0.2.0`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.0) — Coding-Agent-Native & Multi-Server Workspace
 Transformed GaziGUI from a BYOK chat client into a full multi-server visual workspace for CLI coding agents:
 - **Native CLI Coding Agent Integration**: Direct execution of **`Codex CLI` (`codex`)**, **`Claude Code` (`claude`)**, and **`Antigravity CLI` (`agy`)** with locked single-agent chats, real sub-model discovery, reasoning **Effort** selector (`Auto` / `Low` / `Medium` / `High` / `XHigh` / `Max`), automatic **`/` slash-command & workspace skill autocomplete**, and an in-app **CLI Sign-In** assistant.
 - **SSH `SPACES` (`~/.ssh/config`)**: Added Herdr-style Spaces separating **`This computer`** and remote SSH servers, complete with `@ <workspace>` directory badges and remote folder browsing.
@@ -257,13 +235,17 @@ gazi_gui/
 ├── docs/
 │   └── images/                        # Light & Dark showcase screenshots
 ├── electron/
-│   ├── main.cjs                       # Electron main process, IPC & native menu
+│   ├── main.cjs                       # Electron main process, sandboxed BrowserWindow & IPC guards
 │   ├── preload.cjs                    # Context-isolated desktop bridge
-│   ├── cliRunner.cjs                  # Local/SSH CLI streaming, auth, /resume & file explorer
+│   ├── desktopPolicy.cjs              # Main-frame IPC origin, external URL & workspace root policy
+│   ├── credentials.cjs                # Async safeStorage encryption, schema v2 & read-back verification
+│   ├── redact.cjs                     # Sensitive token, header & private-key log redaction
+│   ├── cliRunner.cjs                  # Stdin-only local/SSH CLI runner, auth, /resume & jailed explorer
 │   ├── sshConfig.cjs                  # ~/.ssh/config host alias parser
-│   └── afterSign.cjs                  # Deep ad-hoc macOS bundle signing & verification
+│   └── afterSign.cjs                  # Bundle signature inspection & deep ad-hoc verification
 └── src/
     ├── components/
+    │   ├── AgentMarkdown.tsx          # Safe GFM renderer blocking auto-loaded external images
     │   ├── CanvasView.tsx             # 2D Git swimlane & multi-agent zone canvas
     │   ├── FocusChatView.tsx          # Focus chat layout + split branch pane
     │   ├── GitBranchTreeSidebar.tsx   # Collapsible commit-style branch graph
@@ -278,13 +260,16 @@ gazi_gui/
     │   ├── SquashMergeModal.tsx       # Branch & cross-agent squash-merge modal
     │   └── DeleteConfirmModal.tsx     # Non-destructive deletion confirmation modal
     ├── llm/
+    │   ├── credentials.ts             # Endpoint binding, safe legacy migration & request approval gate
     │   └── streaming.ts               # Unified streaming (CLI agents, Local LLM, BYOK, Demo)
     ├── store/
-    │   ├── useAppStore.ts             # Zustand store, session bindings & navigation history
+    │   ├── useAppStore.ts             # Zustand store, draft settings & navigation history
     │   └── context.ts                 # Strict lineage context builder & merge inputs
     └── utils/
+        ├── attachments.ts             # Sensitive file exclusion, private-key scan & size caps
         ├── branchIdentity.ts          # Branch colors, labels & numbering
-        └── layout.ts                  # Multi-zone top-down Git swimlane auto-layout
+        ├── layout.ts                  # Multi-zone top-down Git swimlane auto-layout
+        └── redact.ts                  # Renderer error & diagnostic secret masking
 ```
 
 ---

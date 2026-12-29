@@ -35,6 +35,8 @@ export const AddSpaceModal: React.FC = () => {
     try {
       const hosts = await window.gaziDesktop.listSSHConfigHosts();
       setConfigHosts(hosts ?? []);
+    } catch {
+      setConfigHosts([]);
     } finally {
       setLoadingConfig(false);
     }
@@ -48,7 +50,7 @@ export const AddSpaceModal: React.FC = () => {
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !useAppStore.getState().cliLoginModalTarget) {
         e.preventDefault();
         setAddSpaceModalOpen(false);
       }

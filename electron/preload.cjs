@@ -6,24 +6,26 @@ const loginListeners = new Map();
 ipcRenderer.on('gazi:cli-event', (_event, payload) => {
   const cb = cliListeners.get(payload?.requestId);
   if (!cb) return;
-  cb(payload);
   if (payload.type === 'done' || payload.type === 'error' || payload.type === 'aborted') {
     cliListeners.delete(payload.requestId);
   }
+  cb(payload);
 });
 
 ipcRenderer.on('gazi:cli-login-event', (_event, payload) => {
   const cb = loginListeners.get(payload?.loginId);
   if (!cb) return;
-  cb(payload);
   if (payload.type === 'done' || payload.type === 'error') {
     loginListeners.delete(payload.loginId);
   }
+  cb(payload);
 });
 
 contextBridge.exposeInMainWorld('gaziDesktop', {
   isElectron: true,
   platform: process.platform,
+  loadCredentials: () => ipcRenderer.invoke('gazi:credentials-load'),
+  saveCredentials: (keys, opts) => ipcRenderer.invoke('gazi:credentials-save', keys, opts),
   setThemeSource: (mode) => {
     ipcRenderer.send('gazi:set-theme', mode);
   },
@@ -44,8 +46,14 @@ contextBridge.exposeInMainWorld('gaziDesktop', {
   loginCLIWithApiKey: (opts) => ipcRenderer.invoke('gazi:cli-login-apikey', opts),
   openCLILoginInTerminal: (opts) => ipcRenderer.invoke('gazi:cli-login-terminal', opts),
   startCLILogin: (opts, onEvent) => {
+    if (loginListeners.has(opts.loginId)) throw new Error('Request already running.');
     loginListeners.set(opts.loginId, onEvent);
-    ipcRenderer.send('gazi:cli-login-start', opts);
+    try {
+      ipcRenderer.send('gazi:cli-login-start', opts);
+    } catch (error) {
+      loginListeners.delete(opts.loginId);
+      throw error;
+    }
   },
   sendCLILoginInput: (loginId, input) => {
     ipcRenderer.send('gazi:cli-login-input', loginId, input);
@@ -55,8 +63,14 @@ contextBridge.exposeInMainWorld('gaziDesktop', {
     ipcRenderer.send('gazi:cli-login-abort', loginId);
   },
   startCLIStream: (opts, onEvent) => {
+    if (cliListeners.has(opts.requestId)) throw new Error('Request already running.');
     cliListeners.set(opts.requestId, onEvent);
-    ipcRenderer.send('gazi:cli-start', opts);
+    try {
+      ipcRenderer.send('gazi:cli-start', opts);
+    } catch (error) {
+      cliListeners.delete(opts.requestId);
+      throw error;
+    }
   },
   abortCLIStream: (requestId) => {
     cliListeners.delete(requestId);

@@ -2,6 +2,40 @@
 
 export type LocalCLIProviderId = 'codex-cli' | 'agy-cli' | 'claude-cli';
 
+export type APIKeyProviderId = 'openai' | 'anthropic' | 'gemini';
+
+export interface EndpointCredential {
+  provider: APIKeyProviderId;
+  baseUrl: string;
+  apiKey: string;
+  approvedAt: number;
+  schemaVersion: number;
+}
+
+export interface StoredCredentialBundle {
+  schemaVersion: 2;
+  credentials: EndpointCredential[];
+}
+
+export type CredentialLoadResult =
+  | { status: 'ok'; bundle: StoredCredentialBundle }
+  | { status: 'empty'; bundle: null }
+  | { status: 'unavailable'; bundle: null; error?: string }
+  | { status: 'corrupted'; bundle: null; error?: string };
+
+export type CredentialSaveResult =
+  | { status: 'saved' }
+  | { status: 'memory-only' }
+  | { status: 'unavailable'; error?: string }
+  | { status: 'failed'; error?: string };
+
+export type EndpointStatus =
+  | 'unconfigured'
+  | 'pending-approval'
+  | 'approved'
+  | 'invalid'
+  | 'blocked';
+
 export interface SlashCommandItem {
   command: string;
   description: string;
@@ -115,6 +149,11 @@ declare global {
     gaziDesktop?: {
       isElectron?: boolean;
       platform?: string;
+      loadCredentials: () => Promise<CredentialLoadResult>;
+      saveCredentials: (
+        bundle: StoredCredentialBundle,
+        opts?: { allowEmptyOverwrite?: boolean; overwriteCorrupted?: boolean }
+      ) => Promise<CredentialSaveResult>;
       setThemeSource?: (mode: 'light' | 'dark' | 'system') => void;
       openExternalUrl?: (url: string) => Promise<void>;
       detectCLIs?: () => Promise<Record<LocalCLIProviderId, LocalCLIInfo>>;
@@ -138,6 +177,7 @@ declare global {
       loadCLISessionTurns?: (opts: {
         provider: LocalCLIProviderId;
         sessionId: string;
+        cwd?: string;
         sshHost?: string;
       }) => Promise<{
         ok: boolean;
@@ -145,10 +185,12 @@ declare global {
         turns: ImportedCLITurn[];
       }>;
       listWorkspaceEntries?: (opts: {
+        rootPath: string;
         dirPath?: string;
         sshHost?: string;
       }) => Promise<WorkspaceEntriesResult>;
       readWorkspaceFilePreview?: (opts: {
+        rootPath: string;
         filePath: string;
         sshHost?: string;
       }) => Promise<WorkspaceFilePreviewResult>;

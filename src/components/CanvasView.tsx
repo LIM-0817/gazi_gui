@@ -43,7 +43,7 @@ import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchId
 
 const COL_STRIDE = 344;
 const FIRST_ROW_Y_SINGLE = 44;
-const FIRST_ROW_Y_MULTI = 96;
+const FIRST_ROW_Y_MULTI = 80;
 const ZONE_HEADER_Y = 12;
 const ZONE_GAP = 96;
 const ROW_STRIDE = 104;
@@ -920,9 +920,8 @@ export const CanvasView: React.FC = () => {
     ? threads.find((t) => t.id === contextMenu.threadId) ?? null
     : null;
   const menuThreadTurns = contextMenu ? turnsByThread.get(contextMenu.threadId) ?? [] : [];
-  const hasCompletedMenuTurns = menuThreadTurns.some(
-    (t) => t.status === 'done' && !t.excludedFromContext && Boolean(t.assistantResponse.trim())
-  );
+  const hasCompletedMenuTurns = !!menuThread &&
+    !!useAppStore.getState().buildContextReport(menuThread.id)?.effectiveTurns.some(item => !item.isInherited);
   const effectiveMenuTurnId =
     contextMenu?.turnId ?? menuThreadTurns[menuThreadTurns.length - 1]?.id ?? null;
   const menuTurnObj = effectiveMenuTurnId

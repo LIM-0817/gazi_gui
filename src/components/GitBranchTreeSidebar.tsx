@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
 import { getRootAncestorId, useAppStore } from '../store/useAppStore';
-import type { ThreadNode, Turn } from '../types';
+import type { Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
@@ -525,7 +525,8 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             {
               id: 'merge',
               label: rowMenu.row.lane === 0 && hasOtherAgentZones ? 'Squash merge to another agent' : 'Squash merge',
-              disabled: (rowMenu.row.lane === 0 && !hasOtherAgentZones) || rowMenu.row.isDraft,
+              disabled: (rowMenu.row.lane === 0 && !hasOtherAgentZones) ||
+                !buildContextReport(rowMenu.row.threadId)?.effectiveTurns.some(item => !item.isInherited),
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(rowMenu.row.threadId),
             },

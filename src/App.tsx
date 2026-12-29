@@ -68,19 +68,26 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
 
+      // Never switch the underlying agent while previewing, resuming or signing in.
+      if (mergeModalThreadId || renameBranchModalThreadId || isNewChatModalOpen ||
+          projectModalState || isAddSpaceModalOpen || cliLoginModalTarget ||
+          resumeModalTarget || deleteConfirmTarget) return;
+
       // ⌘K / Ctrl+K: Global Search
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (!isSettingsOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(!useAppStore.getState().isSearchOpen);
         return;
       }
 
       // ⌘,: Settings
-      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      if (!isSearchOpen && (e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         useAppStore.getState().setSettingsOpen(!useAppStore.getState().isSettingsOpen);
         return;
       }
+
+      if (isSearchOpen || isSettingsOpen) return;
 
       // ⌘[ / ⌘]: Back / Forward
       if (e.metaKey && !e.shiftKey && !e.altKey && e.key === '[') {
@@ -94,20 +101,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (
-        e.key === 'Escape' &&
-        viewMode === 'focus' &&
-        !isSettingsOpen &&
-        !isSearchOpen &&
-        !mergeModalThreadId &&
-        !renameBranchModalThreadId &&
-        !isNewChatModalOpen &&
-        !projectModalState &&
-        !isAddSpaceModalOpen &&
-        !cliLoginModalTarget &&
-        !resumeModalTarget &&
-        !deleteConfirmTarget
-      ) {
+      if (e.key === 'Escape' && viewMode === 'focus') {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
           (document.activeElement as HTMLElement).blur();
@@ -163,8 +157,8 @@ export const App: React.FC = () => {
       <NewChatModal />
       <ProjectModal />
       <AddSpaceModal />
-      <CLILoginModal />
-      <ResumeSessionModal />
+      {cliLoginModalTarget && <CLILoginModal key={JSON.stringify(cliLoginModalTarget)} />}
+      {resumeModalTarget && <ResumeSessionModal key={workspaceId} />}
       <DeleteConfirmModal />
       <SquashMergeModal key={mergeModalThreadId} />
       <RenameBranchModal />
