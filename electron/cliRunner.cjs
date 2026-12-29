@@ -4,6 +4,34 @@ const os = require('node:os');
 const path = require('node:path');
 
 const activeProcesses = new Map();
+const activeLoginProcesses = new Map();
+
+function stripAnsi(str) {
+  return String(str || '')
+    .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-_]/g, '');
+}
+
+function sanitizeCliStderr(raw) {
+  const clean = stripAnsi(raw);
+  const filteredLines = clean
+    .split(/\r?\n/)
+    .map((line) => line.trimEnd())
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return false;
+      if (/^\*\*\s*WARNING:/i.test(t)) return false;
+      if (/^\*\*.*post-quantum key exchange/i.test(t)) return false;
+      if (/store now, decrypt later/i.test(t)) return false;
+      if (/The server may need to be upgraded/i.test(t)) return false;
+      if (/https:\/\/openssh\.com\/pq\.html/i.test(t)) return false;
+      if (/^Reading additional input from stdin/i.test(t)) return false;
+      if (t === '**') return false;
+      return true;
+    });
+  return filteredLines.join('\n').trim();
+}
 
 const AGY_EFFORT_SUFFIX_RE = /-(none|low|medium|high|xhigh|max)$/i;
 
@@ -298,6 +326,45 @@ function scanLocalSlashCommands(provider, cwd) {
   return commands;
 }
 
+async function checkLocalAuth(provider, binPath) {
+  if (!binPath) return { loggedIn: false, detail: 'CLI not installed' };
+  if (provider === 'codex-cli') {
+    const res = await execQuick(binPath, ['login', 'status'], 5000);
+    const out = sanitizeCliStderr(`${res.stdout || ''}\n${res.stderr || ''}`);
+    const first = out.split(/\r?\n/)[0] || '';
+    const loggedIn = res.ok && !/not logged in/i.test(out);
+    return { loggedIn, detail: first || (loggedIn ? 'Logged in' : 'Not logged in') };
+  }
+  if (provider === 'agy-cli') {
+    const res = await execQuick(binPath, ['login', '--status'], 5000);
+    const out = sanitizeCliStderr(`${res.stdout || ''}\n${res.stderr || ''}`);
+    const first = out.split(/\r?\n/)[0] || '';
+    const loggedIn = res.ok && !/not signed in|not logged in/i.test(out);
+    return { loggedIn, detail: first || (loggedIn ? 'Signed in' : 'Not signed in') };
+  }
+  if (provider === 'claude-cli') {
+    const res = await execQuick(binPath, ['auth', 'status', '--json'], 5000);
+    const raw = (res.stdout || '').trim();
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const loggedIn = Boolean(parsed.loggedIn);
+        const detail = loggedIn
+          ? parsed.email
+            ? `${parsed.email} (${parsed.authMethod || 'claude'})`
+            : 'Logged in'
+          : 'Not logged in';
+        return { loggedIn, detail };
+      } catch {
+        // ignore JSON parse failure
+      }
+    }
+    return { loggedIn: res.ok, detail: res.ok ? 'Logged in' : 'Not logged in' };
+  }
+  return { loggedIn: true, detail: null };
+}
+
 async function detectCLIs() {
   const providers = [
     { id: 'codex-cli', bin: 'codex' },
@@ -317,13 +384,18 @@ async function detectCLIs() {
             available: false,
             path: null,
             version: null,
+            loggedIn: false,
+            authDetail: null,
             models: [],
             modelEfforts: {},
             slashCommands: [],
           },
         ];
       }
-      const verRes = await execQuick(binPath, ['--version'], 5000);
+      const [verRes, authRes] = await Promise.all([
+        execQuick(binPath, ['--version'], 5000),
+        checkLocalAuth(id, binPath),
+      ]);
       const version = (verRes.stdout || verRes.stderr).trim().split(/\r?\n/)[0] || 'installed';
 
       let models = ['default'];
@@ -355,6 +427,8 @@ async function detectCLIs() {
           available: true,
           path: binPath,
           version,
+          loggedIn: authRes.loggedIn,
+          authDetail: authRes.detail,
           models,
           modelEfforts,
           slashCommands,
@@ -396,6 +470,8 @@ async function detectRemoteCLIs(sshHost) {
     available: false,
     path: null,
     version: null,
+    loggedIn: false,
+    authDetail: null,
     models: [],
     modelEfforts: {},
     slashCommands: [],
@@ -423,8 +499,18 @@ async function detectRemoteCLIs(sshHost) {
     '    printf "BIN|%s||\\n" "$b";',
     '  fi;',
     'done;',
+    'if command -v codex >/dev/null 2>&1; then',
+    '  if ca=$(codex login status 2>&1); then cs=0; else cs=1; fi;',
+    '  printf "AUTH|codex|%s|%s\\n" "$cs" "$(printf "%s" "$ca" | head -n 1 | tr -d "\\r")";',
+    'fi;',
     'if command -v agy >/dev/null 2>&1; then',
+    '  if aa=$(agy login --status 2>&1); then as=0; else as=1; fi;',
+    '  printf "AUTH|agy|%s|%s\\n" "$as" "$(printf "%s" "$aa" | head -n 1 | tr -d "\\r")";',
     '  agy models 2>/dev/null | head -n 40 | while IFS= read -r line; do printf "AGYMODEL|%s\\n" "$line"; done;',
+    'fi;',
+    'if command -v claude >/dev/null 2>&1; then',
+    '  cja=$(claude auth status --json 2>/dev/null | tr -d "\\r\\n");',
+    '  printf "AUTHJSON|claude|%s\\n" "$cja";',
     'fi;',
     'for d in "$HOME/.claude/commands" "$HOME/.claude/skills" "$HOME/.codex/skills" "$HOME/.gemini/config/skills"; do',
     '  if [ -d "$d" ]; then',
@@ -438,14 +524,25 @@ async function detectRemoteCLIs(sshHost) {
 
   const res = await execQuick(
     'ssh',
-    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', host, `bash -lc ${shellQuote(probeScript)}`],
+    [
+      '-n',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=8',
+      '--',
+      host,
+      `bash -lc ${shellQuote(probeScript)}`,
+    ],
     15000
   );
 
   if (!res.ok) {
     return {
       ok: false,
-      error: (res.stderr || res.stdout || 'SSH connection failed').trim().slice(0, 260),
+      error: (sanitizeCliStderr(res.stderr || res.stdout) || 'SSH connection failed').slice(0, 260),
       clis: empty,
     };
   }
@@ -483,6 +580,8 @@ async function detectRemoteCLIs(sshHost) {
         available: true,
         path: binPath,
         version: version || 'installed',
+        loggedIn: true,
+        authDetail: null,
         models: id === 'claude-cli' ? ['default', 'sonnet', 'opus', 'haiku'] : ['default'],
         modelEfforts:
           id === 'claude-cli'
@@ -495,6 +594,32 @@ async function detectRemoteCLIs(sshHost) {
             : { default: ['low', 'medium', 'high', 'xhigh'] },
         slashCommands: [...(BUILTIN_SLASH_COMMANDS[id] || [])],
       };
+    } else if (line.startsWith('AUTH|')) {
+      const [, bin, statusStr, detailRaw] = line.split('|');
+      const id = mapBinToId[bin];
+      if (!id || !result[id]?.available) continue;
+      const detail = sanitizeCliStderr(detailRaw || '');
+      const ok = statusStr === '0' && !/not logged in|not signed in/i.test(detail);
+      result[id].loggedIn = ok;
+      result[id].authDetail = detail || (ok ? 'Logged in' : 'Not logged in');
+    } else if (line.startsWith('AUTHJSON|claude|')) {
+      if (!result['claude-cli']?.available) continue;
+      const rawJson = line.slice('AUTHJSON|claude|'.length).trim();
+      const jsonMatch = rawJson.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        try {
+          const parsed = JSON.parse(jsonMatch[0]);
+          const ok = Boolean(parsed.loggedIn);
+          result['claude-cli'].loggedIn = ok;
+          result['claude-cli'].authDetail = ok
+            ? parsed.email
+              ? `${parsed.email} (${parsed.authMethod || 'claude'})`
+              : 'Logged in'
+            : 'Not logged in';
+        } catch {
+          // ignore
+        }
+      }
     } else if (line.startsWith('AGYMODEL|')) {
       const rest = line.slice('AGYMODEL|'.length).trim();
       if (!rest || rest.startsWith('Fetching')) continue;
@@ -560,14 +685,25 @@ async function listRemoteDirs(sshHost, dirPath = '~') {
 
   const res = await execQuick(
     'ssh',
-    ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', '--', host, `bash -lc ${shellQuote(script)}`],
+    [
+      '-n',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=8',
+      '--',
+      host,
+      `bash -lc ${shellQuote(script)}`,
+    ],
     10000
   );
 
   if (!res.ok) {
     return {
       ok: false,
-      error: (res.stderr || 'Unable to list remote directory').trim().slice(0, 200),
+      error: (sanitizeCliStderr(res.stderr) || 'Unable to list remote directory').slice(0, 200),
       currentDir: target,
       dirs: [],
     };
@@ -678,8 +814,11 @@ function buildRemoteSpawnSpec(opts) {
   return {
     binPath: 'ssh',
     args: [
+      '-n',
       '-o',
       'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
       '-o',
       'ConnectTimeout=10',
       '-o',
@@ -877,7 +1016,8 @@ function startCLIStream(opts, sendEvent) {
     }
 
     if (code !== 0 && !emittedText.trim()) {
-      const detail = stderrText.trim().slice(0, 320) || `Process exited with code ${code}`;
+      const cleanedStderr = sanitizeCliStderr(stderrText);
+      const detail = cleanedStderr.slice(0, 360) || `Process exited with code ${code}`;
       sendEvent({ type: 'error', message: detail });
       return;
     }
@@ -906,9 +1046,365 @@ function abortCLIStream(requestId) {
   }
 }
 
+async function checkCLIAuth(provider, sshHost) {
+  const binMap = { 'codex-cli': 'codex', 'agy-cli': 'agy', 'claude-cli': 'claude' };
+  const bin = binMap[provider];
+  if (!bin) return { loggedIn: false, detail: 'Unknown CLI provider' };
+
+  if (!sshHost || !String(sshHost).trim()) {
+    const binPath = resolveBinary(bin);
+    return checkLocalAuth(provider, binPath);
+  }
+
+  let host;
+  try {
+    host = validateSshHost(sshHost);
+  } catch (err) {
+    return { loggedIn: false, detail: err.message };
+  }
+
+  const script =
+    provider === 'codex-cli'
+      ? `${REMOTE_PATH_PREFIX}codex login status`
+      : provider === 'agy-cli'
+      ? `${REMOTE_PATH_PREFIX}agy login --status`
+      : `${REMOTE_PATH_PREFIX}claude auth status --json`;
+
+  const res = await execQuick(
+    'ssh',
+    [
+      '-n',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=8',
+      '--',
+      host,
+      `bash -lc ${shellQuote(script)}`,
+    ],
+    10000
+  );
+
+  if (provider === 'claude-cli') {
+    const jsonMatch = (res.stdout || '').match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      try {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const loggedIn = Boolean(parsed.loggedIn);
+        return {
+          loggedIn,
+          detail: loggedIn
+            ? parsed.email
+              ? `${parsed.email} (${parsed.authMethod || 'claude'})`
+              : 'Logged in'
+            : 'Not logged in',
+        };
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  const out = sanitizeCliStderr(`${res.stdout || ''}\n${res.stderr || ''}`);
+  const first = out.split(/\r?\n/)[0] || '';
+  const loggedIn = res.ok && !/not logged in|not signed in/i.test(out);
+  return { loggedIn, detail: first || (loggedIn ? 'Logged in' : 'Not logged in') };
+}
+
+function loginCLIWithApiKey({ provider, sshHost, apiKey }) {
+  return new Promise((resolve) => {
+    const cleanKey = String(apiKey || '').trim();
+    if (!cleanKey) {
+      resolve({ ok: false, message: 'API key is empty.' });
+      return;
+    }
+    if (provider !== 'codex-cli') {
+      resolve({ ok: false, message: 'Direct API key pipe is only supported by Codex CLI.' });
+      return;
+    }
+
+    let child;
+    if (sshHost && String(sshHost).trim()) {
+      let host;
+      try {
+        host = validateSshHost(sshHost);
+      } catch (err) {
+        resolve({ ok: false, message: err.message });
+        return;
+      }
+      child = spawn(
+        'ssh',
+        [
+          '-o',
+          'BatchMode=yes',
+          '-o',
+          'LogLevel=ERROR',
+          '-o',
+          'ConnectTimeout=10',
+          '--',
+          host,
+          `bash -lc ${shellQuote(`${REMOTE_PATH_PREFIX}codex login --with-api-key`)}`,
+        ],
+        { cwd: os.homedir(), env: buildCliEnv(), stdio: ['pipe', 'pipe', 'pipe'] }
+      );
+    } else {
+      const binPath = resolveBinary('codex');
+      if (!binPath) {
+        resolve({ ok: false, message: 'codex CLI not found in PATH.' });
+        return;
+      }
+      child = spawn(binPath, ['login', '--with-api-key'], {
+        cwd: os.homedir(),
+        env: buildCliEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    }
+
+    let output = '';
+    child.stdout.on('data', (d) => {
+      output += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => {
+      output += d.toString('utf8');
+    });
+    child.on('error', (err) => {
+      resolve({ ok: false, message: err.message });
+    });
+    child.on('close', (code) => {
+      const clean = sanitizeCliStderr(output);
+      if (code === 0) {
+        resolve({ ok: true, message: clean || 'Logged in with API key.' });
+      } else {
+        resolve({ ok: false, message: clean || `Login exited with code ${code}` });
+      }
+    });
+
+    child.stdin.write(`${cleanKey}\n`);
+    child.stdin.end();
+  });
+}
+
+function openCLILoginInTerminal({ provider, sshHost }) {
+  return new Promise((resolve) => {
+    const isRemote = Boolean(sshHost && String(sshHost).trim());
+    let loginCmd;
+    if (provider === 'codex-cli') {
+      loginCmd = isRemote ? 'codex login --device-auth' : 'codex login';
+    } else if (provider === 'agy-cli') {
+      loginCmd = isRemote ? 'agy login --no-browser' : 'agy login';
+    } else {
+      loginCmd = 'claude auth login';
+    }
+
+    let terminalScript;
+    if (isRemote) {
+      let host;
+      try {
+        host = validateSshHost(sshHost);
+      } catch (err) {
+        resolve({ ok: false, error: err.message });
+        return;
+      }
+      const remoteInner = `${REMOTE_PATH_PREFIX}${loginCmd}`;
+      terminalScript = `ssh -t -o LogLevel=ERROR ${shellQuote(host)} ${shellQuote(remoteInner)}`;
+    } else {
+      terminalScript = `${REMOTE_PATH_PREFIX}${loginCmd}`;
+    }
+
+    if (process.platform === 'darwin') {
+      const escaped = terminalScript.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+      execFile(
+        'osascript',
+        [
+          '-e',
+          'tell application "Terminal" to activate',
+          '-e',
+          `tell application "Terminal" to do script "${escaped}"`,
+        ],
+        (err) => {
+          if (err) {
+            resolve({ ok: false, error: err.message });
+          } else {
+            resolve({ ok: true });
+          }
+        }
+      );
+      return;
+    }
+
+    resolve({ ok: false, error: 'Terminal auto-launch is supported on macOS.' });
+  });
+}
+
+function extractUrlAndCode(cleanText) {
+  let url;
+  const urlMatches = cleanText.match(/https?:\/\/[^\s"'<>)\]]+/g) || [];
+  for (const candidate of urlMatches) {
+    const trimmed = candidate.replace(/[.,;:]+$/, '');
+    if (!trimmed.includes('openssh.com/pq.html')) {
+      url = trimmed;
+      break;
+    }
+  }
+  let deviceCode;
+  const codeMatch = cleanText.match(/\b([A-Z0-9]{4}-[A-Z0-9]{4,5})\b/);
+  if (codeMatch) {
+    deviceCode = codeMatch[1];
+  }
+  return { url, deviceCode };
+}
+
+function startCLILogin(opts, sendEvent) {
+  const { loginId, provider, sshHost, mode } = opts;
+  const isRemote = Boolean(sshHost && String(sshHost).trim());
+
+  let binPath;
+  let args;
+
+  try {
+    if (isRemote) {
+      const host = validateSshHost(sshHost);
+      const remoteLoginCmd =
+        provider === 'codex-cli'
+          ? 'codex login --device-auth'
+          : provider === 'agy-cli'
+          ? 'agy login --no-browser'
+          : 'claude auth login';
+      binPath = 'ssh';
+      args = [
+        '-tt',
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'LogLevel=ERROR',
+        '-o',
+        'ConnectTimeout=10',
+        '-o',
+        'ServerAliveInterval=15',
+        '--',
+        host,
+        `bash -lc ${shellQuote(`${REMOTE_PATH_PREFIX}${remoteLoginCmd}`)}`,
+      ];
+    } else {
+      const binName =
+        provider === 'codex-cli' ? 'codex' : provider === 'agy-cli' ? 'agy' : 'claude';
+      binPath = resolveBinary(binName);
+      if (!binPath) {
+        sendEvent({ type: 'error', message: `${binName} CLI was not found in PATH.` });
+        return;
+      }
+      if (provider === 'codex-cli') {
+        args = mode === 'device' ? ['login', '--device-auth'] : ['login'];
+      } else if (provider === 'agy-cli') {
+        args = mode === 'device' ? ['login', '--no-browser'] : ['login'];
+      } else {
+        args = ['auth', 'login'];
+      }
+    }
+  } catch (err) {
+    sendEvent({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+    return;
+  }
+
+  const child = spawn(binPath, args, {
+    cwd: os.homedir(),
+    env: buildCliEnv(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+
+  activeLoginProcesses.set(loginId, child);
+  let accumulatedClean = '';
+  let finished = false;
+
+  const handleChunk = (buf) => {
+    const rawStr = buf.toString('utf8');
+    const cleanChunk = stripAnsi(rawStr)
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n');
+    const filtered = cleanChunk
+      .split('\n')
+      .filter((line) => {
+        const t = line.trim();
+        if (/^\*\*\s*WARNING:/i.test(t)) return false;
+        if (/post-quantum key exchange/i.test(t)) return false;
+        if (/store now, decrypt later/i.test(t)) return false;
+        if (/The server may need to be upgraded/i.test(t)) return false;
+        if (/https:\/\/openssh\.com\/pq\.html/i.test(t)) return false;
+        return true;
+      })
+      .join('\n');
+
+    if (!filtered) return;
+    accumulatedClean += filtered;
+    const { url, deviceCode } = extractUrlAndCode(accumulatedClean);
+    sendEvent({
+      type: 'output',
+      text: filtered,
+      ...(url ? { url } : {}),
+      ...(deviceCode ? { deviceCode } : {}),
+    });
+  };
+
+  child.stdout.on('data', handleChunk);
+  child.stderr.on('data', handleChunk);
+
+  child.on('error', (err) => {
+    if (finished) return;
+    finished = true;
+    activeLoginProcesses.delete(loginId);
+    sendEvent({ type: 'error', message: err.message });
+  });
+
+  child.on('close', async (code) => {
+    if (finished) return;
+    finished = true;
+    activeLoginProcesses.delete(loginId);
+    const authRes = await checkCLIAuth(provider, sshHost);
+    if (authRes.loggedIn || code === 0) {
+      sendEvent({
+        type: 'done',
+        ok: true,
+        message: authRes.detail || 'Authentication completed',
+      });
+    } else {
+      sendEvent({
+        type: 'done',
+        ok: false,
+        message: authRes.detail || `Login exited with code ${code ?? 1}`,
+      });
+    }
+  });
+}
+
+function sendCLILoginInput(loginId, input) {
+  const child = activeLoginProcesses.get(loginId);
+  if (!child || !child.stdin || child.stdin.destroyed) return;
+  try {
+    child.stdin.write(`${String(input || '')}\n`);
+  } catch {
+    // ignore
+  }
+}
+
+function abortCLILogin(loginId) {
+  const child = activeLoginProcesses.get(loginId);
+  if (!child) return;
+  activeLoginProcesses.delete(loginId);
+  try {
+    child.kill('SIGTERM');
+  } catch {
+    // ignore
+  }
+}
+
 function abortAllCLIStreams() {
   for (const requestId of Array.from(activeProcesses.keys())) {
     abortCLIStream(requestId);
+  }
+  for (const loginId of Array.from(activeLoginProcesses.keys())) {
+    abortCLILogin(loginId);
   }
 }
 
@@ -917,6 +1413,12 @@ module.exports = {
   detectRemoteCLIs,
   listRemoteDirs,
   scanLocalSlashCommands,
+  checkCLIAuth,
+  loginCLIWithApiKey,
+  openCLILoginInTerminal,
+  startCLILogin,
+  sendCLILoginInput,
+  abortCLILogin,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,

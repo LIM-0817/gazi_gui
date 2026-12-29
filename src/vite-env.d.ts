@@ -12,6 +12,8 @@ export interface LocalCLIInfo {
   available: boolean;
   path: string | null;
   version: string | null;
+  loggedIn?: boolean;
+  authDetail?: string | null;
   models: string[];
   modelEfforts?: Record<string, string[]>;
   slashCommands?: SlashCommandItem[];
@@ -57,12 +59,25 @@ export type LocalCLIStreamEvent =
   | { requestId: string; type: 'aborted' }
   | { requestId: string; type: 'error'; message: string };
 
+export interface CLILoginStreamRequest {
+  loginId: string;
+  provider: LocalCLIProviderId;
+  sshHost?: string;
+  mode?: 'default' | 'device';
+}
+
+export type CLILoginStreamEvent =
+  | { loginId: string; type: 'output'; text: string; url?: string; deviceCode?: string }
+  | { loginId: string; type: 'done'; ok: boolean; message?: string }
+  | { loginId: string; type: 'error'; message: string };
+
 declare global {
   interface Window {
     gaziDesktop?: {
       isElectron?: boolean;
       platform?: string;
       setThemeSource?: (mode: 'light' | 'dark' | 'system') => void;
+      openExternalUrl?: (url: string) => Promise<void>;
       detectCLIs?: () => Promise<Record<LocalCLIProviderId, LocalCLIInfo>>;
       listSSHConfigHosts?: () => Promise<SSHConfigHostEntry[]>;
       detectRemoteCLIs?: (sshHost: string) => Promise<RemoteCLIDetectResult>;
@@ -72,6 +87,25 @@ declare global {
         cwd?: string
       ) => Promise<SlashCommandItem[]>;
       pickFolder?: () => Promise<string | null>;
+      checkCLIAuth?: (
+        provider: LocalCLIProviderId,
+        sshHost?: string
+      ) => Promise<{ loggedIn: boolean; detail: string | null }>;
+      loginCLIWithApiKey?: (opts: {
+        provider: LocalCLIProviderId;
+        sshHost?: string;
+        apiKey: string;
+      }) => Promise<{ ok: boolean; message: string }>;
+      openCLILoginInTerminal?: (opts: {
+        provider: LocalCLIProviderId;
+        sshHost?: string;
+      }) => Promise<{ ok: boolean; error?: string }>;
+      startCLILogin?: (
+        opts: CLILoginStreamRequest,
+        onEvent: (event: CLILoginStreamEvent) => void
+      ) => void;
+      sendCLILoginInput?: (loginId: string, input: string) => void;
+      abortCLILogin?: (loginId: string) => void;
       startCLIStream?: (
         opts: LocalCLIStreamRequest,
         onEvent: (event: LocalCLIStreamEvent) => void

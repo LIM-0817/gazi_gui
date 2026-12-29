@@ -5,6 +5,12 @@ const {
   detectRemoteCLIs,
   listRemoteDirs,
   scanLocalSlashCommands,
+  checkCLIAuth,
+  loginCLIWithApiKey,
+  openCLILoginInTerminal,
+  startCLILogin,
+  sendCLILoginInput,
+  abortCLILogin,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,
@@ -129,6 +135,12 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('gazi:open-external', async (_event, url) => {
+    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
+      await shell.openExternal(url);
+    }
+  });
+
   ipcMain.handle('gazi:cli-detect', async () => {
     return detectCLIs();
   });
@@ -156,6 +168,36 @@ app.whenReady().then(() => {
     });
     if (result.canceled || !result.filePaths.length) return null;
     return result.filePaths[0];
+  });
+
+  ipcMain.handle('gazi:cli-check-auth', async (_event, provider, sshHost) => {
+    return checkCLIAuth(provider, sshHost);
+  });
+
+  ipcMain.handle('gazi:cli-login-apikey', async (_event, opts) => {
+    return loginCLIWithApiKey(opts || {});
+  });
+
+  ipcMain.handle('gazi:cli-login-terminal', async (_event, opts) => {
+    return openCLILoginInTerminal(opts || {});
+  });
+
+  ipcMain.on('gazi:cli-login-start', (event, opts) => {
+    const loginId = opts?.loginId;
+    if (!loginId) return;
+    startCLILogin(opts, (payload) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('gazi:cli-login-event', { loginId, ...payload });
+      }
+    });
+  });
+
+  ipcMain.on('gazi:cli-login-input', (_event, loginId, input) => {
+    if (loginId) sendCLILoginInput(loginId, input);
+  });
+
+  ipcMain.on('gazi:cli-login-abort', (_event, loginId) => {
+    if (loginId) abortCLILogin(loginId);
   });
 
   ipcMain.on('gazi:cli-start', (event, opts) => {

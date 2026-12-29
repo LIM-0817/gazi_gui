@@ -344,11 +344,7 @@ export const RootSidebar: React.FC = () => {
                       ) : (
                         <Laptop className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
                       )}
-                      <span
-                        className={`text-[12.5px] font-medium truncate ${
-                          space.sshHost ? 'font-mono' : ''
-                        }`}
-                      >
+                      <span className="text-[12.5px] font-medium truncate">
                         {space.label}
                       </span>
                       {remoteMeta?.loading && (

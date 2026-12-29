@@ -20,6 +20,7 @@ export const AddSpaceModal: React.FC = () => {
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
 
@@ -148,7 +149,7 @@ export const AddSpaceModal: React.FC = () => {
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <span className="text-xs font-semibold font-mono text-ink truncate">
+                              <span className="text-xs font-semibold text-ink truncate">
                                 {host.alias}
                               </span>
                               {targetSummary && (
@@ -170,19 +171,34 @@ export const AddSpaceModal: React.FC = () => {
                                     {status.error}
                                   </span>
                                 ) : detectedClis.length > 0 ? (
-                                  detectedClis.map((c) => (
-                                    <span
-                                      key={c.id}
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface border border-sage-hairline text-[10px] text-ink"
-                                    >
-                                      <ModelBrandIcon
-                                        provider={c.id}
-                                        modelId="default"
-                                        className="w-2.5 h-2.5"
-                                      />
-                                      <span>{c.command}</span>
-                                    </span>
-                                  ))
+                                  detectedClis.map((c) => {
+                                    const cliLoggedIn = status?.clis?.[c.id]?.loggedIn !== false;
+                                    return (
+                                      <button
+                                        key={c.id}
+                                        type="button"
+                                        onClick={() => openCLILoginModal(c.id, host.alias)}
+                                        title={
+                                          cliLoggedIn
+                                            ? status?.clis?.[c.id]?.authDetail || 'Signed in'
+                                            : `Sign in to ${c.command} on ${host.alias}`
+                                        }
+                                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] transition-colors ${
+                                          cliLoggedIn
+                                            ? 'bg-surface border-sage-hairline text-ink hover:bg-sage-surface'
+                                            : 'bg-danger-surface border-danger/35 text-danger font-medium hover:opacity-90'
+                                        }`}
+                                      >
+                                        <ModelBrandIcon
+                                          provider={c.id}
+                                          modelId="default"
+                                          className="w-2.5 h-2.5"
+                                        />
+                                        <span>{c.command}</span>
+                                        {!cliLoggedIn && <span>· Sign in</span>}
+                                      </button>
+                                    );
+                                  })
                                 ) : (
                                   <span className="text-[10px] text-muted">Added to Spaces</span>
                                 )}
@@ -263,7 +279,7 @@ export const AddSpaceModal: React.FC = () => {
                         >
                           <div className="flex items-center gap-2 min-w-0">
                             <Check className="w-3.5 h-3.5 text-leaf-green shrink-0" />
-                            <span className="text-xs font-mono font-semibold text-ink truncate">
+                            <span className="text-xs font-semibold text-ink truncate">
                               {srv.alias}
                             </span>
                           </div>

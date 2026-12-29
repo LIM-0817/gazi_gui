@@ -8,6 +8,7 @@ import {
   Gauge,
   KeyRound,
   Loader2,
+  LogIn,
   Plus,
   RefreshCw,
   Slash,
@@ -19,7 +20,6 @@ import type { SlashCommandItem } from '../vite-env';
 import { isIMEComposing } from '../utils/ime';
 import { useAppStore } from '../store/useAppStore';
 import {
-  CLI_PROVIDERS,
   isCLIProvider,
   isLocalOpenAIEndpoint,
   isProviderConfigured,
@@ -240,8 +240,11 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const viewMode = useAppStore((s) => s.viewMode);
 
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const updateWorkspaceModel = useAppStore((s) => s.updateWorkspaceModel);
+  const updateWorkspaceEffort = useAppStore((s) => s.updateWorkspaceEffort);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
   const setViewMode = useAppStore((s) => s.setViewMode);
   const refreshAvailableModels = useAppStore((s) => s.refreshAvailableModels);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
@@ -278,72 +281,35 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     return modelId;
   };
 
-  const configuredModelGroups = useMemo(() => {
-    const groups: Array<{ provider: LLMProvider; label: string; models: string[] }> = [];
+  // Enforce 1 Chat = 1 Locked Agent
+  const lockedProvider: LLMProvider = activeWs?.defaultProvider ?? settings.activeProvider;
 
-    for (const cliProvider of CLI_PROVIDERS) {
-      if (!isProviderConfigured(cliProvider, settings, effectiveCliStatus)) continue;
-      const detectedModels = effectiveCliStatus?.[cliProvider]?.models ?? providerModels[cliProvider];
-      const baseList =
-        detectedModels && detectedModels.length > 0
-          ? detectedModels
-          : PROVIDER_MODELS[cliProvider].models;
-      groups.push({
-        provider: cliProvider,
-        label: activeSshHost
-          ? `${PROVIDER_MODELS[cliProvider].label} · ${activeSshHost}`
-          : PROVIDER_MODELS[cliProvider].label,
-        models: baseList,
-      });
-    }
-
-    const remoteProviders: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
-    for (const provider of remoteProviders) {
-      if (!isProviderConfigured(provider, settings)) continue;
-      const fetched = providerModels[provider];
-
-      if (provider === 'openai' && isLocalOpenAIEndpoint(settings)) {
-        if (!fetched || fetched.length === 0) continue;
-        groups.push({
-          provider,
-          label: 'Local LLM',
-          models: fetched,
-        });
-        continue;
-      }
-
-      const baseList = fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[provider].models;
-      const currentSaved =
-        provider === 'openai'
-          ? settings.openaiModel.trim()
-          : provider === 'anthropic'
-          ? settings.anthropicModel.trim()
-          : settings.geminiModel.trim();
-      const merged =
-        currentSaved && !baseList.includes(currentSaved) && currentSaved !== 'llama3.2'
-          ? [currentSaved, ...baseList]
-          : baseList;
-      groups.push({
-        provider,
-        label: PROVIDER_MODELS[provider].label,
-        models: merged,
-      });
-    }
-    return groups;
-  }, [settings, providerModels, effectiveCliStatus, activeSshHost]);
-
-  const isActiveLocalReachable =
-    settings.activeProvider !== 'openai' ||
+  const isLockedLocalReachable =
+    lockedProvider !== 'openai' ||
     !isLocalOpenAIEndpoint(settings) ||
     Boolean(providerModels.openai && providerModels.openai.length > 0);
 
   const effectiveProvider: LLMProvider =
-    isProviderConfigured(settings.activeProvider, settings, effectiveCliStatus) &&
-    isActiveLocalReachable
-      ? settings.activeProvider
-      : 'demo';
+    isProviderConfigured(lockedProvider, settings, effectiveCliStatus) &&
+    isLockedLocalReachable
+      ? lockedProvider
+      : lockedProvider;
+
+  const activeAgentLabel = useMemo(() => {
+    if (effectiveProvider === 'openai' && isLocalOpenAIEndpoint(settings)) {
+      return 'Local LLM';
+    }
+    const base = PROVIDER_MODELS[effectiveProvider].label;
+    if (activeSshHost && isCLIProvider(effectiveProvider)) {
+      return `${base} · ${activeSshHost}`;
+    }
+    return base;
+  }, [effectiveProvider, settings, activeSshHost]);
 
   const activeRawModelId = useMemo(() => {
+    if (activeWs?.defaultProvider === effectiveProvider && activeWs?.defaultModelId) {
+      return activeWs.defaultModelId;
+    }
     if (effectiveProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
     if (effectiveProvider === 'anthropic') {
       return settings.anthropicModel || 'claude-sonnet-4-20250514';
@@ -352,13 +318,42 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     if (effectiveProvider === 'codex-cli') return settings.codexCliModel || 'default';
     if (effectiveProvider === 'agy-cli') return settings.agyCliModel || 'default';
     if (effectiveProvider === 'claude-cli') return settings.claudeCliModel || 'default';
-    return 'Demo';
-  }, [effectiveProvider, settings]);
+    return 'context-isolation-simulator';
+  }, [activeWs?.defaultProvider, activeWs?.defaultModelId, effectiveProvider, settings]);
 
-  const activeModelDisplay = useMemo(
-    () => formatModelLabel(effectiveProvider, activeRawModelId),
-    [effectiveProvider, activeRawModelId]
-  );
+  const singleAgentModels = useMemo(() => {
+    if (isCLIProvider(effectiveProvider)) {
+      const detected = effectiveCliStatus?.[effectiveProvider]?.models ?? providerModels[effectiveProvider];
+      const base =
+        detected && detected.length > 0
+          ? detected
+          : PROVIDER_MODELS[effectiveProvider].models;
+      return activeRawModelId && !base.includes(activeRawModelId)
+        ? [activeRawModelId, ...base]
+        : base;
+    }
+    if (effectiveProvider === 'demo') {
+      return PROVIDER_MODELS.demo.models;
+    }
+    const fetched = providerModels[effectiveProvider];
+    if (effectiveProvider === 'openai' && isLocalOpenAIEndpoint(settings)) {
+      return fetched && fetched.length > 0 ? fetched : activeRawModelId ? [activeRawModelId] : [];
+    }
+    const base = fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[effectiveProvider].models;
+    return activeRawModelId && !base.includes(activeRawModelId) && activeRawModelId !== 'llama3.2'
+      ? [activeRawModelId, ...base]
+      : base;
+  }, [effectiveProvider, effectiveCliStatus, providerModels, settings, activeRawModelId]);
+
+  const activeModelDisplay = useMemo(() => {
+    if (effectiveProvider === 'demo') return 'Demo';
+    return formatModelLabel(effectiveProvider, activeRawModelId);
+  }, [effectiveProvider, activeRawModelId]);
+
+  const needsCliLogin =
+    isCLIProvider(effectiveProvider) &&
+    Boolean(effectiveCliStatus?.[effectiveProvider]?.available) &&
+    effectiveCliStatus?.[effectiveProvider]?.loggedIn === false;
 
   // Supported reasoning effort levels for the active provider & model
   const supportedEfforts = useMemo(() => {
@@ -373,10 +368,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [effectiveProvider, activeRawModelId, effectiveCliStatus]);
 
   const activeEffort = useMemo(() => {
-    const saved = settings.reasoningEffort || 'default';
+    const saved = activeWs?.defaultEffort || settings.reasoningEffort || 'default';
     if (saved === 'default') return 'default';
     return supportedEfforts.includes(saved) ? saved : 'default';
-  }, [settings.reasoningEffort, supportedEfforts]);
+  }, [activeWs?.defaultEffort, settings.reasoningEffort, supportedEfforts]);
 
   // Load workspace-scoped slash commands/skills for local CLI workspaces
   useEffect(() => {
@@ -575,28 +570,32 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     setIsBranchPickerOpen(false);
   };
 
-  const handleSelectModel = (provider: LLMProvider, modelId: string) => {
-    if (provider === 'openai') {
-      updateSettings({ activeProvider: 'openai', openaiModel: modelId });
-    } else if (provider === 'anthropic') {
-      updateSettings({ activeProvider: 'anthropic', anthropicModel: modelId });
-    } else if (provider === 'gemini') {
-      updateSettings({ activeProvider: 'gemini', geminiModel: modelId });
-    } else if (provider === 'codex-cli') {
-      updateSettings({ activeProvider: 'codex-cli', codexCliModel: modelId });
-    } else if (provider === 'agy-cli') {
-      updateSettings({ activeProvider: 'agy-cli', agyCliModel: modelId });
-    } else if (provider === 'claude-cli') {
-      updateSettings({ activeProvider: 'claude-cli', claudeCliModel: modelId });
-    } else {
-      updateSettings({ activeProvider: 'demo' });
+  const handleSelectModel = (modelId: string) => {
+    if (activeWorkspaceId) {
+      void updateWorkspaceModel(activeWorkspaceId, modelId);
+    } else if (effectiveProvider === 'openai') {
+      updateSettings({ openaiModel: modelId });
+    } else if (effectiveProvider === 'anthropic') {
+      updateSettings({ anthropicModel: modelId });
+    } else if (effectiveProvider === 'gemini') {
+      updateSettings({ geminiModel: modelId });
+    } else if (effectiveProvider === 'codex-cli') {
+      updateSettings({ codexCliModel: modelId });
+    } else if (effectiveProvider === 'agy-cli') {
+      updateSettings({ agyCliModel: modelId });
+    } else if (effectiveProvider === 'claude-cli') {
+      updateSettings({ claudeCliModel: modelId });
     }
     setIsModelPickerOpen(false);
     textareaRef.current?.focus();
   };
 
   const handleSelectEffort = (level: string) => {
-    updateSettings({ reasoningEffort: level });
+    if (activeWorkspaceId) {
+      void updateWorkspaceEffort(activeWorkspaceId, level);
+    } else {
+      updateSettings({ reasoningEffort: level });
+    }
     setIsEffortPickerOpen(false);
     textareaRef.current?.focus();
   };
@@ -749,7 +748,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       setPrompt('');
       closeAllDropdowns();
       if (arg && (arg === 'default' || arg === 'auto' || supportedEfforts.includes(arg))) {
-        updateSettings({ reasoningEffort: arg === 'auto' ? 'default' : arg });
+        const nextEffort = arg === 'auto' ? 'default' : arg;
+        if (activeWorkspaceId) {
+          void updateWorkspaceEffort(activeWorkspaceId, nextEffort);
+        } else {
+          updateSettings({ reasoningEffort: nextEffort });
+        }
       } else {
         setIsEffortPickerOpen(true);
       }
@@ -1190,10 +1194,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             {isModelPickerOpen && (
               <div className="absolute bottom-full left-0 mb-2 w-64 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1 z-40 select-none">
                 <div className="px-3 py-1.5 flex items-center justify-between border-b border-sage-hairline-light">
-                  <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-                    Model
+                  <span className="text-[11px] font-semibold text-muted uppercase tracking-wider truncate">
+                    {activeAgentLabel}
                   </span>
-                  {configuredModelGroups.length > 0 && (
+                  {effectiveProvider !== 'demo' && (
                     <button
                       type="button"
                       disabled={isAnyModelLoading}
@@ -1207,7 +1211,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                       }}
                       title="Refresh models"
                       aria-label="Refresh models"
-                      className="p-1 rounded text-muted hover:text-ink hover:bg-sage-surface disabled:opacity-50 transition-colors"
+                      className="p-1 rounded text-muted hover:text-ink hover:bg-sage-surface disabled:opacity-50 transition-colors shrink-0"
                     >
                       <RefreshCw
                         className={`w-3 h-3 ${isAnyModelLoading ? 'animate-spin' : ''}`}
@@ -1216,93 +1220,95 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   )}
                 </div>
 
-                <div className="max-h-64 overflow-y-auto py-1">
-                  {configuredModelGroups.length > 0 ? (
-                    configuredModelGroups.map((group) => (
-                      <div key={group.provider} className="mb-1 last:mb-0">
-                        <div className="px-3 pt-1.5 pb-1 text-[10px] font-semibold text-muted uppercase tracking-wider flex items-center justify-between">
-                          <span>{group.label}</span>
-                          {loadingProviderModels[group.provider] && (
-                            <Loader2 className="w-2.5 h-2.5 animate-spin text-muted" />
-                          )}
-                        </div>
-                        {group.models.map((modelId) => {
-                          const isSelected =
-                            effectiveProvider === group.provider &&
-                            activeRawModelId === modelId;
-                          const displayName = formatModelLabel(group.provider, modelId);
-                          return (
-                            <button
-                              key={`${group.provider}:${modelId}`}
-                              type="button"
-                              onClick={() => handleSelectModel(group.provider, modelId)}
-                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
-                                isSelected
-                                  ? 'bg-sage-surface text-ink font-medium'
-                                  : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
-                              }`}
-                            >
-                              <span className="flex items-center gap-2 min-w-0">
-                                <ModelBrandIcon
-                                  provider={group.provider}
-                                  modelId={modelId}
-                                  className="w-3.5 h-3.5 shrink-0"
-                                />
-                                <span className="truncate">{displayName}</span>
-                              </span>
-                              {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))
+                <div className="max-h-60 overflow-y-auto py-1">
+                  {singleAgentModels.length > 0 ? (
+                    singleAgentModels.map((modelId) => {
+                      const isSelected = activeRawModelId === modelId;
+                      const displayName = formatModelLabel(effectiveProvider, modelId);
+                      return (
+                        <button
+                          key={modelId}
+                          type="button"
+                          onClick={() => handleSelectModel(modelId)}
+                          className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                            isSelected
+                              ? 'bg-sage-surface text-ink font-medium'
+                              : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            <ModelBrandIcon
+                              provider={effectiveProvider}
+                              modelId={modelId}
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="truncate">{displayName}</span>
+                          </span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                        </button>
+                      );
+                    })
                   ) : (
                     <div className="px-3 py-2 text-[11px] text-muted leading-relaxed">
-                      Add an API key in Settings to list available models
+                      No models available for this provider
                     </div>
                   )}
-
-                  <div className="my-1 border-t border-sage-hairline-light" />
-
-                  <button
-                    type="button"
-                    onClick={() => handleSelectModel('demo', 'context-isolation-simulator')}
-                    className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
-                      effectiveProvider === 'demo'
-                        ? 'bg-sage-surface text-ink font-medium'
-                        : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
-                    }`}
-                  >
-                    <span className="flex items-center gap-2 min-w-0">
-                      <ModelBrandIcon
-                        provider="demo"
-                        modelId="demo"
-                        className="w-3.5 h-3.5 shrink-0"
-                      />
-                      <span className="truncate">Demo Simulator</span>
-                    </span>
-                    {effectiveProvider === 'demo' && (
-                      <Check className="w-3.5 h-3.5 text-ink shrink-0" />
-                    )}
-                  </button>
                 </div>
 
                 <div className="pt-1 border-t border-sage-hairline-light">
+                  {isCLIProvider(effectiveProvider) ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsModelPickerOpen(false);
+                        openCLILoginModal(effectiveProvider, activeSshHost);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs text-ink-secondary hover:text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                    >
+                      <LogIn className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                      <span>{needsCliLogin ? 'Sign in to agent' : 'Agent account & sign-in'}</span>
+                    </button>
+                  ) : effectiveProvider !== 'demo' ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsModelPickerOpen(false);
+                        setSettingsOpen(true);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-xs text-ink-secondary hover:text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
+                    >
+                      <KeyRound className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                      <span>Manage API keys</span>
+                    </button>
+                  ) : null}
+
                   <button
                     type="button"
                     onClick={() => {
                       setIsModelPickerOpen(false);
-                      setSettingsOpen(true);
+                      openNewChatModal(activeSshHost);
                     }}
                     className="w-full px-3 py-1.5 text-left text-xs font-medium text-ink hover:bg-sage-surface flex items-center gap-2 transition-colors"
                   >
-                    <KeyRound className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                    <span>Manage API keys</span>
+                    <Plus className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                    <span>New chat with another agent</span>
                   </button>
                 </div>
               </div>
             )}
           </div>
+
+          {/* CLI Sign-In Alert Pill when active agent is not authenticated */}
+          {needsCliLogin && isCLIProvider(effectiveProvider) && (
+            <button
+              type="button"
+              onClick={() => openCLILoginModal(effectiveProvider, activeSshHost)}
+              className="h-6 px-2.5 rounded-full border border-danger/35 bg-danger-surface text-[11px] font-medium text-danger hover:opacity-90 flex items-center gap-1 transition-opacity cursor-pointer"
+            >
+              <LogIn className="w-3 h-3 shrink-0" />
+              <span>Sign in</span>
+            </button>
+          )}
 
           {/* Reasoning Effort Selector */}
           {supportedEfforts.length > 0 && (

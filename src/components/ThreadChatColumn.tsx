@@ -13,12 +13,14 @@ import {
   GitBranch,
   GitMerge,
   Loader2,
+  LogIn,
   Maximize2,
   Pencil,
   ShieldCheck,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { isCLIProvider, PROVIDER_MODELS } from '../llm/streaming';
 import type { ThreadNode, Turn } from '../types';
 import { ChatComposer, type ComposerBranchOption } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
@@ -40,6 +42,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 }) => {
   const threads = useAppStore((s) => s.threads);
   const turns = useAppStore((s) => s.turns);
+  const workspaces = useAppStore((s) => s.workspaces);
   const focusedTurnId = useAppStore((s) => s.focusedTurnId);
   const isContextInspectorOpen = useAppStore(
     (s) => s.isContextInspectorOpen && Boolean(s.inspectSplit && s.splitThreadId) === isSplitPane
@@ -55,6 +58,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
+  const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
   const [branchBadgeMenu, setBranchBadgeMenu] = useState<{
@@ -473,8 +477,26 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
                   </div>
                 )}
-                <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger">
-                  {turn.errorMessage ?? 'Failed to generate response'}
+                <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger flex flex-wrap items-center justify-between gap-2.5">
+                  <span className="break-words min-w-0 flex-1">
+                    {turn.errorMessage ?? 'Failed to generate response'}
+                  </span>
+                  {isCLIProvider(turn.provider) &&
+                    /not logged in|not signed in|codex login|agy login|claude auth login|claude login|\/login|authentication|unauthorized|codex_api_ke/i.test(
+                      turn.errorMessage ?? ''
+                    ) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const ws = workspaces.find((w) => w.id === thread.workspaceId);
+                          openCLILoginModal(turn.provider as 'codex-cli' | 'agy-cli' | 'claude-cli', ws?.sshHost ?? null);
+                        }}
+                        className="px-3 py-1.5 rounded-pill bg-surface hover:bg-sage-surface border border-danger/35 text-xs font-semibold text-ink inline-flex items-center gap-1.5 shrink-0 transition-colors"
+                      >
+                        <LogIn className="w-3.5 h-3.5 text-danger" />
+                        <span>Sign in to {PROVIDER_MODELS[turn.provider].label}</span>
+                      </button>
+                    )}
                 </div>
               </>
             ) : turn.assistantResponse ? (

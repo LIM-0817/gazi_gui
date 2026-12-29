@@ -7,6 +7,7 @@ import {
   Gauge,
   Laptop,
   Loader2,
+  LogIn,
   Plus,
   RefreshCw,
   Server,
@@ -44,6 +45,7 @@ export const NewChatModal: React.FC = () => {
   const closeNewChatModal = useAppStore((s) => s.closeNewChatModal);
   const createWorkspace = useAppStore((s) => s.createWorkspace);
   const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
+  const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
 
@@ -182,15 +184,19 @@ export const NewChatModal: React.FC = () => {
     return CLI_PROVIDERS.map((id) => {
       const info = activeHostCliStatus?.[id];
       const available = Boolean(info?.available);
+      const loggedIn = info?.loggedIn !== false;
       return {
         id,
         label: PROVIDER_MODELS[id].label,
         subtitle: available
-          ? info?.version || 'Installed'
+          ? !loggedIn
+            ? 'Sign-in required'
+            : info?.version || 'Installed'
           : activeRemoteMeta?.loading
           ? 'Scanning'
           : 'Not installed',
         available,
+        loggedIn,
       };
     });
   }, [isDesktopApp, activeHostCliStatus, activeRemoteMeta]);
@@ -353,7 +359,7 @@ export const NewChatModal: React.FC = () => {
                       key={srv.id}
                       type="button"
                       onClick={() => handleSelectSpace(srv.alias)}
-                      className={`px-3 py-1.5 rounded-pill border text-xs font-mono font-medium inline-flex items-center gap-1.5 transition-colors ${
+                      className={`px-3 py-1.5 rounded-pill border text-xs font-medium inline-flex items-center gap-1.5 transition-colors ${
                         isSelected
                           ? 'bg-sage-surface border-ink text-ink'
                           : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
@@ -531,35 +537,62 @@ export const NewChatModal: React.FC = () => {
                 {cliOptions.map((opt) => {
                   const isSelected = selectedProvider === opt.id;
                   return (
-                    <button
+                    <div
                       key={opt.id}
-                      type="button"
-                      disabled={!opt.available}
-                      onClick={() => handleSelectProvider(opt.id)}
-                      onDoubleClick={() => {
-                        if (opt.available) void handleStart(opt.id);
-                      }}
-                      className={`text-left px-3 py-2.5 rounded-xl border transition-all flex flex-col gap-1 disabled:opacity-40 disabled:cursor-not-allowed ${
-                        isSelected
+                      className={`rounded-xl border transition-all flex flex-col justify-between ${
+                        !opt.available
+                          ? 'opacity-40 bg-surface border-sage-hairline text-muted'
+                          : isSelected
                           ? 'bg-sage-surface border-ink text-ink'
                           : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1.5">
-                        <span className="flex items-center gap-1.5 min-w-0">
-                          <ModelBrandIcon
-                            provider={opt.id}
-                            modelId="default"
-                            className="w-3.5 h-3.5 shrink-0"
-                          />
-                          <span className="text-xs font-semibold truncate">{opt.label}</span>
+                      <button
+                        type="button"
+                        disabled={!opt.available}
+                        onClick={() => handleSelectProvider(opt.id)}
+                        onDoubleClick={() => {
+                          if (opt.available) void handleStart(opt.id);
+                        }}
+                        className="w-full text-left px-3 pt-2.5 pb-2 flex flex-col gap-1 disabled:cursor-not-allowed"
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            <ModelBrandIcon
+                              provider={opt.id}
+                              modelId="default"
+                              className="w-3.5 h-3.5 shrink-0"
+                            />
+                            <span className="text-xs font-semibold truncate">{opt.label}</span>
+                          </span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                        </div>
+                        <span
+                          className={`text-[10px] font-mono truncate ${
+                            opt.available && !opt.loggedIn ? 'text-danger font-sans font-medium' : 'opacity-75'
+                          }`}
+                        >
+                          {opt.subtitle}
                         </span>
-                        {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
-                      </div>
-                      <span className="text-[10px] font-mono truncate opacity-75">
-                        {opt.subtitle}
-                      </span>
-                    </button>
+                      </button>
+
+                      {opt.available && !opt.loggedIn && (
+                        <div className="px-3 pb-2">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectProvider(opt.id);
+                              openCLILoginModal(opt.id, selectedSshHost);
+                            }}
+                            className="w-full px-2 py-1 rounded-pill bg-surface hover:bg-sage-subtle border border-danger/35 text-[11px] font-semibold text-danger flex items-center justify-center gap-1 transition-colors"
+                          >
+                            <LogIn className="w-3 h-3" />
+                            <span>Sign in</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>

@@ -9,6 +9,7 @@ import { RenameBranchModal } from './components/RenameBranchModal';
 import { SearchModal } from './components/SearchModal';
 import { NewChatModal } from './components/NewChatModal';
 import { AddSpaceModal } from './components/AddSpaceModal';
+import { CLILoginModal } from './components/CLILoginModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { useAppStore } from './store/useAppStore';
 
@@ -22,6 +23,7 @@ export const App: React.FC = () => {
   const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
   const isNewChatModalOpen = useAppStore((s) => s.isNewChatModalOpen);
   const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
+  const cliLoginModalTarget = useAppStore((s) => s.cliLoginModalTarget);
   const themeMode = useAppStore((s) => s.settings.theme);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
@@ -93,7 +95,8 @@ export const App: React.FC = () => {
         !mergeModalThreadId &&
         !renameBranchModalThreadId &&
         !isNewChatModalOpen &&
-        !isAddSpaceModalOpen
+        !isAddSpaceModalOpen &&
+        !cliLoginModalTarget
       ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -113,6 +116,7 @@ export const App: React.FC = () => {
     renameBranchModalThreadId,
     isNewChatModalOpen,
     isAddSpaceModalOpen,
+    cliLoginModalTarget,
     setViewMode,
     setSearchOpen,
     goBack,
@@ -144,6 +148,7 @@ export const App: React.FC = () => {
       <SettingsModal />
       <NewChatModal />
       <AddSpaceModal />
+      <CLILoginModal />
       <SquashMergeModal key={mergeModalThreadId} />
       <RenameBranchModal />
     </div>

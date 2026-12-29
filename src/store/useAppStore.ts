@@ -148,6 +148,16 @@ function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+function resolveLockedWorkspaceProvider(
+  ws: Workspace | undefined,
+  wsTurns: Turn[],
+  fallbackProvider: LLMProvider
+): LLMProvider {
+  if (ws?.defaultProvider) return ws.defaultProvider;
+  const firstTurn = wsTurns.find((t) => t.kind !== 'merge') ?? wsTurns[0];
+  return firstTurn?.provider ?? fallbackProvider;
+}
+
 const ACCENTS: Array<ThreadNode['colorAccent']> = ['emerald', 'indigo', 'amber', 'cyan', 'rose'];
 
 const activeAbortControllers = new Map<string, AbortController>();
@@ -213,6 +223,7 @@ interface AppState {
   isNewChatModalOpen: boolean;
   newChatPresetSshHost: string | null;
   isAddSpaceModalOpen: boolean;
+  cliLoginModalTarget: { provider: CLIProvider; sshHost: string | null } | null;
 
   settings: ProviderSettings;
   providerModels: Partial<Record<LLMProvider, string[]>>;
@@ -251,12 +262,16 @@ interface AppState {
   selectWorkspace: (workspaceId: string) => Promise<void>;
   renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
   updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string) => Promise<void>;
+  updateWorkspaceModel: (workspaceId: string, modelId: string) => Promise<void>;
+  updateWorkspaceEffort: (workspaceId: string, effort: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
 
   openNewChatModal: (presetSshHost?: string | null) => void;
   closeNewChatModal: () => void;
   setAddSpaceModalOpen: (open: boolean) => void;
   toggleSpaceCollapsed: (spaceKey: string) => void;
+  openCLILoginModal: (provider: CLIProvider, sshHost?: string | null) => void;
+  closeCLILoginModal: () => void;
 
   addSSHServer: (server: Omit<SSHServer, 'id' | 'createdAt'>) => void;
   removeSSHServer: (alias: string) => void;
@@ -351,6 +366,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   isNewChatModalOpen: false,
   newChatPresetSshHost: null,
   isAddSpaceModalOpen: false,
+  cliLoginModalTarget: null,
 
   settings: loadSettings(),
   providerModels: {},
@@ -424,6 +440,22 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeThreadId: rootThread?.id ?? null,
         focusedTurnId: null,
       };
+      const firstWs = workspaces[0];
+      if (firstWs && !firstWs.defaultProvider) {
+        const locked = resolveLockedWorkspaceProvider(
+          firstWs,
+          turns,
+          get().settings.activeProvider
+        );
+        const lockedModel =
+          turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked);
+        firstWs.defaultProvider = locked;
+        firstWs.defaultModelId = firstWs.defaultModelId || lockedModel;
+        void db.workspaces.update(firstWs.id, {
+          defaultProvider: locked,
+          defaultModelId: firstWs.defaultModelId,
+        });
+      }
       set({
         initialized: true,
         workspaces,
@@ -607,8 +639,25 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const rootThread = threads.find((t) => t.parentThreadId === null) ?? threads[0] ?? null;
 
+    let updatedWorkspaces = get().workspaces;
+    if (wsObj && !wsObj.defaultProvider) {
+      const locked = resolveLockedWorkspaceProvider(wsObj, turns, get().settings.activeProvider);
+      const lockedModel =
+        turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked);
+      void db.workspaces.update(workspaceId, {
+        defaultProvider: locked,
+        defaultModelId: wsObj.defaultModelId || lockedModel,
+      });
+      updatedWorkspaces = updatedWorkspaces.map((w) =>
+        w.id === workspaceId
+          ? { ...w, defaultProvider: locked, defaultModelId: w.defaultModelId || lockedModel }
+          : w
+      );
+    }
+
     // 좌측 리스트에서 Root를 클릭하면 2D 캔버스 맵이 기본으로 열림!
     set((state) => ({
+      workspaces: updatedWorkspaces,
       activeWorkspaceId: workspaceId,
       mergeModalThreadId: null,
       threads,
@@ -647,6 +696,42 @@ export const useAppStore = create<AppState>((set, get) => ({
         w.id === workspaceId ? { ...w, workingDir: cleanDir, updatedAt: now } : w
       ),
     }));
+  },
+
+  updateWorkspaceModel: async (workspaceId, modelId) => {
+    const ws = get().workspaces.find((w) => w.id === workspaceId);
+    const provider = ws?.defaultProvider ?? get().settings.activeProvider;
+    await db.workspaces.update(workspaceId, {
+      defaultProvider: provider,
+      defaultModelId: modelId,
+    });
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === workspaceId
+          ? { ...w, defaultProvider: provider, defaultModelId: modelId }
+          : w
+      ),
+    }));
+    const patch: Partial<ProviderSettings> = {};
+    if (provider === 'openai') patch.openaiModel = modelId;
+    else if (provider === 'anthropic') patch.anthropicModel = modelId;
+    else if (provider === 'gemini') patch.geminiModel = modelId;
+    else if (provider === 'codex-cli') patch.codexCliModel = modelId;
+    else if (provider === 'agy-cli') patch.agyCliModel = modelId;
+    else if (provider === 'claude-cli') patch.claudeCliModel = modelId;
+    if (Object.keys(patch).length > 0) {
+      get().updateSettings(patch);
+    }
+  },
+
+  updateWorkspaceEffort: async (workspaceId, effort) => {
+    await db.workspaces.update(workspaceId, { defaultEffort: effort });
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === workspaceId ? { ...w, defaultEffort: effort } : w
+      ),
+    }));
+    get().updateSettings({ reasoningEffort: effort });
   },
 
   deleteWorkspace: async (workspaceId) => {
@@ -732,6 +817,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   closeNewChatModal: () => set({ isNewChatModalOpen: false, newChatPresetSshHost: null }),
   setAddSpaceModalOpen: (open) => set({ isAddSpaceModalOpen: open }),
+  openCLILoginModal: (provider, sshHost = null) =>
+    set({
+      cliLoginModalTarget: {
+        provider,
+        sshHost: sshHost?.trim() || null,
+      },
+    }),
+  closeCLILoginModal: () => set({ cliLoginModalTarget: null }),
   toggleSpaceCollapsed: (spaceKey) => {
     const current = get().settings.collapsedSpaces ?? {};
     get().updateSettings({
@@ -1290,8 +1383,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     const report = get().buildContextReport(threadId);
     if (!report || report.ownTurns.length !== threadTurns.length) return contextChanged();
     const settings = get().settings;
-    const provider = settings.activeProvider;
-    const modelId = get().getActiveModelId(provider);
+    const wsObj = state.workspaces.find((w) => w.id === thread.workspaceId);
+    const provider = resolveLockedWorkspaceProvider(wsObj, state.turns, settings.activeProvider);
+    const modelId = wsObj?.defaultModelId || get().getActiveModelId(provider);
 
     // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 요약 업데이트 대상 판별
     const isDefaultTitle =
@@ -1354,7 +1448,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     if (!await persistedContext(report, newTurn)) return contextChanged();
-    const activeEffort = settings.reasoningEffort || 'default';
+    const activeEffort = wsObj?.defaultEffort || settings.reasoningEffort || 'default';
     void db.threads.update(threadId, { updatedAt: now });
     void db.workspaces.update(thread.workspaceId, {
       updatedAt: now,
@@ -1541,10 +1635,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       throw new Error('Conversation context changed. Please regenerate the summary.');
     }
     signal.throwIfAborted();
+    const wsForMerge = state.workspaces.find((w) => w.id === childThread.workspaceId);
+    const mergeProvider = resolveLockedWorkspaceProvider(
+      wsForMerge,
+      state.turns,
+      state.settings.activeProvider
+    );
+    const mergeModelId = wsForMerge?.defaultModelId || state.getActiveModelId(mergeProvider);
     await summarizeBranchForMerge({
       branchTurns: childTurns,
-      settings: state.settings,
-      modelId: state.getActiveModelId(),
+      settings: { ...state.settings, activeProvider: mergeProvider },
+      modelId: mergeModelId,
       signal,
       onDelta,
     });
@@ -1593,8 +1694,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       userPrompt: `[Squash Merge] Key conclusions from "${childThread.title}"`,
       assistantResponse: trimmed,
       status: 'done',
-      provider: state.settings.activeProvider,
-      modelId: state.getActiveModelId(),
+      provider:
+        state.workspaces.find((w) => w.id === parentThread.workspaceId)?.defaultProvider ??
+        state.settings.activeProvider,
+      modelId:
+        state.workspaces.find((w) => w.id === parentThread.workspaceId)?.defaultModelId ??
+        state.getActiveModelId(),
       createdAt: now,
     };
 
