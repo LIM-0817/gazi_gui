@@ -5,17 +5,26 @@ import {
   ChevronDown,
   FileText,
   Folder,
+  Gauge,
   KeyRound,
   Loader2,
   Plus,
   RefreshCw,
+  Slash,
   Square,
   X,
 } from 'lucide-react';
 import type { ContextAttachment, LLMProvider } from '../types';
+import type { SlashCommandItem } from '../vite-env';
 import { isIMEComposing } from '../utils/ime';
 import { useAppStore } from '../store/useAppStore';
-import { isLocalOpenAIEndpoint, isProviderConfigured, PROVIDER_MODELS } from '../llm/streaming';
+import {
+  CLI_PROVIDERS,
+  isCLIProvider,
+  isLocalOpenAIEndpoint,
+  isProviderConfigured,
+  PROVIDER_MODELS,
+} from '../llm/streaming';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
 const IGNORED_SEGMENTS = new Set([
@@ -64,6 +73,12 @@ function shouldSkipRelativePath(relPath: string): boolean {
 
 function uidAttach(): string {
   return `att_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function formatEffortLabel(level: string): string {
+  if (!level || level === 'default') return 'Auto';
+  if (level === 'xhigh') return 'XHigh';
+  return level.charAt(0).toUpperCase() + level.slice(1);
 }
 
 async function readSingleFileAttachment(file: File): Promise<ContextAttachment> {
@@ -161,6 +176,20 @@ export interface ComposerBranchOption {
   isCurrent: boolean;
 }
 
+export interface ComposerSlashContext {
+  canMerge?: boolean;
+  onBranch?: (promptText?: string) => Promise<void> | void;
+  onMerge?: () => void;
+}
+
+interface SlashMenuOption {
+  command: string;
+  description: string;
+  sourceLabel: string;
+  kind: 'agent' | 'gazi';
+  takesArgs?: boolean;
+}
+
 interface ChatComposerProps {
   placeholder?: string;
   autoFocus?: boolean;
@@ -173,6 +202,7 @@ interface ChatComposerProps {
     onCreateBranch?: () => void;
     onContextMenu?: (e: React.MouseEvent, threadId?: string) => void;
   };
+  slashContext?: ComposerSlashContext;
   onStopStreaming?: () => void;
   onSubmit: (prompt: string, attachments: ContextAttachment[]) => Promise<void> | void;
 }
@@ -182,6 +212,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   autoFocus = false,
   isStreaming = false,
   branchBadge,
+  slashContext,
   onStopStreaming,
   onSubmit,
 }) => {
@@ -189,28 +220,84 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const [attachments, setAttachments] = useState<ContextAttachment[]>([]);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isModelPickerOpen, setIsModelPickerOpen] = useState(false);
+  const [isEffortPickerOpen, setIsEffortPickerOpen] = useState(false);
   const [isBranchPickerOpen, setIsBranchPickerOpen] = useState(false);
   const [isReadingContext, setIsReadingContext] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
 
+  const [workspaceSlashCommands, setWorkspaceSlashCommands] = useState<SlashCommandItem[]>([]);
+  const [selectedSlashIndex, setSelectedSlashIndex] = useState(0);
+  const [dismissedSlashToken, setDismissedSlashToken] = useState<string | null>(null);
+
   const settings = useAppStore((s) => s.settings);
   const providerModels = useAppStore((s) => s.providerModels);
   const loadingProviderModels = useAppStore((s) => s.loadingProviderModels);
+  const cliStatus = useAppStore((s) => s.cliStatus);
+  const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
+  const isDetectingCLIs = useAppStore((s) => s.isDetectingCLIs);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const workspaces = useAppStore((s) => s.workspaces);
+  const viewMode = useAppStore((s) => s.viewMode);
+
   const updateSettings = useAppStore((s) => s.updateSettings);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const setViewMode = useAppStore((s) => s.setViewMode);
   const refreshAvailableModels = useAppStore((s) => s.refreshAvailableModels);
+  const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
+  const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
+
+  const activeWs = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId),
+    [workspaces, activeWorkspaceId]
+  );
+
+  const activeSshHost = activeWs?.sshHost?.trim() || null;
+  const activeWorkingDir =
+    activeWs?.workingDir?.trim() || (!activeSshHost ? settings.cliWorkingDir.trim() : '');
+
+  const effectiveCliStatus = activeSshHost
+    ? remoteCliStatus[activeSshHost]?.clis
+    : cliStatus;
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const modelPickerRef = useRef<HTMLDivElement | null>(null);
+  const effortPickerRef = useRef<HTMLDivElement | null>(null);
   const branchPickerRef = useRef<HTMLDivElement | null>(null);
+  const slashListRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
+  const formatModelLabel = (provider: LLMProvider, modelId: string): string => {
+    if (modelId === 'default') {
+      if (provider === 'codex-cli') return 'Codex CLI';
+      if (provider === 'agy-cli') return 'Antigravity CLI';
+      if (provider === 'claude-cli') return 'Claude Code';
+    }
+    return modelId;
+  };
+
   const configuredModelGroups = useMemo(() => {
-    const remoteProviders: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
     const groups: Array<{ provider: LLMProvider; label: string; models: string[] }> = [];
 
+    for (const cliProvider of CLI_PROVIDERS) {
+      if (!isProviderConfigured(cliProvider, settings, effectiveCliStatus)) continue;
+      const detectedModels = effectiveCliStatus?.[cliProvider]?.models ?? providerModels[cliProvider];
+      const baseList =
+        detectedModels && detectedModels.length > 0
+          ? detectedModels
+          : PROVIDER_MODELS[cliProvider].models;
+      groups.push({
+        provider: cliProvider,
+        label: activeSshHost
+          ? `${PROVIDER_MODELS[cliProvider].label} · ${activeSshHost}`
+          : PROVIDER_MODELS[cliProvider].label,
+        models: baseList,
+      });
+    }
+
+    const remoteProviders: LLMProvider[] = ['openai', 'anthropic', 'gemini'];
     for (const provider of remoteProviders) {
       if (!isProviderConfigured(provider, settings)) continue;
       const fetched = providerModels[provider];
@@ -243,7 +330,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       });
     }
     return groups;
-  }, [settings, providerModels]);
+  }, [settings, providerModels, effectiveCliStatus, activeSshHost]);
 
   const isActiveLocalReachable =
     settings.activeProvider !== 'openai' ||
@@ -251,22 +338,242 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     Boolean(providerModels.openai && providerModels.openai.length > 0);
 
   const effectiveProvider: LLMProvider =
-    isProviderConfigured(settings.activeProvider, settings) && isActiveLocalReachable
+    isProviderConfigured(settings.activeProvider, settings, effectiveCliStatus) &&
+    isActiveLocalReachable
       ? settings.activeProvider
       : 'demo';
 
-  const activeModelDisplay = useMemo(() => {
+  const activeRawModelId = useMemo(() => {
     if (effectiveProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
     if (effectiveProvider === 'anthropic') {
       return settings.anthropicModel || 'claude-sonnet-4-20250514';
     }
     if (effectiveProvider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
+    if (effectiveProvider === 'codex-cli') return settings.codexCliModel || 'default';
+    if (effectiveProvider === 'agy-cli') return settings.agyCliModel || 'default';
+    if (effectiveProvider === 'claude-cli') return settings.claudeCliModel || 'default';
     return 'Demo';
   }, [effectiveProvider, settings]);
 
-  const isAnyModelLoading = Boolean(
-    loadingProviderModels.openai || loadingProviderModels.anthropic || loadingProviderModels.gemini
+  const activeModelDisplay = useMemo(
+    () => formatModelLabel(effectiveProvider, activeRawModelId),
+    [effectiveProvider, activeRawModelId]
   );
+
+  // Supported reasoning effort levels for the active provider & model
+  const supportedEfforts = useMemo(() => {
+    if (isCLIProvider(effectiveProvider)) {
+      const map = effectiveCliStatus?.[effectiveProvider]?.modelEfforts;
+      return map?.[activeRawModelId] ?? map?.default ?? ['low', 'medium', 'high', 'xhigh'];
+    }
+    if (effectiveProvider === 'openai' && /^(o[134]|gpt-5)/i.test(activeRawModelId)) {
+      return ['low', 'medium', 'high'];
+    }
+    return [];
+  }, [effectiveProvider, activeRawModelId, effectiveCliStatus]);
+
+  const activeEffort = useMemo(() => {
+    const saved = settings.reasoningEffort || 'default';
+    if (saved === 'default') return 'default';
+    return supportedEfforts.includes(saved) ? saved : 'default';
+  }, [settings.reasoningEffort, supportedEfforts]);
+
+  // Load workspace-scoped slash commands/skills for local CLI workspaces
+  useEffect(() => {
+    if (
+      activeSshHost ||
+      !isCLIProvider(effectiveProvider) ||
+      !window.gaziDesktop?.listWorkspaceCommands
+    ) {
+      setWorkspaceSlashCommands([]);
+      return;
+    }
+    let cancelled = false;
+    void window.gaziDesktop
+      .listWorkspaceCommands(effectiveProvider, activeWorkingDir || undefined)
+      .then((cmds) => {
+        if (!cancelled) {
+          setWorkspaceSlashCommands(cmds ?? []);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceSlashCommands([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveProvider, activeWorkingDir, activeSshHost]);
+
+  // Build combined slash command catalog for active model/agent + GaziGUI actions
+  const allSlashOptions = useMemo(() => {
+    const list: SlashMenuOption[] = [];
+    const seen = new Set<string>();
+
+    const pushOption = (opt: SlashMenuOption) => {
+      if (seen.has(opt.command)) return;
+      seen.add(opt.command);
+      list.push(opt);
+    };
+
+    if (isCLIProvider(effectiveProvider)) {
+      const agentTag =
+        effectiveProvider === 'codex-cli'
+          ? 'Codex'
+          : effectiveProvider === 'agy-cli'
+          ? 'AGY'
+          : 'Claude';
+      const cliCmds = !activeSshHost && workspaceSlashCommands.length > 0
+        ? workspaceSlashCommands
+        : effectiveCliStatus?.[effectiveProvider]?.slashCommands ?? [];
+      for (const item of cliCmds) {
+        pushOption({
+          command: item.command,
+          description: item.description,
+          sourceLabel: agentTag,
+          kind: 'agent',
+          takesArgs: item.takesArgs,
+        });
+      }
+    } else if (
+      effectiveProvider === 'openai' &&
+      activeRawModelId.toLowerCase().includes('qwen3')
+    ) {
+      pushOption({
+        command: '/think',
+        description: 'Enable Qwen3 step-by-step reasoning mode',
+        sourceLabel: 'Qwen3',
+        kind: 'agent',
+        takesArgs: true,
+      });
+      pushOption({
+        command: '/no_think',
+        description: 'Skip Qwen3 thinking block for direct answers',
+        sourceLabel: 'Qwen3',
+        kind: 'agent',
+        takesArgs: true,
+      });
+    }
+
+    if (slashContext?.onBranch || branchBadge?.onCreateBranch) {
+      pushOption({
+        command: '/branch',
+        description: 'Create an isolated child branch from the current turn',
+        sourceLabel: 'GaziGUI',
+        kind: 'gazi',
+        takesArgs: true,
+      });
+    }
+    if (slashContext?.canMerge && slashContext.onMerge) {
+      pushOption({
+        command: '/merge',
+        description: 'Squash-merge this child branch conclusion into parent',
+        sourceLabel: 'GaziGUI',
+        kind: 'gazi',
+        takesArgs: false,
+      });
+    }
+    pushOption({
+      command: '/new',
+      description: 'Open New Chat modal for the active Space',
+      sourceLabel: 'GaziGUI',
+      kind: 'gazi',
+      takesArgs: false,
+    });
+    pushOption({
+      command: '/model',
+      description: 'Open model and code agent selector',
+      sourceLabel: 'GaziGUI',
+      kind: 'gazi',
+      takesArgs: false,
+    });
+    if (supportedEfforts.length > 0) {
+      pushOption({
+        command: '/effort',
+        description: 'Select model reasoning effort level',
+        sourceLabel: 'GaziGUI',
+        kind: 'gazi',
+        takesArgs: false,
+      });
+    }
+    pushOption({
+      command: viewMode === 'canvas' ? '/chat' : '/canvas',
+      description:
+        viewMode === 'canvas'
+          ? 'Switch to focused branch chat view'
+          : 'Switch to 2D branch canvas map',
+      sourceLabel: 'GaziGUI',
+      kind: 'gazi',
+      takesArgs: false,
+    });
+
+    return list;
+  }, [
+    effectiveProvider,
+    activeRawModelId,
+    activeSshHost,
+    workspaceSlashCommands,
+    effectiveCliStatus,
+    slashContext,
+    branchBadge,
+    supportedEfforts.length,
+    viewMode,
+  ]);
+
+  const slashQueryMatch = useMemo(() => {
+    if (prompt.includes('\n')) return null;
+    const m = prompt.match(/^\/([^\s]*)$/);
+    return m ? m[1].toLowerCase() : null;
+  }, [prompt]);
+
+  const filteredSlashOptions = useMemo(() => {
+    if (slashQueryMatch === null) return [];
+    if (!slashQueryMatch) return allSlashOptions;
+    const prefixMatches: SlashMenuOption[] = [];
+    const substringMatches: SlashMenuOption[] = [];
+    for (const item of allSlashOptions) {
+      const name = item.command.slice(1).toLowerCase();
+      if (name.startsWith(slashQueryMatch)) {
+        prefixMatches.push(item);
+      } else if (
+        name.includes(slashQueryMatch) ||
+        item.description.toLowerCase().includes(slashQueryMatch)
+      ) {
+        substringMatches.push(item);
+      }
+    }
+    return [...prefixMatches, ...substringMatches];
+  }, [slashQueryMatch, allSlashOptions]);
+
+  const isSlashMenuVisible =
+    slashQueryMatch !== null &&
+    dismissedSlashToken !== prompt &&
+    filteredSlashOptions.length > 0;
+
+  useEffect(() => {
+    setSelectedSlashIndex(0);
+  }, [slashQueryMatch]);
+
+  useEffect(() => {
+    if (!isSlashMenuVisible || !slashListRef.current) return;
+    const activeEl = slashListRef.current.querySelector(
+      `[data-slash-idx="${selectedSlashIndex}"]`
+    ) as HTMLElement | null;
+    activeEl?.scrollIntoView({ block: 'nearest' });
+  }, [selectedSlashIndex, isSlashMenuVisible]);
+
+  const isAnyModelLoading = Boolean(
+    isDetectingCLIs ||
+      loadingProviderModels.openai ||
+      loadingProviderModels.anthropic ||
+      loadingProviderModels.gemini
+  );
+
+  const closeAllDropdowns = () => {
+    setIsMenuOpen(false);
+    setIsModelPickerOpen(false);
+    setIsEffortPickerOpen(false);
+    setIsBranchPickerOpen(false);
+  };
 
   const handleSelectModel = (provider: LLMProvider, modelId: string) => {
     if (provider === 'openai') {
@@ -275,11 +582,84 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       updateSettings({ activeProvider: 'anthropic', anthropicModel: modelId });
     } else if (provider === 'gemini') {
       updateSettings({ activeProvider: 'gemini', geminiModel: modelId });
+    } else if (provider === 'codex-cli') {
+      updateSettings({ activeProvider: 'codex-cli', codexCliModel: modelId });
+    } else if (provider === 'agy-cli') {
+      updateSettings({ activeProvider: 'agy-cli', agyCliModel: modelId });
+    } else if (provider === 'claude-cli') {
+      updateSettings({ activeProvider: 'claude-cli', claudeCliModel: modelId });
     } else {
       updateSettings({ activeProvider: 'demo' });
     }
     setIsModelPickerOpen(false);
     textareaRef.current?.focus();
+  };
+
+  const handleSelectEffort = (level: string) => {
+    updateSettings({ reasoningEffort: level });
+    setIsEffortPickerOpen(false);
+    textareaRef.current?.focus();
+  };
+
+  const applySlashSelection = (option: SlashMenuOption, viaTab = false) => {
+    if (option.kind === 'gazi' && !viaTab) {
+      if (option.command === '/model') {
+        setPrompt('');
+        closeAllDropdowns();
+        setIsModelPickerOpen(true);
+        return;
+      }
+      if (option.command === '/effort') {
+        setPrompt('');
+        closeAllDropdowns();
+        setIsEffortPickerOpen(true);
+        return;
+      }
+      if (option.command === '/new') {
+        setPrompt('');
+        closeAllDropdowns();
+        openNewChatModal(activeSshHost);
+        return;
+      }
+      if (option.command === '/merge' && slashContext?.canMerge && slashContext.onMerge) {
+        setPrompt('');
+        closeAllDropdowns();
+        slashContext.onMerge();
+        return;
+      }
+      if (option.command === '/branch') {
+        setPrompt('');
+        closeAllDropdowns();
+        if (slashContext?.onBranch) {
+          void slashContext.onBranch();
+        } else {
+          branchBadge?.onCreateBranch?.();
+        }
+        return;
+      }
+      if (option.command === '/canvas') {
+        setPrompt('');
+        closeAllDropdowns();
+        setViewMode('canvas');
+        return;
+      }
+      if (option.command === '/chat') {
+        setPrompt('');
+        closeAllDropdowns();
+        setViewMode('focus');
+        return;
+      }
+    }
+
+    const completed = `${option.command} `;
+    setPrompt(completed);
+    setDismissedSlashToken(null);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(completed.length, completed.length);
+      }
+    });
   };
 
   useEffect(() => {
@@ -290,7 +670,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [prompt]);
 
   useEffect(() => {
-    if (!isMenuOpen && !isBranchPickerOpen && !isModelPickerOpen) return;
+    if (!isMenuOpen && !isBranchPickerOpen && !isModelPickerOpen && !isEffortPickerOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (isMenuOpen && menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
         setIsMenuOpen(false);
@@ -298,15 +678,16 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       if (isModelPickerOpen && modelPickerRef.current && !modelPickerRef.current.contains(e.target as Node)) {
         setIsModelPickerOpen(false);
       }
+      if (isEffortPickerOpen && effortPickerRef.current && !effortPickerRef.current.contains(e.target as Node)) {
+        setIsEffortPickerOpen(false);
+      }
       if (isBranchPickerOpen && branchPickerRef.current && !branchPickerRef.current.contains(e.target as Node)) {
         setIsBranchPickerOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsMenuOpen(false);
-        setIsModelPickerOpen(false);
-        setIsBranchPickerOpen(false);
+        closeAllDropdowns();
       }
     };
     window.addEventListener('mousedown', onPointerDown);
@@ -315,7 +696,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       window.removeEventListener('mousedown', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isMenuOpen, isBranchPickerOpen, isModelPickerOpen]);
+  }, [isMenuOpen, isBranchPickerOpen, isModelPickerOpen, isEffortPickerOpen]);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -330,11 +711,68 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     e?.preventDefault();
     if (!canSend) return;
     const nextPrompt = prompt.trim();
+
+    // Intercept GaziGUI native slash commands even when typed manually with args
+    if (/^\/branch(\s|$)/i.test(nextPrompt)) {
+      const arg = nextPrompt.replace(/^\/branch\s*/i, '').trim();
+      setPrompt('');
+      closeAllDropdowns();
+      if (slashContext?.onBranch) {
+        await slashContext.onBranch(arg || undefined);
+        return;
+      }
+      if (!arg && branchBadge?.onCreateBranch) {
+        branchBadge.onCreateBranch();
+        return;
+      }
+    }
+    if (/^\/merge$/i.test(nextPrompt) && slashContext?.canMerge && slashContext.onMerge) {
+      setPrompt('');
+      closeAllDropdowns();
+      slashContext.onMerge();
+      return;
+    }
+    if (/^\/new$/i.test(nextPrompt)) {
+      setPrompt('');
+      closeAllDropdowns();
+      openNewChatModal(activeSshHost);
+      return;
+    }
+    if (/^\/model$/i.test(nextPrompt)) {
+      setPrompt('');
+      closeAllDropdowns();
+      setIsModelPickerOpen(true);
+      return;
+    }
+    if (/^\/effort(\s|$)/i.test(nextPrompt) && supportedEfforts.length > 0) {
+      const arg = nextPrompt.replace(/^\/effort\s*/i, '').trim().toLowerCase();
+      setPrompt('');
+      closeAllDropdowns();
+      if (arg && (arg === 'default' || arg === 'auto' || supportedEfforts.includes(arg))) {
+        updateSettings({ reasoningEffort: arg === 'auto' ? 'default' : arg });
+      } else {
+        setIsEffortPickerOpen(true);
+      }
+      return;
+    }
+    if (/^\/canvas$/i.test(nextPrompt)) {
+      setPrompt('');
+      closeAllDropdowns();
+      setViewMode('canvas');
+      return;
+    }
+    if (/^\/chat$/i.test(nextPrompt)) {
+      setPrompt('');
+      closeAllDropdowns();
+      setViewMode('focus');
+      return;
+    }
+
     const nextAttachments = attachments;
     setPrompt('');
     setAttachments([]);
-    setIsMenuOpen(false);
-    setIsModelPickerOpen(false);
+    setDismissedSlashToken(null);
+    closeAllDropdowns();
     await onSubmit(nextPrompt, nextAttachments);
   };
 
@@ -387,6 +825,52 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           : 'border-sage-hairline focus-within:border-muted'
       }`}
     >
+      {/* Automatic '/' Slash-Command Autocomplete Palette */}
+      {isSlashMenuVisible && (
+        <div className="absolute bottom-full left-0 right-0 mb-2.5 rounded-menu bg-surface border border-sage-hairline shadow-xl overflow-hidden z-50 select-none">
+          <div className="px-3 py-1.5 border-b border-sage-hairline-light bg-sage-subtle flex items-center justify-between">
+            <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted flex items-center gap-1.5">
+              <Slash className="w-3 h-3" />
+              <span>Commands</span>
+            </span>
+            <span className="text-[10px] text-muted">↑↓ navigate · Enter select</span>
+          </div>
+          <div ref={slashListRef} className="max-h-56 overflow-y-auto py-1">
+            {filteredSlashOptions.map((item, idx) => {
+              const isSelected = idx === selectedSlashIndex;
+              return (
+                <button
+                  key={item.command}
+                  type="button"
+                  data-slash-idx={idx}
+                  onMouseEnter={() => setSelectedSlashIndex(idx)}
+                  onMouseDown={(e) => {
+                    // Prevent textarea blur before selection applies
+                    e.preventDefault();
+                    applySlashSelection(item, false);
+                  }}
+                  className={`w-full px-3 py-2 text-left flex items-center justify-between gap-3 transition-colors ${
+                    isSelected
+                      ? 'bg-sage-surface text-ink'
+                      : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                  }`}
+                >
+                  <div className="min-w-0 flex items-baseline gap-2.5">
+                    <span className="font-mono text-xs font-semibold text-ink shrink-0">
+                      {item.command}
+                    </span>
+                    <span className="text-xs text-muted truncate">{item.description}</span>
+                  </div>
+                  <span className="px-1.5 py-0.5 rounded bg-sage-subtle border border-sage-hairline text-[10px] font-medium text-muted shrink-0">
+                    {item.sourceLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {branchBadge && (
         <div
           ref={branchPickerRef}
@@ -398,6 +882,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               if (!branchBadge.branches && !branchBadge.onCreateBranch) return;
               setIsMenuOpen(false);
               setIsModelPickerOpen(false);
+              setIsEffortPickerOpen(false);
               setIsBranchPickerOpen((v) => !v);
             }}
             onContextMenu={(e) => {
@@ -551,11 +1036,50 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
           autoFocus={autoFocus}
           rows={1}
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => {
+            setPrompt(e.target.value);
+            if (dismissedSlashToken !== null) {
+              setDismissedSlashToken(null);
+            }
+          }}
           placeholder={placeholder}
           className="w-full bg-transparent border-0 p-0 text-sm text-ink placeholder:text-muted-light focus:outline-none resize-none leading-relaxed min-h-[26px] max-h-44"
           onKeyDown={(e) => {
             if (isIMEComposing(e)) return;
+
+            if (isSlashMenuVisible) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setSelectedSlashIndex((prev) => (prev + 1) % filteredSlashOptions.length);
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setSelectedSlashIndex(
+                  (prev) => (prev - 1 + filteredSlashOptions.length) % filteredSlashOptions.length
+                );
+                return;
+              }
+              if (e.key === 'Tab') {
+                e.preventDefault();
+                const target = filteredSlashOptions[selectedSlashIndex] ?? filteredSlashOptions[0];
+                if (target) applySlashSelection(target, true);
+                return;
+              }
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                const target = filteredSlashOptions[selectedSlashIndex] ?? filteredSlashOptions[0];
+                if (target) applySlashSelection(target, false);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissedSlashToken(prompt);
+                return;
+              }
+            }
+
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               void handleSend();
@@ -566,12 +1090,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
       {/* Bottom Row: Dedicated Action Bar */}
       <div className="flex items-center justify-between px-3 pb-2 pt-1">
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {/* Add Context (+) */}
           <div ref={menuContainerRef} className="relative flex items-center">
             <button
               type="button"
               onClick={() => {
                 setIsModelPickerOpen(false);
+                setIsEffortPickerOpen(false);
                 setIsBranchPickerOpen(false);
                 setIsMenuOpen((v) => !v);
               }}
@@ -618,16 +1144,23 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             )}
           </div>
 
+          {/* Model / Code Agent Selector */}
           <div ref={modelPickerRef} className="relative flex items-center">
             <button
               type="button"
               onClick={() => {
                 setIsMenuOpen(false);
+                setIsEffortPickerOpen(false);
                 setIsBranchPickerOpen(false);
                 const opening = !isModelPickerOpen;
                 setIsModelPickerOpen(opening);
                 if (opening) {
                   void refreshAvailableModels(false);
+                  if (activeSshHost) {
+                    void detectRemoteCLIsForHost(activeSshHost);
+                  } else {
+                    void detectLocalCLIs();
+                  }
                 }
               }}
               title="Select model"
@@ -640,10 +1173,13 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             >
               <ModelBrandIcon
                 provider={effectiveProvider}
-                modelId={activeModelDisplay}
+                modelId={activeRawModelId}
                 className="w-3.5 h-3.5 shrink-0"
               />
-              <span className="truncate">{activeModelDisplay}</span>
+              <span className="truncate">
+                {activeModelDisplay}
+                {activeSshHost && isCLIProvider(effectiveProvider) ? ` @${activeSshHost}` : ''}
+              </span>
               <ChevronDown
                 className={`w-3 h-3 text-muted shrink-0 transition-transform ${
                   isModelPickerOpen ? 'rotate-180' : ''
@@ -661,7 +1197,14 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                     <button
                       type="button"
                       disabled={isAnyModelLoading}
-                      onClick={() => void refreshAvailableModels(true)}
+                      onClick={() => {
+                        void refreshAvailableModels(true);
+                        if (activeSshHost) {
+                          void detectRemoteCLIsForHost(activeSshHost);
+                        } else {
+                          void detectLocalCLIs();
+                        }
+                      }}
                       title="Refresh models"
                       aria-label="Refresh models"
                       className="p-1 rounded text-muted hover:text-ink hover:bg-sage-surface disabled:opacity-50 transition-colors"
@@ -686,7 +1229,8 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                         {group.models.map((modelId) => {
                           const isSelected =
                             effectiveProvider === group.provider &&
-                            activeModelDisplay === modelId;
+                            activeRawModelId === modelId;
+                          const displayName = formatModelLabel(group.provider, modelId);
                           return (
                             <button
                               key={`${group.provider}:${modelId}`}
@@ -704,7 +1248,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                                   modelId={modelId}
                                   className="w-3.5 h-3.5 shrink-0"
                                 />
-                                <span className="truncate">{modelId}</span>
+                                <span className="truncate">{displayName}</span>
                               </span>
                               {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
                             </button>
@@ -759,6 +1303,66 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               </div>
             )}
           </div>
+
+          {/* Reasoning Effort Selector */}
+          {supportedEfforts.length > 0 && (
+            <div ref={effortPickerRef} className="relative flex items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMenuOpen(false);
+                  setIsModelPickerOpen(false);
+                  setIsBranchPickerOpen(false);
+                  setIsEffortPickerOpen((v) => !v);
+                }}
+                title="Reasoning effort"
+                aria-label="Select reasoning effort"
+                className={`h-6 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                  isEffortPickerOpen
+                    ? 'bg-sage-surface border-muted text-ink'
+                    : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
+                }`}
+              >
+                <Gauge className="w-3 h-3 text-muted shrink-0" />
+                <span>{formatEffortLabel(activeEffort)}</span>
+                <ChevronDown
+                  className={`w-3 h-3 text-muted shrink-0 transition-transform ${
+                    isEffortPickerOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {isEffortPickerOpen && (
+                <div className="absolute bottom-full left-0 mb-2 w-40 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1 z-40 select-none">
+                  <div className="px-3 py-1.5 border-b border-sage-hairline-light">
+                    <span className="text-[10.5px] font-semibold text-muted uppercase tracking-wider">
+                      Effort
+                    </span>
+                  </div>
+                  <div className="py-1">
+                    {['default', ...supportedEfforts].map((level) => {
+                      const isSelected = activeEffort === level;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          onClick={() => handleSelectEffort(level)}
+                          className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                            isSelected
+                              ? 'bg-sage-surface text-ink font-medium'
+                              : 'text-ink-secondary hover:bg-sage-subtle hover:text-ink'
+                          }`}
+                        >
+                          <span>{formatEffortLabel(level)}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {isStreaming ? (

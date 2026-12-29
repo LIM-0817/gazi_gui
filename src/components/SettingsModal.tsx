@@ -1,33 +1,76 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Eye,
   EyeOff,
+  FolderOpen,
   KeyRound,
   Loader2,
   Monitor,
   Moon,
+  Plus,
+  RefreshCw,
+  Server,
   ShieldAlert,
   Sun,
+  Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
-import { testLLMConnection } from '../llm/streaming';
-import type { LLMProvider, ThemeMode } from '../types';
+import { isCLIProvider, testLLMConnection } from '../llm/streaming';
+import type { CLIProvider, LLMProvider, ThemeMode } from '../types';
+import type { SSHConfigHostEntry } from '../vite-env';
+import { ModelBrandIcon } from './ModelBrandIcon';
 
 export const SettingsModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isSettingsOpen);
   const settings = useAppStore((s) => s.settings);
+  const cliStatus = useAppStore((s) => s.cliStatus);
+  const isDetectingCLIs = useAppStore((s) => s.isDetectingCLIs);
+  const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const updateSettings = useAppStore((s) => s.updateSettings);
+  const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
+  const addSSHServer = useAppStore((s) => s.addSSHServer);
+  const removeSSHServer = useAppStore((s) => s.removeSSHServer);
+  const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
+
+  const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
 
   const [showKey, setShowKey] = useState(false);
+  const [sshConfigHosts, setSshConfigHosts] = useState<SSHConfigHostEntry[]>([]);
+  const [manualHostInput, setManualHostInput] = useState('');
   const [testState, setTestState] = useState<{
     status: 'idle' | 'testing' | 'ok' | 'error';
     message?: string;
   }>({ status: 'idle' });
 
+  useEffect(() => {
+    if (!isOpen || !isDesktopApp || !window.gaziDesktop?.listSSHConfigHosts) return;
+    void window.gaziDesktop.listSSHConfigHosts().then((hosts) => {
+      setSshConfigHosts(hosts ?? []);
+    });
+  }, [isOpen, isDesktopApp]);
+
   if (!isOpen) return null;
+
+  const savedSSHServers = settings.sshServers ?? [];
+  const savedAliasSet = new Set(savedSSHServers.map((s) => s.alias));
+  const availableSSHConfigHosts = sshConfigHosts.filter((h) => !savedAliasSet.has(h.alias));
+
+  const cliProviders: Array<{ id: CLIProvider; title: string; command: string }> = [
+    { id: 'codex-cli', title: 'Codex CLI', command: 'codex' },
+    { id: 'agy-cli', title: 'Antigravity CLI', command: 'agy' },
+    { id: 'claude-cli', title: 'Claude Code', command: 'claude' },
+  ];
+
+  const handlePickWorkingDir = async () => {
+    const picked = await window.gaziDesktop?.pickFolder?.();
+    if (picked) {
+      updateSettings({ cliWorkingDir: picked });
+    }
+  };
 
   const handleTestConnection = async () => {
     setTestState({ status: 'testing' });
@@ -113,9 +156,242 @@ export const SettingsModal: React.FC = () => {
             </div>
           </div>
 
+          {/* Local CLI Agents (Desktop App) */}
+          {isDesktopApp && (
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center gap-1.5">
+                  <Terminal className="w-3.5 h-3.5 text-ink" />
+                  <label className="text-xs font-semibold text-ink">Local CLI Agents</label>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDetectingCLIs}
+                  onClick={() => void detectLocalCLIs()}
+                  className="text-[11px] text-muted hover:text-ink flex items-center gap-1 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${isDetectingCLIs ? 'animate-spin' : ''}`} />
+                  <span>Scan</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {cliProviders.map((cli) => {
+                  const info = cliStatus[cli.id];
+                  const available = Boolean(info?.available);
+                  const selected = settings.activeProvider === cli.id;
+                  return (
+                    <button
+                      key={cli.id}
+                      type="button"
+                      disabled={!available}
+                      onClick={() => {
+                        updateSettings({ activeProvider: cli.id });
+                        setTestState({ status: 'idle' });
+                      }}
+                      className={`text-left px-3 py-2.5 rounded-xl border transition-all flex flex-col gap-1 disabled:opacity-45 disabled:cursor-not-allowed ${
+                        selected
+                          ? 'bg-sage-surface border-ink text-ink'
+                          : 'bg-surface border-sage-hairline text-muted hover:border-muted hover:text-ink'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-1.5 min-w-0">
+                          <ModelBrandIcon provider={cli.id} modelId="default" className="w-3.5 h-3.5 shrink-0" />
+                          <span className="text-xs font-semibold truncate">{cli.title}</span>
+                        </span>
+                        {selected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
+                      </div>
+                      <span className="text-[10px] font-mono truncate opacity-75">
+                        {available ? info?.version || 'Installed' : `${cli.command} not found`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isCLIProvider(settings.activeProvider) && (
+                <div className="mt-2.5 p-3.5 rounded-xl bg-sage-subtle border border-sage-hairline space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-medium text-ink">Default Local Workspace</label>
+                    <button
+                      type="button"
+                      onClick={() => void handlePickWorkingDir()}
+                      className="text-[11px] text-muted hover:text-ink flex items-center gap-1"
+                    >
+                      <FolderOpen className="w-3 h-3" />
+                      <span>Choose folder</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={settings.cliWorkingDir}
+                    onChange={(e) => updateSettings({ cliWorkingDir: e.target.value })}
+                    placeholder="Default (Home directory)"
+                    className="w-full rounded-pill bg-surface border border-sage-hairline px-3 py-1.5 text-xs font-mono text-ink focus:outline-none focus:border-ink"
+                  />
+                </div>
+              )}
+
+              {/* Remote SSH Servers (~/.ssh/config) */}
+              <div className="mt-4 pt-4 border-t border-sage-hairline-light space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <Server className="w-3.5 h-3.5 text-ink" />
+                    <label className="text-xs font-semibold text-ink">
+                      Remote SSH Servers
+                    </label>
+                  </div>
+                  <span className="text-[10px] font-mono text-muted">~/.ssh/config</span>
+                </div>
+
+                {savedSSHServers.length > 0 && (
+                  <div className="space-y-1.5">
+                    {savedSSHServers.map((srv) => {
+                      const status = remoteCliStatus[srv.alias];
+                      const detectedList = cliProviders.filter(
+                        (c) => status?.clis?.[c.id]?.available
+                      );
+                      return (
+                        <div
+                          key={srv.id}
+                          className="px-3 py-2 rounded-xl bg-sage-subtle border border-sage-hairline flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-ink font-mono truncate">
+                                {srv.alias}
+                              </span>
+                              {(srv.user || srv.hostName) && (
+                                <span className="text-[10px] text-muted font-mono truncate">
+                                  {srv.user ? `${srv.user}@` : ''}
+                                  {srv.hostName || ''}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              {status?.loading ? (
+                                <span className="text-[10px] text-muted flex items-center gap-1">
+                                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                  Scanning remote CLIs
+                                </span>
+                              ) : status?.error ? (
+                                <span className="text-[10px] text-danger truncate max-w-[320px]">
+                                  {status.error}
+                                </span>
+                              ) : detectedList.length > 0 ? (
+                                detectedList.map((c) => (
+                                  <span
+                                    key={c.id}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-surface border border-sage-hairline text-[10px] text-ink"
+                                  >
+                                    <ModelBrandIcon
+                                      provider={c.id}
+                                      modelId="default"
+                                      className="w-2.5 h-2.5"
+                                    />
+                                    <span>{c.command}</span>
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="text-[10px] text-muted">
+                                  No CLIs detected on server
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={status?.loading}
+                              onClick={() => void detectRemoteCLIsForHost(srv.alias)}
+                              title="Scan remote CLIs"
+                              className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface disabled:opacity-40"
+                            >
+                              <RefreshCw
+                                className={`w-3.5 h-3.5 ${status?.loading ? 'animate-spin' : ''}`}
+                              />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeSSHServer(srv.alias)}
+                              title="Remove server"
+                              className="p-1.5 rounded-pill text-muted hover:text-danger hover:bg-danger-surface"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {availableSSHConfigHosts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] text-muted">Add from ~/.ssh/config</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {availableSSHConfigHosts.map((h) => (
+                        <button
+                          key={h.alias}
+                          type="button"
+                          onClick={() =>
+                            addSSHServer({
+                              alias: h.alias,
+                              hostName: h.hostName,
+                              user: h.user,
+                              port: h.port,
+                            })
+                          }
+                          title={
+                            h.hostName
+                              ? `${h.user ? `${h.user}@` : ''}${h.hostName}${h.port ? `:${h.port}` : ''}`
+                              : h.alias
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-pill bg-surface hover:bg-sage-surface border border-sage-hairline hover:border-muted text-[11px] font-mono text-ink transition-colors"
+                        >
+                          <Plus className="w-3 h-3 text-muted" />
+                          <span>{h.alias}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={manualHostInput}
+                    onChange={(e) => setManualHostInput(e.target.value)}
+                    placeholder="Add custom host (e.g. user@gpu-server)"
+                    className="flex-1 rounded-pill bg-surface border border-sage-hairline px-3 py-1.5 text-xs font-mono text-ink focus:outline-none focus:border-ink"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && manualHostInput.trim()) {
+                        e.preventDefault();
+                        addSSHServer({ alias: manualHostInput.trim() });
+                        setManualHostInput('');
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={!manualHostInput.trim()}
+                    onClick={() => {
+                      addSSHServer({ alias: manualHostInput.trim() });
+                      setManualHostInput('');
+                    }}
+                    className="px-3 py-1.5 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface disabled:opacity-40 text-xs font-medium text-ink"
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Active Provider Selector */}
           <div>
-            <label className="block text-xs font-semibold text-ink mb-2">Active Provider</label>
+            <label className="block text-xs font-semibold text-ink mb-2">API Providers</label>
             <div className="grid grid-cols-2 gap-2.5">
               {providers.map((p) => {
                 const selected = settings.activeProvider === p.id;

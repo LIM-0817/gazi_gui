@@ -1,151 +1,491 @@
-import React, { useState } from 'react';
-import { Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  Laptop,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings,
+  Trash2,
+} from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { ContextMenu } from './ContextMenu';
+import { ModelBrandIcon } from './ModelBrandIcon';
 import { isIMEComposing } from '../utils/ime';
+import type { Workspace } from '../types';
+
+export function formatWorkspaceBadgeName(workingDir?: string): string {
+  if (!workingDir) return '';
+  const trimmed = workingDir.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (trimmed === '~' || trimmed === '/') return trimmed;
+  const parts = trimmed.split('/');
+  return parts[parts.length - 1] || trimmed;
+}
+
+interface SpaceDescriptor {
+  key: string;
+  label: string;
+  sshHost: string | null;
+  isConfiguredServer: boolean;
+  subtitle?: string;
+}
 
 export const RootSidebar: React.FC = () => {
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const splitThreadId = useAppStore((s) => s.splitThreadId);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
+  const settings = useAppStore((s) => s.settings);
+  const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
 
-  const createWorkspace = useAppStore((s) => s.createWorkspace);
+  const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
+  const toggleSpaceCollapsed = useAppStore((s) => s.toggleSpaceCollapsed);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
+  const updateWorkspaceWorkingDir = useAppStore((s) => s.updateWorkspaceWorkingDir);
   const deleteWorkspace = useAppStore((s) => s.deleteWorkspace);
+  const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
+  const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
+  const removeSSHServer = useAppStore((s) => s.removeSSHServer);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
+  const toggleRootSidebar = useAppStore((s) => s.toggleRootSidebar);
+
+  const closeDrawerOnMobile = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      toggleRootSidebar(false);
+    }
+  };
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState('');
-  const [contextMenu, setContextMenu] = useState<{
+  const [editingDirWsId, setEditingDirWsId] = useState<string | null>(null);
+  const [editDirDraft, setEditDirDraft] = useState('');
+
+  const [chatMenu, setChatMenu] = useState<{
     x: number;
     y: number;
-    workspaceId: string;
-    title: string;
+    workspace: Workspace;
   } | null>(null);
+  const [spaceMenu, setSpaceMenu] = useState<{
+    x: number;
+    y: number;
+    space: SpaceDescriptor;
+  } | null>(null);
+
+  const { spaces, chatsBySpaceKey } = useMemo(() => {
+    const sshServers = settings.sshServers ?? [];
+    const list: SpaceDescriptor[] = [
+      {
+        key: '__local__',
+        label: 'This computer',
+        sshHost: null,
+        isConfiguredServer: false,
+      },
+    ];
+    const seenHosts = new Set<string>();
+
+    for (const srv of sshServers) {
+      const host = srv.alias.trim();
+      if (!host || seenHosts.has(host)) continue;
+      seenHosts.add(host);
+      list.push({
+        key: host,
+        label: host,
+        sshHost: host,
+        isConfiguredServer: true,
+        subtitle: srv.hostName
+          ? `${srv.user ? `${srv.user}@` : ''}${srv.hostName}`
+          : undefined,
+      });
+    }
+
+    // Ensure any chat tied to an unlisted SSH host still appears under its host Space
+    for (const ws of workspaces) {
+      const host = ws.sshHost?.trim();
+      if (host && !seenHosts.has(host)) {
+        seenHosts.add(host);
+        list.push({
+          key: host,
+          label: host,
+          sshHost: host,
+          isConfiguredServer: false,
+        });
+      }
+    }
+
+    const grouped = new Map<string, Workspace[]>();
+    for (const sp of list) {
+      grouped.set(sp.key, []);
+    }
+    for (const ws of workspaces) {
+      const key = ws.sshHost?.trim() || '__local__';
+      const arr = grouped.get(key) ?? [];
+      arr.push(ws);
+      grouped.set(key, arr);
+    }
+    for (const arr of grouped.values()) {
+      arr.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
+    return { spaces: list, chatsBySpaceKey: grouped };
+  }, [settings.sshServers, workspaces]);
 
   if (!isRootSidebarOpen) return null;
 
-  return (
-    <aside
-      className={`${
-        splitThreadId ? 'w-52' : 'w-60'
-      } shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 z-20 select-none`}
-    >
-      <button
-        type="button"
-        onClick={() => void createWorkspace()}
-        className="w-full flex items-center gap-2 px-3 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-ink text-xs font-medium shadow-xs hover:shadow-sm transition-all"
-      >
-        <Plus className="w-4 h-4 text-ink-secondary" />
-        <span>New Chat</span>
-      </button>
+  const collapsedMap = settings.collapsedSpaces ?? {};
 
-      <nav aria-label="Chat list" className="flex-1 overflow-y-auto flex flex-col gap-0.5">
-        {workspaces.map((ws) => {
-          const isActive = ws.id === activeWorkspaceId;
-          const isEditing = editingId === ws.id;
+  const handleEditWorkspaceFolder = async (ws: Workspace) => {
+    const isLocal = !ws.sshHost;
+    if (isLocal && window.gaziDesktop?.pickFolder) {
+      const picked = await window.gaziDesktop.pickFolder();
+      if (picked !== null) {
+        await updateWorkspaceWorkingDir(ws.id, picked);
+      }
+      return;
+    }
+    setEditDirDraft(ws.workingDir ?? (ws.sshHost ? '~' : ''));
+    setEditingDirWsId(ws.id);
+  };
 
-          if (isEditing) {
-            return (
-              <form
-                key={ws.id}
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void renameWorkspace(ws.id, editDraft);
-                  setEditingId(null);
-                }}
-                className="px-1"
-              >
-                <input
-                  autoFocus
-                  value={editDraft}
-                  onChange={(e) => setEditDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (isIMEComposing(e) && e.key === 'Enter') {
-                      e.preventDefault();
-                    }
-                  }}
-                  onBlur={() => {
-                    void renameWorkspace(ws.id, editDraft);
-                    setEditingId(null);
-                  }}
-                  className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1.5 text-[13px] text-ink focus:outline-none focus:border-ink"
-                />
-              </form>
-            );
-          }
+  const renderWorkspaceRow = (ws: Workspace) => {
+    const isActive = ws.id === activeWorkspaceId;
+    const isEditingTitle = editingId === ws.id;
+    const isEditingDir = editingDirWsId === ws.id;
+    const badgeName = formatWorkspaceBadgeName(ws.workingDir);
 
-          return (
-            <button
-              key={ws.id}
-              type="button"
-              onClick={() => void selectWorkspace(ws.id)}
-              onContextMenu={(e) => {
+    if (isEditingTitle) {
+      return (
+        <form
+          key={ws.id}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void renameWorkspace(ws.id, editDraft);
+            setEditingId(null);
+          }}
+          className="pl-5 pr-1"
+        >
+          <input
+            autoFocus
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (isIMEComposing(e) && e.key === 'Enter') {
                 e.preventDefault();
-                e.stopPropagation();
-                setContextMenu({
-                  x: e.clientX,
-                  y: e.clientY,
-                  workspaceId: ws.id,
-                  title: ws.title,
-                });
-              }}
-              title={ws.title}
-              className={`w-full text-left px-3 py-2 rounded-pill text-[13px] truncate transition-colors ${
-                isActive
-                  ? 'bg-accent-tint text-accent-ink font-medium'
-                  : 'text-ink-secondary hover:bg-sage-surface/70 font-normal'
-              }`}
-            >
-              {ws.title}
-            </button>
-          );
-        })}
-      </nav>
+              }
+              if (e.key === 'Escape') {
+                setEditingId(null);
+              }
+            }}
+            onBlur={() => {
+              void renameWorkspace(ws.id, editDraft);
+              setEditingId(null);
+            }}
+            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[12.5px] text-ink focus:outline-none focus:border-ink"
+          />
+        </form>
+      );
+    }
 
-      <div className="pt-2 border-t border-sage-hairline">
+    if (isEditingDir) {
+      return (
+        <form
+          key={ws.id}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void updateWorkspaceWorkingDir(ws.id, editDirDraft);
+            setEditingDirWsId(null);
+          }}
+          className="pl-5 pr-1"
+        >
+          <input
+            autoFocus
+            value={editDirDraft}
+            placeholder={ws.sshHost ? '~/project' : '/path/to/workspace'}
+            onChange={(e) => setEditDirDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setEditingDirWsId(null);
+              }
+            }}
+            onBlur={() => {
+              void updateWorkspaceWorkingDir(ws.id, editDirDraft);
+              setEditingDirWsId(null);
+            }}
+            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[11.5px] font-mono text-ink focus:outline-none focus:border-ink"
+          />
+        </form>
+      );
+    }
+
+    return (
+      <button
+        key={ws.id}
+        type="button"
+        onClick={() => {
+          void selectWorkspace(ws.id);
+          closeDrawerOnMobile();
+        }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setSpaceMenu(null);
+          setChatMenu({
+            x: e.clientX,
+            y: e.clientY,
+            workspace: ws,
+          });
+        }}
+        className={`w-full text-left pl-5 pr-2 py-1.5 rounded-pill transition-colors flex items-center gap-1.5 min-w-0 ${
+          isActive
+            ? 'bg-sage-surface text-ink font-medium'
+            : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
+        }`}
+      >
+        {ws.defaultProvider && ws.defaultProvider !== 'demo' && (
+          <ModelBrandIcon
+            provider={ws.defaultProvider}
+            modelId={ws.defaultModelId || 'default'}
+            className="w-3 h-3 shrink-0 opacity-85"
+          />
+        )}
+        <span className="truncate text-[12.5px] leading-snug">{ws.title}</span>
+        {badgeName && (
+          <span
+            title={ws.workingDir}
+            className="ml-auto pl-1 text-[10px] font-mono text-muted shrink-0 max-w-[96px] truncate"
+          >
+            @ {badgeName}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <>
+      <div
+        onClick={() => toggleRootSidebar(false)}
+        aria-hidden="true"
+        className="fixed inset-0 z-40 bg-black/35 backdrop-blur-2xs md:hidden"
+      />
+      <aside
+        className={`${
+          splitThreadId ? 'md:w-56' : 'md:w-64'
+        } fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] shadow-2xl md:static md:inset-auto md:z-20 md:shadow-none shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 select-none`}
+      >
         <button
           type="button"
-          onClick={() => setSettingsOpen(true)}
-          title="Settings (⌘,)"
-          aria-label="Settings"
-          className="w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-xs font-medium transition-colors"
+          onClick={() => {
+            const activeWs = workspaces.find((w) => w.id === activeWorkspaceId);
+            openNewChatModal(activeWs?.sshHost ?? null);
+            closeDrawerOnMobile();
+          }}
+          className="w-full flex items-center gap-2 px-3 py-2 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-ink text-xs font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
         >
-          <Settings className="w-4 h-4 shrink-0" />
-          <span>Settings</span>
+          <Plus className="w-4 h-4 text-ink-secondary" />
+          <span>New Chat</span>
         </button>
-      </div>
 
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          onClose={() => setContextMenu(null)}
-          items={[
-            {
-              id: 'rename',
-              label: 'Rename',
-              icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
-              onClick: () => {
-                setEditDraft(contextMenu.title);
-                setEditingId(contextMenu.workspaceId);
+        <nav aria-label="Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1.5">
+          <div className="flex items-center justify-between px-1.5 pt-0.5">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+              SPACES
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setAddSpaceModalOpen(true);
+                closeDrawerOnMobile();
+              }}
+              title="Add SSH server from ~/.ssh/config"
+              aria-label="Add SSH server"
+              className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex flex-col gap-1.5">
+            {spaces.map((space) => {
+              const spaceChats = chatsBySpaceKey.get(space.key) ?? [];
+              const isCollapsed = Boolean(collapsedMap[space.key]);
+              const remoteMeta = space.sshHost ? remoteCliStatus[space.sshHost] : null;
+
+              return (
+                <div key={space.key} className="flex flex-col gap-0.5">
+                  <div
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setChatMenu(null);
+                      setSpaceMenu({ x: e.clientX, y: e.clientY, space });
+                    }}
+                    className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-pill hover:bg-sage-surface/70 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => toggleSpaceCollapsed(space.key)}
+                      title={space.subtitle ? `${space.label} (${space.subtitle})` : space.label}
+                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-ink-secondary hover:text-ink"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="w-3 h-3 text-muted shrink-0" />
+                      ) : (
+                        <ChevronDown className="w-3 h-3 text-muted shrink-0" />
+                      )}
+                      {space.sshHost ? (
+                        <Server className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                      ) : (
+                        <Laptop className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                      )}
+                      <span
+                        className={`text-[12.5px] font-medium truncate ${
+                          space.sshHost ? 'font-mono' : ''
+                        }`}
+                      >
+                        {space.label}
+                      </span>
+                      {remoteMeta?.loading && (
+                        <Loader2 className="w-2.5 h-2.5 text-muted animate-spin shrink-0" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openNewChatModal(space.sshHost);
+                        closeDrawerOnMobile();
+                      }}
+                      title={`New chat in ${space.label}`}
+                      aria-label={`New chat in ${space.label}`}
+                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {!isCollapsed && (
+                    <div className="flex flex-col gap-0.5">
+                      {spaceChats.length > 0 ? (
+                        spaceChats.map((ws) => renderWorkspaceRow(ws))
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            openNewChatModal(space.sshHost);
+                            closeDrawerOnMobile();
+                          }}
+                          className="text-left pl-6 pr-2 py-1 text-[11px] text-muted-light hover:text-muted transition-colors"
+                        >
+                          No chats yet
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </nav>
+
+        <div className="pt-2 border-t border-sage-hairline shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsOpen(true);
+              closeDrawerOnMobile();
+            }}
+            title="Settings (⌘,)"
+            aria-label="Settings"
+            className="w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-xs font-medium transition-colors"
+          >
+            <Settings className="w-4 h-4 shrink-0" />
+            <span>Settings</span>
+          </button>
+        </div>
+
+        {spaceMenu && (
+          <ContextMenu
+            x={spaceMenu.x}
+            y={spaceMenu.y}
+            onClose={() => setSpaceMenu(null)}
+            items={[
+              {
+                id: 'space-new-chat',
+                label: 'New Chat',
+                icon: <Plus className="w-3.5 h-3.5 text-ink" />,
+                onClick: () => openNewChatModal(spaceMenu.space.sshHost),
               },
-            },
-            {
-              id: 'delete',
-              label: 'Delete',
-              danger: true,
-              dividerBefore: true,
-              icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
-              onClick: () => {
-                void deleteWorkspace(contextMenu.workspaceId);
+              {
+                id: 'space-scan-clis',
+                label: 'Scan Code Agents',
+                icon: <RefreshCw className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  if (spaceMenu.space.sshHost) {
+                    void detectRemoteCLIsForHost(spaceMenu.space.sshHost);
+                  } else {
+                    void detectLocalCLIs();
+                  }
+                },
               },
-            },
-          ]}
-        />
-      )}
-    </aside>
+              ...(spaceMenu.space.sshHost && spaceMenu.space.isConfiguredServer
+                ? [
+                    {
+                      id: 'space-remove',
+                      label: 'Remove space',
+                      danger: true,
+                      dividerBefore: true,
+                      icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
+                      onClick: () => removeSSHServer(spaceMenu.space.sshHost!),
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
+
+        {chatMenu && (
+          <ContextMenu
+            x={chatMenu.x}
+            y={chatMenu.y}
+            onClose={() => setChatMenu(null)}
+            items={[
+              {
+                id: 'rename',
+                label: 'Rename',
+                icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  setEditDraft(chatMenu.workspace.title);
+                  setEditingId(chatMenu.workspace.id);
+                },
+              },
+              {
+                id: 'workspace-dir',
+                label: 'Set workspace folder',
+                icon: <FolderOpen className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => void handleEditWorkspaceFolder(chatMenu.workspace),
+              },
+              {
+                id: 'delete',
+                label: 'Delete',
+                danger: true,
+                dividerBefore: true,
+                icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
+                onClick: () => {
+                  void deleteWorkspace(chatMenu.workspace.id);
+                },
+              },
+            ]}
+          />
+        )}
+      </aside>
+    </>
   );
 };

@@ -13,6 +13,12 @@ class BranchGuiDatabase extends Dexie {
       threads: 'id, workspaceId, parentThreadId, updatedAt',
       turns: 'id, workspaceId, threadId, index, createdAt',
     });
+    this.version(2).stores({
+      projects: 'id, updatedAt',
+      workspaces: 'id, updatedAt',
+      threads: 'id, workspaceId, parentThreadId, updatedAt',
+      turns: 'id, workspaceId, threadId, index, createdAt',
+    });
   }
 }
 

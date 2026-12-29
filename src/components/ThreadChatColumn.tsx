@@ -478,9 +478,40 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 </div>
               </>
             ) : turn.assistantResponse ? (
-              <div className="markdown-body">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
-              </div>
+              <>
+                <div className="markdown-body">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{turn.assistantResponse}</ReactMarkdown>
+                </div>
+                {turn.status === 'done' && (
+                  <div className="flex md:hidden items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void branchFromTurnAndAsk({
+                          parentThreadId: thread.id,
+                          forkFromTurnId: turn.id,
+                          prompt: '',
+                          openMode: 'focus',
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-sage-hairline bg-sage-subtle active:bg-sage-surface text-[11px] font-medium text-ink-secondary"
+                    >
+                      <GitBranch className="w-3 h-3 text-leaf-green" />
+                      <span>Branch</span>
+                    </button>
+                    {thread.parentThreadId !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setMergeModalThreadId(thread.id)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-sage-hairline bg-sage-subtle active:bg-sage-surface text-[11px] font-medium text-ink-secondary"
+                      >
+                        <GitMerge className="w-3 h-3 text-merge-mint" />
+                        <span>Merge</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
             ) : (
               <div className="flex items-center gap-2 text-xs text-muted py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-ink" />
@@ -577,8 +608,8 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       )}
 
       {/* Scrollable Open Reading Stream */}
-      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-8 py-8">
-        <div className="max-w-2xl mx-auto flex flex-col gap-8">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8">
+        <div className="max-w-2xl mx-auto flex flex-col gap-6 sm:gap-8">
           {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 → branch-3 in parent's color */}
           {parentThread &&
             renderBranchLog(
@@ -625,7 +656,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       </div>
 
       {/* AGY / Codex 2-Tier Bottom Prompt Composer with Top-Left Branch Tag */}
-      <div className="px-8 pb-6 pt-5 bg-surface shrink-0">
+      <div className="px-4 sm:px-8 pb-6 pt-5 bg-surface shrink-0">
         <div className="max-w-2xl mx-auto">
           <ChatComposer
             placeholder="Ask anything"
@@ -649,6 +680,16 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                   targetThreadId: targetId ?? thread.id,
                 });
               },
+            }}
+            slashContext={{
+              canMerge: canMergeCurrentThread,
+              onBranch: async (branchPrompt) => {
+                const newId = await createBranchFromThreadHead(thread.id);
+                if (newId && branchPrompt?.trim()) {
+                  await sendPromptInThread(newId, branchPrompt.trim());
+                }
+              },
+              onMerge: () => setMergeModalThreadId(thread.id),
             }}
             isStreaming={Boolean(activeStreamingTurn)}
             onStopStreaming={

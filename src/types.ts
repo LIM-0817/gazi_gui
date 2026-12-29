@@ -1,16 +1,28 @@
-export type LLMProvider = 'openai' | 'anthropic' | 'gemini' | 'demo';
+export type CLIProvider = 'codex-cli' | 'agy-cli' | 'claude-cli';
+
+export type LLMProvider = 'openai' | 'anthropic' | 'gemini' | CLIProvider | 'demo';
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 export type ViewMode = 'canvas' | 'focus';
 
-/**
- * 좌측 리스트의 각 항목 = 1개의 Root 대화(Workspace).
- * 하나의 Root 대화에 들어가면 해당 Root와 그 하위 분기들로만 이루어진 2D 캔버스 맵이 열립니다.
- */
+export interface SSHServer {
+  id: string;
+  alias: string;
+  hostName?: string;
+  user?: string;
+  port?: number;
+  createdAt: number;
+}
+
 export interface Workspace {
   id: string;
   title: string;
+  sshHost?: string | null;
+  workingDir?: string;
+  defaultProvider?: LLMProvider;
+  defaultModelId?: string;
+  defaultEffort?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -32,6 +44,7 @@ export interface ThreadNode {
   position: { x: number; y: number };
   hasManualPosition?: boolean;
   collapsedOnCanvas?: boolean;   // true면 2D 캔버스에서 레인을 접고 부모 질문 옆 배지로 축약 표시
+  cliSessions?: Record<string, { sessionId: string; lastTurnId: string }>;
   createdAt: number;
   updatedAt: number;
 }
@@ -70,6 +83,7 @@ export interface Turn {
 export interface ProviderSettings {
   theme: ThemeMode;
   activeProvider: LLMProvider;
+  reasoningEffort: string;
   openaiApiKey: string;
   openaiBaseUrl: string;
   openaiModel: string;
@@ -77,6 +91,12 @@ export interface ProviderSettings {
   anthropicModel: string;
   geminiApiKey: string;
   geminiModel: string;
+  codexCliModel: string;
+  agyCliModel: string;
+  claudeCliModel: string;
+  cliWorkingDir: string;
+  sshServers: SSHServer[];
+  collapsedSpaces?: Record<string, boolean>;
   systemPrompt: string;
 }
 

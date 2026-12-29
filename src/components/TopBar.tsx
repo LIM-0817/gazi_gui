@@ -37,10 +37,11 @@ export const TopBar: React.FC = () => {
 
   return (
     <header
-      className={`h-12 shrink-0 border-b border-sage-hairline bg-surface flex items-center justify-between z-30 select-none ${
-        isMacElectron ? 'app-drag-region pl-[84px] pr-4' : 'px-4'
+      className={`shrink-0 border-b border-sage-hairline bg-surface z-30 select-none ${
+        isMacElectron ? 'app-drag-region pl-[84px] pr-4' : 'px-3 md:px-4'
       }`}
     >
+      <div className="h-12 flex items-center justify-between">
       {/* Left: Session Sidebar Toggle + Back (<) + Forward (>) + Search (Magnifier) */}
       <div className="app-no-drag flex items-center gap-1">
         <button
@@ -152,6 +153,7 @@ export const TopBar: React.FC = () => {
             <MessageSquare className="w-3.5 h-3.5" />
           </button>
         </nav>
+      </div>
       </div>
     </header>
   );

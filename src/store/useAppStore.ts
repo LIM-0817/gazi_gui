@@ -2,19 +2,23 @@ import { contextFor, mergeInputs } from './context';
 import { create } from 'zustand';
 import { db } from '../db';
 import type {
+  CLIProvider,
   ContextAttachment,
   ContextLineageReport,
   LLMProvider,
   ProviderSettings,
+  SSHServer,
   ThreadNode,
   Turn,
   ViewMode,
   Workspace,
 } from '../types';
+import type { LocalCLIInfo } from '../vite-env';
 import {
   fetchProviderModels,
   generateChatTitle,
   getProviderCredentialFingerprint,
+  isCLIProvider,
   isProviderConfigured,
   streamLLMResponse,
   summarizeBranchForMerge,
@@ -70,6 +74,7 @@ const DEFAULT_SETTINGS: ProviderSettings = {
     : envGemini
     ? 'gemini'
     : 'demo',
+  reasoningEffort: 'default',
   openaiApiKey: envOpenAI,
   openaiBaseUrl:
     (import.meta.env.VITE_OPENAI_BASE_URL as string | undefined)?.trim() ||
@@ -79,12 +84,24 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   anthropicModel: 'claude-sonnet-4-20250514',
   geminiApiKey: envGemini,
   geminiModel: 'gemini-2.5-flash',
+  codexCliModel: 'default',
+  agyCliModel: 'default',
+  claudeCliModel: 'default',
+  cliWorkingDir: '',
+  sshServers: [],
+  collapsedSpaces: {},
   systemPrompt:
     'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
 };
 
-function sanitizeActiveProvider(settings: ProviderSettings): ProviderSettings {
-  if (settings.activeProvider === 'demo' || isProviderConfigured(settings.activeProvider, settings)) {
+function sanitizeActiveProvider(
+  settings: ProviderSettings,
+  cliStatus?: Partial<Record<CLIProvider, LocalCLIInfo>>
+): ProviderSettings {
+  if (
+    settings.activeProvider === 'demo' ||
+    isProviderConfigured(settings.activeProvider, settings, cliStatus)
+  ) {
     return settings;
   }
   const fallback: LLMProvider = isProviderConfigured('openai', settings)
@@ -93,6 +110,12 @@ function sanitizeActiveProvider(settings: ProviderSettings): ProviderSettings {
     ? 'anthropic'
     : isProviderConfigured('gemini', settings)
     ? 'gemini'
+    : cliStatus && isProviderConfigured('codex-cli', settings, cliStatus)
+    ? 'codex-cli'
+    : cliStatus && isProviderConfigured('agy-cli', settings, cliStatus)
+    ? 'agy-cli'
+    : cliStatus && isProviderConfigured('claude-cli', settings, cliStatus)
+    ? 'claude-cli'
     : 'demo';
   return { ...settings, activeProvider: fallback };
 }
@@ -187,11 +210,25 @@ interface AppState {
   mergeModalThreadId: string | null;
   // Rename Branch Modal target thread ID
   renameBranchModalThreadId: string | null;
+  isNewChatModalOpen: boolean;
+  newChatPresetSshHost: string | null;
+  isAddSpaceModalOpen: boolean;
 
   settings: ProviderSettings;
   providerModels: Partial<Record<LLMProvider, string[]>>;
   loadingProviderModels: Partial<Record<LLMProvider, boolean>>;
   fetchedProviderFingerprints: Partial<Record<LLMProvider, string>>;
+  cliStatus: Partial<Record<CLIProvider, LocalCLIInfo>>;
+  isDetectingCLIs: boolean;
+  remoteCliStatus: Record<
+    string,
+    {
+      ok: boolean;
+      error: string | null;
+      loading: boolean;
+      clis: Partial<Record<CLIProvider, LocalCLIInfo>>;
+    }
+  >;
   isSettingsOpen: boolean;
   isContextInspectorOpen: boolean;
   inspectSplit: boolean;
@@ -200,10 +237,31 @@ interface AppState {
 
   init: () => Promise<void>;
   refreshWorkspaceMeta: () => Promise<void>;
-  createWorkspace: (title?: string, initialPrompt?: string) => Promise<string>;
+  createWorkspace: (
+    title?: string,
+    initialPrompt?: string,
+    opts?: {
+      sshHost?: string | null;
+      workingDir?: string;
+      provider?: LLMProvider;
+      modelId?: string;
+      effort?: string;
+    }
+  ) => Promise<string>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
+  updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
+
+  openNewChatModal: (presetSshHost?: string | null) => void;
+  closeNewChatModal: () => void;
+  setAddSpaceModalOpen: (open: boolean) => void;
+  toggleSpaceCollapsed: (spaceKey: string) => void;
+
+  addSSHServer: (server: Omit<SSHServer, 'id' | 'createdAt'>) => void;
+  removeSSHServer: (alias: string) => void;
+  detectRemoteCLIsForHost: (sshHost: string) => Promise<void>;
+  detectAllRemoteCLIs: () => Promise<void>;
 
   setViewMode: (mode: ViewMode) => void;
   enterThreadFocus: (threadId: string, turnId?: string | null) => void;
@@ -220,6 +278,7 @@ interface AppState {
   toggleGitGraph: (open?: boolean) => void;
   updateSettings: (patch: Partial<ProviderSettings>) => void;
   refreshAvailableModels: (force?: boolean) => Promise<void>;
+  detectLocalCLIs: () => Promise<void>;
 
   goBack: () => Promise<void>;
   goForward: () => Promise<void>;
@@ -289,16 +348,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   isSearchOpen: false,
   mergeModalThreadId: null,
   renameBranchModalThreadId: null,
+  isNewChatModalOpen: false,
+  newChatPresetSshHost: null,
+  isAddSpaceModalOpen: false,
 
   settings: loadSettings(),
   providerModels: {},
   loadingProviderModels: {},
   fetchedProviderFingerprints: {},
+  cliStatus: {},
+  isDetectingCLIs: false,
+  remoteCliStatus: {},
   isSettingsOpen: false,
   isContextInspectorOpen: false,
   inspectSplit: false,
-  isRootSidebarOpen: true,
-  isGitGraphOpen: true,
+  isRootSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
+  isGitGraphOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
 
   getActiveModelId: (providerOverride) => {
     const s = get().settings;
@@ -306,6 +371,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (p === 'openai') return s.openaiModel || 'gpt-4.1-mini';
     if (p === 'anthropic') return s.anthropicModel || 'claude-sonnet-4-20250514';
     if (p === 'gemini') return s.geminiModel || 'gemini-2.5-flash';
+    if (p === 'codex-cli') return s.codexCliModel || 'default';
+    if (p === 'agy-cli') return s.agyCliModel || 'default';
+    if (p === 'claude-cli') return s.claudeCliModel || 'default';
     return 'context-isolation-simulator';
   },
 
@@ -371,20 +439,65 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ initialized: true, workspaces: [] });
       }
       void get().refreshAvailableModels(false);
+      void get().detectLocalCLIs();
+      void get().detectAllRemoteCLIs();
     })();
     return initPromise;
   },
 
-  createWorkspace: async (title, initialPrompt) => {
+  createWorkspace: async (title, initialPrompt, opts) => {
     const now = Date.now();
     const trimmedPrompt = initialPrompt?.trim() ?? '';
     const finalTitle =
       title?.trim() ||
       (trimmedPrompt ? summarizeTitle(trimmedPrompt) : `New Chat ${get().workspaces.length + 1}`);
 
+    const resolvedSshHost = opts?.sshHost?.trim() || null;
+    const resolvedWorkingDir =
+      opts?.workingDir !== undefined
+        ? opts.workingDir.trim() || undefined
+        : !resolvedSshHost && get().settings.cliWorkingDir.trim()
+        ? get().settings.cliWorkingDir.trim()
+        : undefined;
+
+    const chosenProvider = opts?.provider ?? get().settings.activeProvider;
+    const chosenModelId = opts?.modelId ?? get().getActiveModelId(chosenProvider);
+    const chosenEffort = opts?.effort ?? get().settings.reasoningEffort ?? 'default';
+
+    const spaceKey = resolvedSshHost || '__local__';
+    const nextCollapsed = {
+      ...(get().settings.collapsedSpaces ?? {}),
+      [spaceKey]: false,
+    };
+
+    const settingsPatch: Partial<ProviderSettings> = {
+      collapsedSpaces: nextCollapsed,
+      reasoningEffort: chosenEffort,
+    };
+    if (!resolvedSshHost && resolvedWorkingDir) {
+      settingsPatch.cliWorkingDir = resolvedWorkingDir;
+    }
+    if (opts?.provider) {
+      settingsPatch.activeProvider = opts.provider;
+      if (opts.modelId) {
+        if (opts.provider === 'openai') settingsPatch.openaiModel = opts.modelId;
+        else if (opts.provider === 'anthropic') settingsPatch.anthropicModel = opts.modelId;
+        else if (opts.provider === 'gemini') settingsPatch.geminiModel = opts.modelId;
+        else if (opts.provider === 'codex-cli') settingsPatch.codexCliModel = opts.modelId;
+        else if (opts.provider === 'agy-cli') settingsPatch.agyCliModel = opts.modelId;
+        else if (opts.provider === 'claude-cli') settingsPatch.claudeCliModel = opts.modelId;
+      }
+    }
+    get().updateSettings(settingsPatch);
+
     const ws: Workspace = {
       id: uid('ws'),
       title: finalTitle,
+      sshHost: resolvedSshHost,
+      workingDir: resolvedWorkingDir,
+      defaultProvider: chosenProvider,
+      defaultModelId: chosenModelId,
+      defaultEffort: chosenEffort,
       createdAt: now,
       updatedAt: now,
     };
@@ -412,6 +525,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaces: [ws, ...state.workspaces],
       activeWorkspaceId: ws.id,
       mergeModalThreadId: null,
+      isNewChatModalOpen: false,
+      newChatPresetSshHost: null,
       threads: [rootThread],
       turns: [],
       activeThreadId: rootThread.id,
@@ -436,6 +551,31 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   selectWorkspace: async (workspaceId) => {
+    const wsObj = get().workspaces.find((w) => w.id === workspaceId);
+    const wsSshHost = wsObj?.sshHost?.trim() || null;
+    const cliStatusForWs = wsSshHost
+      ? get().remoteCliStatus[wsSshHost]?.clis
+      : get().cliStatus;
+
+    if (
+      wsObj?.defaultProvider &&
+      isProviderConfigured(wsObj.defaultProvider, get().settings, cliStatusForWs)
+    ) {
+      const patch: Partial<ProviderSettings> = {
+        activeProvider: wsObj.defaultProvider,
+        ...(wsObj.defaultEffort ? { reasoningEffort: wsObj.defaultEffort } : {}),
+      };
+      if (wsObj.defaultModelId) {
+        if (wsObj.defaultProvider === 'openai') patch.openaiModel = wsObj.defaultModelId;
+        else if (wsObj.defaultProvider === 'anthropic') patch.anthropicModel = wsObj.defaultModelId;
+        else if (wsObj.defaultProvider === 'gemini') patch.geminiModel = wsObj.defaultModelId;
+        else if (wsObj.defaultProvider === 'codex-cli') patch.codexCliModel = wsObj.defaultModelId;
+        else if (wsObj.defaultProvider === 'agy-cli') patch.agyCliModel = wsObj.defaultModelId;
+        else if (wsObj.defaultProvider === 'claude-cli') patch.claudeCliModel = wsObj.defaultModelId;
+      }
+      get().updateSettings(patch);
+    }
+
     let [threads, turns] = await Promise.all([
       db.threads.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
       db.turns.where('workspaceId').equals(workspaceId).sortBy('createdAt'),
@@ -494,6 +634,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       workspaces: state.workspaces.map((w) =>
         w.id === workspaceId ? { ...w, title: trimmed, updatedAt: now } : w
+      ),
+    }));
+  },
+
+  updateWorkspaceWorkingDir: async (workspaceId, workingDir) => {
+    const cleanDir = workingDir.trim() || undefined;
+    const now = Date.now();
+    await db.workspaces.update(workspaceId, { workingDir: cleanDir, updatedAt: now });
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === workspaceId ? { ...w, workingDir: cleanDir, updatedAt: now } : w
       ),
     }));
   },
@@ -568,9 +719,109 @@ export const useAppStore = create<AppState>((set, get) => ({
   setMergeModalThreadId: (threadId) => set({ mergeModalThreadId: threadId }),
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
+  openNewChatModal: (presetSshHost = null) => {
+    const cleanHost = presetSshHost?.trim() || null;
+    set({ isNewChatModalOpen: true, newChatPresetSshHost: cleanHost });
+    if (cleanHost) {
+      if (!get().remoteCliStatus[cleanHost]) {
+        void get().detectRemoteCLIsForHost(cleanHost);
+      }
+    } else {
+      void get().detectLocalCLIs();
+    }
+  },
+  closeNewChatModal: () => set({ isNewChatModalOpen: false, newChatPresetSshHost: null }),
+  setAddSpaceModalOpen: (open) => set({ isAddSpaceModalOpen: open }),
+  toggleSpaceCollapsed: (spaceKey) => {
+    const current = get().settings.collapsedSpaces ?? {};
+    get().updateSettings({
+      collapsedSpaces: {
+        ...current,
+        [spaceKey]: !current[spaceKey],
+      },
+    });
+  },
+
+  addSSHServer: (server) => {
+    const alias = server.alias.trim();
+    if (!alias) return;
+    const existing = get().settings.sshServers ?? [];
+    if (existing.some((s) => s.alias === alias)) {
+      void get().detectRemoteCLIsForHost(alias);
+      return;
+    }
+    const nextServer: SSHServer = {
+      id: uid('ssh'),
+      alias,
+      hostName: server.hostName?.trim() || undefined,
+      user: server.user?.trim() || undefined,
+      port: server.port,
+      createdAt: Date.now(),
+    };
+    get().updateSettings({ sshServers: [...existing, nextServer] });
+    void get().detectRemoteCLIsForHost(alias);
+  },
+
+  removeSSHServer: (alias) => {
+    const existing = get().settings.sshServers ?? [];
+    get().updateSettings({ sshServers: existing.filter((s) => s.alias !== alias) });
+    set((state) => {
+      const next = { ...state.remoteCliStatus };
+      delete next[alias];
+      return { remoteCliStatus: next };
+    });
+  },
+
+  detectRemoteCLIsForHost: async (sshHost) => {
+    const host = sshHost.trim();
+    if (!host || typeof window === 'undefined' || !window.gaziDesktop?.detectRemoteCLIs) return;
+    set((state) => ({
+      remoteCliStatus: {
+        ...state.remoteCliStatus,
+        [host]: {
+          ok: state.remoteCliStatus[host]?.ok ?? false,
+          error: null,
+          loading: true,
+          clis: state.remoteCliStatus[host]?.clis ?? {},
+        },
+      },
+    }));
+    try {
+      const res = await window.gaziDesktop.detectRemoteCLIs(host);
+      set((state) => ({
+        remoteCliStatus: {
+          ...state.remoteCliStatus,
+          [host]: {
+            ok: res.ok,
+            error: res.error,
+            loading: false,
+            clis: res.clis,
+          },
+        },
+      }));
+    } catch (err) {
+      set((state) => ({
+        remoteCliStatus: {
+          ...state.remoteCliStatus,
+          [host]: {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+            loading: false,
+            clis: {},
+          },
+        },
+      }));
+    }
+  },
+
+  detectAllRemoteCLIs: async () => {
+    const servers = get().settings.sshServers ?? [];
+    await Promise.all(servers.map((s) => get().detectRemoteCLIsForHost(s.alias)));
+  },
+
   setSettingsOpen: (open) => {
     if (!open) {
-      const sanitized = sanitizeActiveProvider(get().settings);
+      const sanitized = sanitizeActiveProvider(get().settings, get().cliStatus);
       if (sanitized.activeProvider !== get().settings.activeProvider) {
         saveSettingsToStorage(sanitized);
         set({ settings: sanitized, isSettingsOpen: false });
@@ -581,6 +832,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return;
     }
     set({ isSettingsOpen: true });
+    void get().detectLocalCLIs();
   },
   setSearchOpen: (open) => set({ isSearchOpen: open }),
   setContextInspectorOpen: (open, split = false) => set({ isContextInspectorOpen: open, inspectSplit: split }),
@@ -809,6 +1061,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
   },
 
+  detectLocalCLIs: async () => {
+    if (typeof window === 'undefined' || !window.gaziDesktop?.detectCLIs) return;
+    if (get().isDetectingCLIs) return;
+    set({ isDetectingCLIs: true });
+    try {
+      const detected = await window.gaziDesktop.detectCLIs();
+      set((state) => {
+        const nextModels = { ...state.providerModels };
+        for (const id of ['codex-cli', 'agy-cli', 'claude-cli'] as const) {
+          if (detected[id]?.available && detected[id].models.length > 0) {
+            nextModels[id] = detected[id].models;
+          } else {
+            delete nextModels[id];
+          }
+        }
+        const sanitized = sanitizeActiveProvider(state.settings, detected);
+        if (sanitized.activeProvider !== state.settings.activeProvider) {
+          saveSettingsToStorage(sanitized);
+        }
+        return {
+          cliStatus: detected,
+          providerModels: nextModels,
+          settings: sanitized,
+          isDetectingCLIs: false,
+        };
+      });
+    } catch {
+      set({ isDetectingCLIs: false });
+    }
+  },
+
   branchFromTurnAndAsk: async ({
     parentThreadId,
     forkFromTurnId,
@@ -1026,7 +1309,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       get().workspaces.find((w) => w.id === thread.workspaceId)?.title ?? thread.title;
 
     if (threadTurns.length === 0 && isDefaultTitle) {
-      if (!shouldAutoSummarizeRoot || provider === 'demo') {
+      if (!shouldAutoSummarizeRoot || provider === 'demo' || isCLIProvider(provider)) {
         const fallbackTitle = summarizeTitle(displayPrompt);
         await get().renameThread(threadId, fallbackTitle);
         if (thread.parentThreadId === null) {
@@ -1071,14 +1354,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     if (!await persistedContext(report, newTurn)) return contextChanged();
+    const activeEffort = settings.reasoningEffort || 'default';
     void db.threads.update(threadId, { updatedAt: now });
-    void db.workspaces.update(thread.workspaceId, { updatedAt: now });
+    void db.workspaces.update(thread.workspaceId, {
+      updatedAt: now,
+      defaultProvider: provider,
+      defaultModelId: modelId,
+      defaultEffort: activeEffort,
+    });
 
     set((prev) => prev.activeWorkspaceId !== thread.workspaceId ? {} : ({
       turns: [...prev.turns, newTurn],
       threads: prev.threads.map((t) => (t.id === threadId ? { ...t, updatedAt: now } : t)),
       workspaces: prev.workspaces
-        .map((w) => (w.id === thread.workspaceId ? { ...w, updatedAt: now } : w))
+        .map((w) =>
+          w.id === thread.workspaceId
+            ? {
+                ...w,
+                updatedAt: now,
+                defaultProvider: provider,
+                defaultModelId: modelId,
+                defaultEffort: activeEffort,
+              }
+            : w
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt),
     }));
     void get().refreshWorkspaceMeta();
@@ -1088,6 +1387,43 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     let accumulated = '';
     let lastDbFlush = 0;
+    let capturedCliSessionId: string | null = null;
+
+    const activeWsForCwd = get().workspaces.find((w) => w.id === thread.workspaceId);
+    const effectiveSshHost = activeWsForCwd?.sshHost?.trim() || undefined;
+    const effectiveCliCwd =
+      activeWsForCwd?.workingDir?.trim() ||
+      (effectiveSshHost ? undefined : settings.cliWorkingDir.trim() || undefined);
+    const cliSessionKey = effectiveSshHost ? `${provider}@${effectiveSshHost}` : provider;
+
+    // Resolve native CLI resume/fork session while preserving GaziGUI's strict context isolation
+    let cliResumeSessionId: string | undefined;
+    let cliForkSessionId: string | undefined;
+    if (isCLIProvider(provider)) {
+      const lastEffectiveTurnId = report.effectiveTurns.at(-1)?.turn.id ?? null;
+      const ownCliSession = thread.cliSessions?.[cliSessionKey];
+      if (
+        ownCliSession &&
+        report.totalMutedTurns === 0 &&
+        lastEffectiveTurnId &&
+        ownCliSession.lastTurnId === lastEffectiveTurnId
+      ) {
+        cliResumeSessionId = ownCliSession.sessionId;
+      } else if (
+        threadTurns.length === 0 &&
+        thread.parentThreadId &&
+        thread.forkFromTurnId &&
+        report.totalBlockedAfterForkTurns === 0 &&
+        report.totalMutedTurns === 0 &&
+        provider !== 'agy-cli'
+      ) {
+        const parentThread = get().threads.find((t) => t.id === thread.parentThreadId);
+        const parentCliSession = parentThread?.cliSessions?.[cliSessionKey];
+        if (parentCliSession && parentCliSession.lastTurnId === thread.forkFromTurnId) {
+          cliForkSessionId = parentCliSession.sessionId;
+        }
+      }
+    }
 
     try {
       const current = get().buildContextReport(threadId);
@@ -1096,15 +1432,28 @@ export const useAppStore = create<AppState>((set, get) => ({
           current.effectiveTurns.some(({turn}, i) => turn.id !== sourceTurnIds[i])) {
         throw new Error('Conversation context changed. Please send your message again.');
       }
+
       await streamLLMResponse({
         provider,
         modelId,
+        effort: activeEffort,
         messages,
         settings,
         contextMeta: {
           includedCount: report.totalIncludedTurns,
           blockedSiblingOrLaterCount: report.totalBlockedAfterForkTurns,
         },
+        cliSession: isCLIProvider(provider)
+          ? {
+              cwd: effectiveCliCwd,
+              sshHost: effectiveSshHost,
+              resumeSessionId: cliResumeSessionId,
+              forkSessionId: cliForkSessionId,
+              onSessionId: (sid) => {
+                capturedCliSessionId = sid;
+              },
+            }
+          : undefined,
         signal: controller.signal,
         onDelta: (delta) => {
           accumulated += delta;
@@ -1127,6 +1476,21 @@ export const useAppStore = create<AppState>((set, get) => ({
         assistantResponse: accumulated,
         status: 'done',
       });
+
+      if (isCLIProvider(provider) && capturedCliSessionId) {
+        const latestThread = get().threads.find((t) => t.id === threadId);
+        const nextCliSessions = {
+          ...(latestThread?.cliSessions ?? {}),
+          [cliSessionKey]: { sessionId: capturedCliSessionId, lastTurnId: newTurn.id },
+        };
+        await db.threads.update(threadId, { cliSessions: nextCliSessions });
+        set((prev) => ({
+          threads: prev.threads.map((t) =>
+            t.id === threadId ? { ...t, cliSessions: nextCliSessions } : t
+          ),
+        }));
+      }
+
       set((prev) => ({
         turns: prev.turns.map((t) =>
           t.id === newTurn.id ? { ...t, assistantResponse: accumulated, status: 'done' } : t
@@ -1134,7 +1498,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
 
       // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (Ollama 등 단일 동시성 로컬 LLM 큐 충돌 방지)
-      if (shouldAutoSummarizeRoot && provider !== 'demo') {
+      if (shouldAutoSummarizeRoot && provider !== 'demo' && !isCLIProvider(provider)) {
         const targetWsId = thread.workspaceId;
         void generateChatTitle({
           userPrompt: displayPrompt,

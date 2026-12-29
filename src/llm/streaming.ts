@@ -1,5 +1,12 @@
 import { eligible } from '../store/context';
-import type { LLMProvider, ProviderSettings, Turn } from '../types';
+import type { CLIProvider, LLMProvider, ProviderSettings, Turn } from '../types';
+import type { LocalCLIInfo, LocalCLIProviderId } from '../vite-env';
+
+export const CLI_PROVIDERS: CLIProvider[] = ['codex-cli', 'agy-cli', 'claude-cli'];
+
+export function isCLIProvider(provider: LLMProvider): provider is CLIProvider {
+  return provider === 'codex-cli' || provider === 'agy-cli' || provider === 'claude-cli';
+}
 
 export interface ChatMessagePayload {
   role: 'system' | 'user' | 'assistant';
@@ -9,11 +16,19 @@ export interface ChatMessagePayload {
 export interface StreamOptions {
   provider: LLMProvider;
   modelId: string;
+  effort?: string;
   messages: ChatMessagePayload[];
   settings: ProviderSettings;
   contextMeta?: {
     includedCount: number;
     blockedSiblingOrLaterCount: number;
+  };
+  cliSession?: {
+    cwd?: string;
+    sshHost?: string;
+    resumeSessionId?: string;
+    forkSessionId?: string;
+    onSessionId?: (sessionId: string) => void;
   };
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
@@ -32,6 +47,18 @@ export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: strin
     label: 'Google Gemini',
     models: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
   },
+  'codex-cli': {
+    label: 'Codex CLI',
+    models: ['default'],
+  },
+  'agy-cli': {
+    label: 'Antigravity CLI',
+    models: ['default'],
+  },
+  'claude-cli': {
+    label: 'Claude Code',
+    models: ['default', 'sonnet', 'opus', 'haiku'],
+  },
   demo: {
     label: 'Demo Simulator',
     models: ['context-isolation-simulator'],
@@ -43,8 +70,18 @@ export function isLocalOpenAIEndpoint(settings: ProviderSettings): boolean {
   return Boolean(baseUrl) && !baseUrl.includes('api.openai.com') && !settings.openaiApiKey.trim();
 }
 
-export function isProviderConfigured(provider: LLMProvider, settings: ProviderSettings): boolean {
+export function isProviderConfigured(
+  provider: LLMProvider,
+  settings: ProviderSettings,
+  cliStatus?: Partial<Record<LocalCLIProviderId, LocalCLIInfo>>
+): boolean {
   if (provider === 'demo') return true;
+  if (isCLIProvider(provider)) {
+    const isDesktop = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
+    if (!isDesktop) return false;
+    if (cliStatus) return Boolean(cliStatus[provider]?.available);
+    return true;
+  }
   if (provider === 'openai') {
     const hasKey = Boolean(settings.openaiApiKey.trim());
     const baseUrl = settings.openaiBaseUrl.trim();
@@ -213,6 +250,12 @@ export async function testLLMConnection(settings: ProviderSettings): Promise<str
       ? settings.anthropicModel
       : settings.activeProvider === 'gemini'
       ? settings.geminiModel
+      : settings.activeProvider === 'codex-cli'
+      ? settings.codexCliModel || 'default'
+      : settings.activeProvider === 'agy-cli'
+      ? settings.agyCliModel || 'default'
+      : settings.activeProvider === 'claude-cli'
+      ? settings.claudeCliModel || 'default'
       : 'context-isolation-simulator';
 
   try {
@@ -243,7 +286,105 @@ export async function streamLLMResponse(opts: StreamOptions): Promise<void> {
   if (provider === 'gemini') {
     return streamGemini(opts);
   }
+  if (isCLIProvider(provider)) {
+    return streamCLI(opts);
+  }
   return streamDemoSimulator(opts);
+}
+
+function buildCliPromptFromMessages(
+  messages: ChatMessagePayload[],
+  hasNativeSessionContext: boolean
+): string {
+  const nonSystem = messages.filter((m) => m.role !== 'system');
+  const latestUser = nonSystem[nonSystem.length - 1]?.content ?? '';
+  if (hasNativeSessionContext || nonSystem.length <= 1) {
+    return latestUser;
+  }
+
+  const prior = nonSystem.slice(0, -1);
+  const transcript = prior
+    .map((m) => `${m.role === 'assistant' ? '[Assistant]' : '[User]'}\n${m.content}`)
+    .join('\n\n');
+
+  return [
+    '[Isolated Branch Context — Continue strictly from these prior ancestor turns]',
+    transcript,
+    '[Current User Request]',
+    latestUser,
+  ].join('\n\n');
+}
+
+async function streamCLI(opts: StreamOptions): Promise<void> {
+  const { provider, modelId, messages, settings, cliSession, signal, onDelta } = opts;
+  if (!isCLIProvider(provider)) {
+    throw new Error(`Unsupported CLI provider: ${provider}`);
+  }
+  if (typeof window === 'undefined' || !window.gaziDesktop?.startCLIStream) {
+    throw new Error('Local CLI providers require the GaziGUI desktop app.');
+  }
+
+  const hasNativeSession = Boolean(cliSession?.resumeSessionId || cliSession?.forkSessionId);
+  const prompt = buildCliPromptFromMessages(messages, hasNativeSession);
+  const requestId = `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+  return new Promise<void>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+
+    const onAbort = () => {
+      window.gaziDesktop?.abortCLIStream?.(requestId);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+
+    window.gaziDesktop!.startCLIStream!(
+      {
+        requestId,
+        provider,
+        modelId: modelId || 'default',
+        effort: opts.effort || settings.reasoningEffort || 'default',
+        prompt,
+        cwd: cliSession?.cwd || (cliSession?.sshHost ? undefined : settings.cliWorkingDir.trim() || undefined),
+        sshHost: cliSession?.sshHost,
+        resumeSessionId: cliSession?.resumeSessionId,
+        forkSessionId: cliSession?.forkSessionId,
+      },
+      (event) => {
+        if (event.type === 'session') {
+          cliSession?.onSessionId?.(event.sessionId);
+          return;
+        }
+        if (event.type === 'delta') {
+          onDelta(event.text);
+          return;
+        }
+        if (event.type === 'done') {
+          if (event.sessionId) {
+            cliSession?.onSessionId?.(event.sessionId);
+          }
+          cleanup();
+          resolve();
+          return;
+        }
+        if (event.type === 'aborted') {
+          cleanup();
+          reject(new DOMException('Aborted', 'AbortError'));
+          return;
+        }
+        if (event.type === 'error') {
+          cleanup();
+          reject(new Error(event.message || `${provider} failed`));
+        }
+      }
+    );
+  });
 }
 
 async function streamOpenAI(opts: StreamOptions): Promise<void> {
@@ -262,11 +403,21 @@ async function streamOpenAI(opts: StreamOptions): Promise<void> {
     headers['Authorization'] = `Bearer ${apiKey}`;
   }
 
+  const activeModel = modelId || settings.openaiModel || 'gpt-4o-mini';
+  const rawEffort = (opts.effort || settings.reasoningEffort || 'default').toLowerCase();
+  const openAiEffort =
+    rawEffort !== 'default' &&
+    ['low', 'medium', 'high'].includes(rawEffort) &&
+    /^(o[134]|gpt-5)/i.test(activeModel)
+      ? rawEffort
+      : undefined;
+
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      model: modelId || settings.openaiModel || 'gpt-4o-mini',
+      model: activeModel,
+      ...(openAiEffort ? { reasoning_effort: openAiEffort } : {}),
       messages,
       stream: true,
     }),
@@ -586,7 +737,7 @@ export async function generateChatTitle(opts: {
   modelId: string;
 }): Promise<string | null> {
   const { userPrompt, assistantSnippet, settings, provider, modelId } = opts;
-  if (provider === 'demo' || !isProviderConfigured(provider, settings)) {
+  if (provider === 'demo' || isCLIProvider(provider) || !isProviderConfigured(provider, settings)) {
     return null;
   }
 

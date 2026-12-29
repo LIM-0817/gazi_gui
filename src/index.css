@@ -140,6 +140,9 @@ html.dark {
     color: var(--color-ink);
     font-family: var(--font-sans);
     overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
   }
 }
 

@@ -53,9 +53,9 @@ function detectBrandFamily(provider: LLMProvider, modelId: string): BrandFamily 
     return 'openai';
   }
 
-  if (provider === 'anthropic') return 'claude';
-  if (provider === 'gemini') return 'gemini';
-  if (provider === 'openai') return 'openai';
+  if (provider === 'anthropic' || provider === 'claude-cli') return 'claude';
+  if (provider === 'gemini' || provider === 'agy-cli') return 'gemini';
+  if (provider === 'openai' || provider === 'codex-cli') return 'openai';
   return 'generic';
 }
 

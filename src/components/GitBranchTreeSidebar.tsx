@@ -185,8 +185,20 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   const svgWidth = Math.max(44, PAD_X * 2 + (laneCount - 1) * LANE_W);
   const svgHeight = Math.max(ROW_H, rows.length * ROW_H);
 
+  const closeGraphOnMobile = () => {
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      toggleGitGraph(false);
+    }
+  };
+
   return (
-    <aside className="w-64 shrink-0 h-full bg-surface border-r border-sage-hairline flex flex-col select-none">
+    <>
+      <div
+        onClick={() => toggleGitGraph(false)}
+        aria-hidden="true"
+        className="fixed inset-0 z-30 bg-black/35 backdrop-blur-2xs md:hidden"
+      />
+      <aside className="fixed inset-y-0 left-0 z-40 w-72 max-w-[84vw] shadow-2xl md:static md:inset-auto md:z-auto md:w-64 md:shadow-none shrink-0 h-full bg-surface border-r border-sage-hairline flex flex-col select-none">
       {/* Minimal Header & Branch Chips */}
       <div className="px-4 py-3 border-b border-sage-hairline-light flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
@@ -214,7 +226,10 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
               <button
                 key={branch.id}
                 type="button"
-                onClick={() => setActiveThreadId(branch.id)}
+                onClick={() => {
+                  setActiveThreadId(branch.id);
+                  closeGraphOnMobile();
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -396,7 +411,10 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             return (
               <div
                 key={row.id}
-                onClick={() => setActiveThreadId(row.threadId, row.isDraft ? null : row.id)}
+                onClick={() => {
+                  setActiveThreadId(row.threadId, row.isDraft ? null : row.id);
+                  closeGraphOnMobile();
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -516,6 +534,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
           ]}
         />
       )}
-    </aside>
+      </aside>
+    </>
   );
 };

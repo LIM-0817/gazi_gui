@@ -7,6 +7,8 @@ import { SettingsModal } from './components/SettingsModal';
 import { SquashMergeModal } from './components/SquashMergeModal';
 import { RenameBranchModal } from './components/RenameBranchModal';
 import { SearchModal } from './components/SearchModal';
+import { NewChatModal } from './components/NewChatModal';
+import { AddSpaceModal } from './components/AddSpaceModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { useAppStore } from './store/useAppStore';
 
@@ -18,6 +20,8 @@ export const App: React.FC = () => {
   const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
   const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
+  const isNewChatModalOpen = useAppStore((s) => s.isNewChatModalOpen);
+  const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
   const themeMode = useAppStore((s) => s.settings.theme);
   const init = useAppStore((s) => s.init);
   const setViewMode = useAppStore((s) => s.setViewMode);
@@ -38,6 +42,10 @@ export const App: React.FC = () => {
     const apply = () => {
       const isDark = mode === 'dark' || (mode === 'system' && media.matches);
       document.documentElement.classList.toggle('dark', isDark);
+      const metaTheme = document.querySelector('meta[name="theme-color"]');
+      if (metaTheme) {
+        metaTheme.setAttribute('content', isDark ? '#121215' : '#ffffff');
+      }
     };
     apply();
 
@@ -51,21 +59,21 @@ export const App: React.FC = () => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229) return;
 
-      // ⌘K / Ctrl+K: 전역 검색 열기/닫기
+      // ⌘K / Ctrl+K: Global Search
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setSearchOpen(!useAppStore.getState().isSearchOpen);
         return;
       }
 
-      // ⌘,: 설정 열기/닫기
+      // ⌘,: Settings
       if ((e.metaKey || e.ctrlKey) && e.key === ',') {
         e.preventDefault();
         useAppStore.getState().setSettingsOpen(!useAppStore.getState().isSettingsOpen);
         return;
       }
 
-      // ⌘[ / ⌘]: 뒤로가기 / 앞으로 가기
+      // ⌘[ / ⌘]: Back / Forward
       if (e.metaKey && !e.shiftKey && !e.altKey && e.key === '[') {
         e.preventDefault();
         void goBack();
@@ -83,7 +91,9 @@ export const App: React.FC = () => {
         !isSettingsOpen &&
         !isSearchOpen &&
         !mergeModalThreadId &&
-        !renameBranchModalThreadId
+        !renameBranchModalThreadId &&
+        !isNewChatModalOpen &&
+        !isAddSpaceModalOpen
       ) {
         const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
         if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
@@ -95,24 +105,34 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewMode, isSettingsOpen, isSearchOpen, mergeModalThreadId, renameBranchModalThreadId, setViewMode, setSearchOpen, goBack, goForward]);
+  }, [
+    viewMode,
+    isSettingsOpen,
+    isSearchOpen,
+    mergeModalThreadId,
+    renameBranchModalThreadId,
+    isNewChatModalOpen,
+    isAddSpaceModalOpen,
+    setViewMode,
+    setSearchOpen,
+    goBack,
+    goForward,
+  ]);
 
   if (!initialized) {
     return (
-      <div className="h-screen w-screen bg-canvas flex items-center justify-center text-sm text-muted">
+      <div className="h-[100dvh] w-screen bg-canvas flex items-center justify-center text-sm text-muted">
         Loading workspace
       </div>
     );
   }
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-canvas text-ink overflow-hidden">
+    <div className="h-[100dvh] w-screen flex flex-col bg-canvas text-ink overflow-hidden">
       <TopBar />
       <main className="flex-1 flex min-h-0 overflow-hidden relative bg-canvas">
-        {/* 기존 LLM처럼 좌측에 항상 위치하는 Root 대화 리스트 */}
         <RootSidebar />
 
-        {/* 선택한 Root 대화의 2D 캔버스 맵(기본) 또는 노드 포커스 채팅 */}
         <div className="flex-1 flex min-w-0 h-full overflow-hidden relative">
           {viewMode === 'canvas' ? <CanvasView key={workspaceId} /> : <FocusChatView />}
         </div>
@@ -122,6 +142,8 @@ export const App: React.FC = () => {
 
       <SearchModal />
       <SettingsModal />
+      <NewChatModal />
+      <AddSpaceModal />
       <SquashMergeModal key={mergeModalThreadId} />
       <RenameBranchModal />
     </div>

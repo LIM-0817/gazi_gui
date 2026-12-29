@@ -20,16 +20,19 @@
   "build": {
     "appId": "com.lim0817.gazigui",
     "productName": "GaziGUI",
+    "afterSign": "electron/afterSign.cjs",
     "directories": {
       "output": "release"
     },
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/afterSign.cjs",
       "!node_modules/**/*"
     ],
     "mac": {
       "icon": "build/icon.png",
+      "identity": null,
       "category": "public.app-category.developer-tools",
       "target": [
         {

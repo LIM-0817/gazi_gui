@@ -87,7 +87,7 @@ export const CanvasView: React.FC = () => {
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
-  const createWorkspace = useAppStore((s) => s.createWorkspace);
+  const openNewChatModal = useAppStore((s) => s.openNewChatModal);
   const sendPromptInThread = useAppStore((s) => s.sendPromptInThread);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
@@ -865,7 +865,7 @@ export const CanvasView: React.FC = () => {
               label: 'New Chat',
               dividerBefore: true,
               icon: <Plus className="w-4 h-4 text-ink" />,
-              onClick: () => void createWorkspace(),
+              onClick: () => openNewChatModal(null),
             },
           ]}
         />

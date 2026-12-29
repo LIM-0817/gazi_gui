@@ -1,5 +1,15 @@
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, shell, session } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, session } = require('electron');
 const path = require('path');
+const {
+  detectCLIs,
+  detectRemoteCLIs,
+  listRemoteDirs,
+  scanLocalSlashCommands,
+  startCLIStream,
+  abortCLIStream,
+  abortAllCLIStreams,
+} = require('./cliRunner.cjs');
+const { listSSHConfigHosts } = require('./sshConfig.cjs');
 
 const isMac = process.platform === 'darwin';
 
@@ -119,6 +129,49 @@ app.whenReady().then(() => {
     }
   });
 
+  ipcMain.handle('gazi:cli-detect', async () => {
+    return detectCLIs();
+  });
+
+  ipcMain.handle('gazi:ssh-list-config', async () => {
+    return listSSHConfigHosts();
+  });
+
+  ipcMain.handle('gazi:ssh-detect-clis', async (_event, sshHost) => {
+    return detectRemoteCLIs(sshHost);
+  });
+
+  ipcMain.handle('gazi:ssh-list-dirs', async (_event, sshHost, dirPath) => {
+    return listRemoteDirs(sshHost, dirPath);
+  });
+
+  ipcMain.handle('gazi:cli-workspace-commands', async (_event, provider, cwd) => {
+    return scanLocalSlashCommands(provider, cwd);
+  });
+
+  ipcMain.handle('gazi:pick-folder', async (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const result = await dialog.showOpenDialog(win ?? undefined, {
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (result.canceled || !result.filePaths.length) return null;
+    return result.filePaths[0];
+  });
+
+  ipcMain.on('gazi:cli-start', (event, opts) => {
+    const requestId = opts?.requestId;
+    if (!requestId) return;
+    startCLIStream(opts, (payload) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send('gazi:cli-event', { requestId, ...payload });
+      }
+    });
+  });
+
+  ipcMain.on('gazi:cli-abort', (_event, requestId) => {
+    if (requestId) abortCLIStream(requestId);
+  });
+
   // 로컬 LLM(Ollama 등 localhost:11434) 호출 시 file:// Origin 차단 방지
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ['http://localhost:*/*', 'http://127.0.0.1:*/*'] },
@@ -138,6 +191,10 @@ app.whenReady().then(() => {
       createMainWindow();
     }
   });
+});
+
+app.on('before-quit', () => {
+  abortAllCLIStreams();
 });
 
 app.on('window-all-closed', () => {

@@ -1,9 +1,82 @@
 /// <reference types="vite/client" />
 
-interface Window {
-  gaziDesktop?: {
-    isElectron?: boolean;
-    platform?: string;
-    setThemeSource?: (mode: 'light' | 'dark' | 'system') => void;
-  };
+export type LocalCLIProviderId = 'codex-cli' | 'agy-cli' | 'claude-cli';
+
+export interface SlashCommandItem {
+  command: string;
+  description: string;
+  takesArgs?: boolean;
+}
+
+export interface LocalCLIInfo {
+  available: boolean;
+  path: string | null;
+  version: string | null;
+  models: string[];
+  modelEfforts?: Record<string, string[]>;
+  slashCommands?: SlashCommandItem[];
+}
+
+export interface SSHConfigHostEntry {
+  alias: string;
+  hostName?: string;
+  user?: string;
+  port?: number;
+  identityFile?: string;
+}
+
+export interface RemoteCLIDetectResult {
+  ok: boolean;
+  error: string | null;
+  clis: Record<LocalCLIProviderId, LocalCLIInfo>;
+}
+
+export interface RemoteDirListResult {
+  ok: boolean;
+  error: string | null;
+  currentDir: string;
+  dirs: string[];
+}
+
+export interface LocalCLIStreamRequest {
+  requestId: string;
+  provider: LocalCLIProviderId;
+  modelId: string;
+  effort?: string;
+  prompt: string;
+  cwd?: string;
+  sshHost?: string;
+  resumeSessionId?: string;
+  forkSessionId?: string;
+}
+
+export type LocalCLIStreamEvent =
+  | { requestId: string; type: 'session'; sessionId: string }
+  | { requestId: string; type: 'delta'; text: string }
+  | { requestId: string; type: 'done'; sessionId?: string | null }
+  | { requestId: string; type: 'aborted' }
+  | { requestId: string; type: 'error'; message: string };
+
+declare global {
+  interface Window {
+    gaziDesktop?: {
+      isElectron?: boolean;
+      platform?: string;
+      setThemeSource?: (mode: 'light' | 'dark' | 'system') => void;
+      detectCLIs?: () => Promise<Record<LocalCLIProviderId, LocalCLIInfo>>;
+      listSSHConfigHosts?: () => Promise<SSHConfigHostEntry[]>;
+      detectRemoteCLIs?: (sshHost: string) => Promise<RemoteCLIDetectResult>;
+      listRemoteDirs?: (sshHost: string, dirPath?: string) => Promise<RemoteDirListResult>;
+      listWorkspaceCommands?: (
+        provider: LocalCLIProviderId,
+        cwd?: string
+      ) => Promise<SlashCommandItem[]>;
+      pickFolder?: () => Promise<string | null>;
+      startCLIStream?: (
+        opts: LocalCLIStreamRequest,
+        onEvent: (event: LocalCLIStreamEvent) => void
+      ) => void;
+      abortCLIStream?: (requestId: string) => void;
+    };
+  }
 }

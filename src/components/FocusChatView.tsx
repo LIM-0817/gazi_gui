@@ -11,7 +11,7 @@ export const FocusChatView: React.FC = () => {
 
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setSplitThreadId = useAppStore((s) => s.setSplitThreadId);
-  const createWorkspace = useAppStore((s) => s.createWorkspace);
+  const openNewChatModal = useAppStore((s) => s.openNewChatModal);
 
   const currentId = activeThreadId ?? threads[0]?.id ?? null;
 
@@ -20,7 +20,7 @@ export const FocusChatView: React.FC = () => {
       <div className="flex-1 flex flex-col items-center justify-center gap-3 bg-surface text-muted">
         <p className="text-sm">No session selected</p>
         <button
-          onClick={() => void createWorkspace()}
+          onClick={() => openNewChatModal(null)}
           className="px-4 py-2 rounded-pill bg-accent text-on-accent text-xs font-semibold"
         >
           New Chat
@@ -39,7 +39,7 @@ export const FocusChatView: React.FC = () => {
 
       {/* Optional Right-hand Split Sub-thread Column */}
       {splitThreadId && splitThreadId !== currentId && (
-        <div className="w-[46%] max-w-[680px] min-w-[340px] border-l border-sage-hairline flex flex-col h-full bg-surface">
+        <div className="fixed inset-0 z-30 md:static md:inset-auto md:z-auto md:w-[46%] md:max-w-[680px] md:min-w-[340px] border-l border-sage-hairline flex flex-col h-full bg-surface">
           <ThreadChatColumn
             key={splitThreadId}
             threadId={splitThreadId}
