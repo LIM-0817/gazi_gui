@@ -18,6 +18,7 @@ import {
 import { create } from 'zustand';
 import { db } from '../db.ts';
 import type {
+  AgentWorkStep,
   CLIProvider,
   ContextAttachment,
   ContextLineageReport,
@@ -131,6 +132,7 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   cliWorkingDir: '',
   sshServers: [],
   collapsedSpaces: {},
+  rootSidebarWidth: 256,
   approvedLocalEndpoints: [],
   systemPrompt:
     'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
@@ -338,6 +340,7 @@ function cancelModelRequests(providers: readonly LLMProvider[]) {
 export interface WorkspaceSummaryMeta {
   branchCount: number;
   turnCount: number;
+  hasMultipleModels?: boolean;
 }
 
 export interface NavSnapshot {
@@ -441,6 +444,8 @@ interface AppState {
   projects: Project[];
   workspaces: Workspace[];
   workspaceMeta: Record<string, WorkspaceSummaryMeta>;
+  runningWorkspaceIds: Record<string, number>;
+  completedWorkspaceIds: Record<string, boolean>;
   activeWorkspaceId: string | null;
   threads: ThreadNode[];
   turns: Turn[];
@@ -636,6 +641,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   projects: [],
   workspaces: [],
   workspaceMeta: {},
+  runningWorkspaceIds: {},
+  completedWorkspaceIds: {},
   activeWorkspaceId: null,
   threads: [],
   turns: [],
@@ -691,18 +698,33 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   refreshWorkspaceMeta: async () => {
-    // Counting indexed workspace keys avoids loading every attachment and CLI transcript.
-    const [allThreads, allTurns] = await Promise.all([
-      db.threads.orderBy('workspaceId').keys(), db.turns.orderBy('workspaceId').keys(),
+    // Load lightweight thread rows + indexed turn keys without loading attachments or full turn prose.
+    const [allThreadRows, allTurns] = await Promise.all([
+      db.threads.toArray(),
+      db.turns.orderBy('workspaceId').keys(),
     ]);
     const meta: Record<string, WorkspaceSummaryMeta> = Object.create(null);
-    for (const key of allThreads) {
-      const id = String(key);
-      (meta[id] ??= {branchCount: 0, turnCount: 0}).branchCount++;
+    const modelsByWs = new Map<string, Set<string>>();
+    for (const row of allThreadRows) {
+      const id = String(row.workspaceId);
+      (meta[id] ??= { branchCount: 0, turnCount: 0 }).branchCount++;
+      if (row.agentProvider && row.agentProvider !== 'demo') {
+        let setForWs = modelsByWs.get(id);
+        if (!setForWs) {
+          setForWs = new Set<string>();
+          modelsByWs.set(id, setForWs);
+        }
+        setForWs.add(`${row.agentProvider}:${(row.agentModelId || '').toLowerCase()}`);
+      }
     }
     for (const key of allTurns) {
       const id = String(key);
-      (meta[id] ??= {branchCount: 0, turnCount: 0}).turnCount++;
+      (meta[id] ??= { branchCount: 0, turnCount: 0 }).turnCount++;
+    }
+    for (const [wsId, modelSet] of modelsByWs.entries()) {
+      if (modelSet.size > 1 && meta[wsId]) {
+        meta[wsId].hasMultipleModels = true;
+      }
     }
     set({ workspaceMeta: meta });
   },
@@ -1189,8 +1211,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     const remaining = get().workspaces.filter((w) => w.id !== workspaceId);
     set((state) => {
       const filteredHistory = state.navHistory.filter((h) => h.workspaceId !== workspaceId);
+      const nextRunning = { ...state.runningWorkspaceIds };
+      const nextCompleted = { ...state.completedWorkspaceIds };
+      delete nextRunning[workspaceId];
+      delete nextCompleted[workspaceId];
       return {
         workspaces: remaining,
+        runningWorkspaceIds: nextRunning,
+        completedWorkspaceIds: nextCompleted,
         navHistory: filteredHistory,
         navIndex: Math.min(state.navIndex, filteredHistory.length - 1),
       };
@@ -1358,10 +1386,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     });
     const remaining = get().workspaces.filter((w) => w.projectId !== projectId);
-    set((state) => ({
-      projects: state.projects.filter((p) => p.id !== projectId),
-      workspaces: remaining,
-    }));
+    set((state) => {
+      const nextRunning = { ...state.runningWorkspaceIds };
+      const nextCompleted = { ...state.completedWorkspaceIds };
+      for (const wsId of projectWsIds) {
+        delete nextRunning[wsId];
+        delete nextCompleted[wsId];
+      }
+      return {
+        projects: state.projects.filter((p) => p.id !== projectId),
+        workspaces: remaining,
+        runningWorkspaceIds: nextRunning,
+        completedWorkspaceIds: nextCompleted,
+      };
+    });
     await get().refreshWorkspaceMeta();
     const activeWsId = get().activeWorkspaceId;
     if (activeWsId && projectWsIds.includes(activeWsId)) {
@@ -1940,6 +1978,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       approvedLocalEndpoints: res.approvedLocalEndpoints,
       sshServers: get().settings.sshServers,
       collapsedSpaces: get().settings.collapsedSpaces,
+      rootSidebarWidth: get().settings.rootSidebarWidth,
     };
 
     const nextSettings = sanitizeActiveProvider(mergedRaw, get().cliStatus);
@@ -2383,11 +2422,26 @@ export const useAppStore = create<AppState>((set, get) => ({
     void get().refreshWorkspaceMeta();
 
     const controller = new AbortController();
-    activeRuns.set(newTurn.id, {controller, threadId, workspaceId: thread.workspaceId});
+    const runWsId = thread.workspaceId;
+    activeRuns.set(newTurn.id, {controller, threadId, workspaceId: runWsId});
+    set((prev) => {
+      const nextCompleted = { ...prev.completedWorkspaceIds };
+      delete nextCompleted[runWsId];
+      return {
+        runningWorkspaceIds: {
+          ...prev.runningWorkspaceIds,
+          [runWsId]: (prev.runningWorkspaceIds[runWsId] ?? 0) + 1,
+        },
+        completedWorkspaceIds: nextCompleted,
+      };
+    });
 
     let accumulated = '';
+    let liveWorkSteps: AgentWorkStep[] = [];
     let lastDbFlush = 0;
+    let lastStepsDbFlush = 0;
     let capturedCliSessionId: string | null = null;
+    let turnSucceeded = false;
 
     const pacer = createSmoothStreamPacer({
       onUpdate: (displayed) => {
@@ -2441,6 +2495,27 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : undefined,
         signal: controller.signal,
+        onWorkStep: (step) => {
+          const existingIdx = liveWorkSteps.findIndex((s) => s.id === step.id);
+          if (existingIdx >= 0) {
+            liveWorkSteps = liveWorkSteps.map((s, idx) =>
+              idx === existingIdx ? { ...s, ...step } : s
+            );
+          } else {
+            liveWorkSteps = [...liveWorkSteps, step];
+          }
+          const snapshot = liveWorkSteps;
+          set((prev) => ({
+            turns: prev.turns.map((t) =>
+              t.id === newTurn.id ? { ...t, workSteps: snapshot } : t
+            ),
+          }));
+          const ts = Date.now();
+          if (ts - lastStepsDbFlush > 250 || step.status !== 'running') {
+            lastStepsDbFlush = ts;
+            void db.turns.update(newTurn.id, { workSteps: snapshot });
+          }
+        },
         onDelta: (delta) => {
           accumulated += delta;
           pacer.push(delta);
@@ -2451,6 +2526,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!accumulated.trim()) throw new Error('Empty response received.');
       await pacer.finish();
       controller.signal.throwIfAborted();
+      if (liveWorkSteps.some((s) => s.status === 'running')) {
+        liveWorkSteps = liveWorkSteps.map((s) =>
+          s.status === 'running' ? { ...s, status: 'done' as const } : s
+        );
+      }
+      const finalSteps = liveWorkSteps.length > 0 ? liveWorkSteps : undefined;
       // Commit the response and its session stamp together. Never re-bind a
       // failed command, a deleted turn, or the parent ID returned as a fork.
       const sid = capturedCliSessionId || native.resumeSessionId;
@@ -2465,14 +2546,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       const committed = await db.transaction('rw', db.threads, db.turns, async () => {
         const stored = await db.turns.get(newTurn.id);
         if (stored?.status !== 'streaming') return false;
-        await db.turns.update(newTurn.id, { assistantResponse: accumulated, status: 'done' });
+        await db.turns.update(newTurn.id, {
+          assistantResponse: accumulated,
+          status: 'done',
+          ...(finalSteps ? { workSteps: finalSteps } : {}),
+        });
         if (isCLIProvider(provider)) await db.threads.update(threadId, {cliSessions: nextCliSessions});
         return true;
       });
       if (!committed) return;
+      turnSucceeded = true;
       set((prev) => ({
         turns: prev.turns.map((t) =>
-          t.id === newTurn.id ? { ...t, assistantResponse: accumulated, status: 'done' } : t
+          t.id === newTurn.id
+            ? {
+                ...t,
+                assistantResponse: accumulated,
+                status: 'done',
+                ...(finalSteps ? { workSteps: finalSteps } : {}),
+              }
+            : t
         ),
         threads: isCLIProvider(provider)
           ? prev.threads.map(t => t.id === threadId ? {...t, cliSessions: nextCliSessions} : t)
@@ -2502,7 +2595,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       const visiblePartial = pacer.getDisplayedText() || accumulated;
       const errorMessage = controller.signal.aborted ? 'Generation stopped.'
         : redactSensitiveText(err);
-      const failure = { status: 'error' as const, errorMessage, assistantResponse: visiblePartial };
+      if (liveWorkSteps.some((s) => s.status === 'running')) {
+        liveWorkSteps = liveWorkSteps.map((s) =>
+          s.status === 'running' ? { ...s, status: 'error' as const } : s
+        );
+      }
+      const failedSteps = liveWorkSteps.length > 0 ? liveWorkSteps : undefined;
+      const failure = {
+        status: 'error' as const,
+        errorMessage,
+        assistantResponse: visiblePartial,
+        ...(failedSteps ? { workSteps: failedSteps } : {}),
+      };
       await db.transaction('rw', db.turns, db.threads, async () => {
         if (await db.turns.update(newTurn.id, failure) && isCLIProvider(provider)) {
           await db.threads.update(threadId, {cliSessions: undefined});
@@ -2516,6 +2620,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       }));
     } finally {
       activeRuns.delete(newTurn.id);
+      set((prev) => {
+        const remainingCount = Math.max(0, (prev.runningWorkspaceIds[runWsId] ?? 1) - 1);
+        const nextRunning = { ...prev.runningWorkspaceIds };
+        if (remainingCount > 0) {
+          nextRunning[runWsId] = remainingCount;
+        } else {
+          delete nextRunning[runWsId];
+        }
+        const nextCompleted = { ...prev.completedWorkspaceIds };
+        if (
+          turnSucceeded &&
+          remainingCount === 0 &&
+          prev.workspaces.some((w) => w.id === runWsId)
+        ) {
+          nextCompleted[runWsId] = true;
+        }
+        return {
+          runningWorkspaceIds: nextRunning,
+          completedWorkspaceIds: nextCompleted,
+        };
+      });
     }
   }),
 

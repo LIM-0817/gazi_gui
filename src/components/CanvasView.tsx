@@ -3,6 +3,7 @@ import {
   Background,
   BackgroundVariant,
   Controls,
+  Panel,
   Position,
   ReactFlow,
   type Edge,
@@ -10,6 +11,7 @@ import {
   type Node,
   type NodeHandle,
   type NodeTypes,
+  type ReactFlowInstance,
 } from '@xyflow/react';
 import {
   ArrowRight,
@@ -17,6 +19,7 @@ import {
   EyeOff,
   GitBranch,
   GitMerge,
+  LocateFixed,
   Maximize2,
   Minimize2,
   Pencil,
@@ -113,6 +116,7 @@ export const CanvasView: React.FC = () => {
   const requestDeleteThreadSubtree = useAppStore((s) => s.requestDeleteThreadSubtree);
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
+  const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -944,6 +948,73 @@ export const CanvasView: React.FC = () => {
     (t) => t.parentThreadId !== null && !t.collapsedOnCanvas
   );
 
+  const handleJumpToLatestQuestion = useCallback(async () => {
+    if (!rfInstance || timelineRows.length === 0) return;
+
+    const latestChatTurn =
+      turns
+        .filter((t) => t.kind !== 'merge')
+        .sort((a, b) => b.createdAt - a.createdAt || b.index - a.index)[0] ??
+      turns.slice().sort((a, b) => b.createdAt - a.createdAt)[0] ??
+      null;
+
+    if (latestChatTurn) {
+      // If the latest question lives inside a collapsed branch, expand its collapsed ancestors first
+      const byThreadId = new Map(threads.map((t) => [t.id, t]));
+      let cursor = byThreadId.get(latestChatTurn.threadId);
+      const collapsedAncestors: string[] = [];
+      const visited = new Set<string>();
+      while (cursor && !visited.has(cursor.id)) {
+        visited.add(cursor.id);
+        if (cursor.parentThreadId && cursor.collapsedOnCanvas) {
+          collapsedAncestors.push(cursor.id);
+        }
+        cursor = cursor.parentThreadId ? byThreadId.get(cursor.parentThreadId) : undefined;
+      }
+
+      if (collapsedAncestors.length > 0) {
+        for (const collapsedId of collapsedAncestors.reverse()) {
+          await toggleThreadCollapsed(collapsedId, false);
+        }
+        window.requestAnimationFrame(() => {
+          const node = rfInstance.getNode(`commit_${latestChatTurn.id}`);
+          handleSelectCommit(latestChatTurn.threadId, latestChatTurn.id);
+          if (node) {
+            void rfInstance.setCenter(
+              node.position.x + NODE_W / 2,
+              node.position.y + NODE_H / 2,
+              { zoom: Math.max(rfInstance.getZoom(), 0.95), duration: 380 }
+            );
+          }
+        });
+        return;
+      }
+
+      const targetRow = timelineRows.find((r) => r.turnId === latestChatTurn.id);
+      if (targetRow) {
+        handleSelectCommit(targetRow.threadId, targetRow.turnId);
+        void rfInstance.setCenter(
+          targetRow.xPos + NODE_W / 2,
+          targetRow.yPos + NODE_H / 2,
+          { zoom: Math.max(rfInstance.getZoom(), 0.95), duration: 380 }
+        );
+        return;
+      }
+    }
+
+    const fallbackRow =
+      (activeThreadId ? timelineRows.find((r) => r.threadId === activeThreadId) : undefined) ??
+      timelineRows[timelineRows.length - 1];
+    if (fallbackRow) {
+      handleSelectCommit(fallbackRow.threadId, fallbackRow.turnId);
+      void rfInstance.setCenter(
+        fallbackRow.xPos + NODE_W / 2,
+        fallbackRow.yPos + NODE_H / 2,
+        { zoom: Math.max(rfInstance.getZoom(), 0.95), duration: 380 }
+      );
+    }
+  }, [rfInstance, timelineRows, turns, threads, toggleThreadCollapsed, handleSelectCommit, activeThreadId]);
+
   return (
     <div className="relative flex-1 h-full w-full bg-canvas">
       <ReactFlow
@@ -951,6 +1022,7 @@ export const CanvasView: React.FC = () => {
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
+        onInit={setRfInstance}
         nodesDraggable={false}
         nodesConnectable={false}
         zoomOnDoubleClick={false}
@@ -986,6 +1058,20 @@ export const CanvasView: React.FC = () => {
           size={1.1}
           color="var(--color-sage-hairline)"
         />
+        <Panel
+          position="bottom-left"
+          style={{ marginBottom: 103, marginLeft: 15 }}
+        >
+          <button
+            type="button"
+            onClick={() => void handleJumpToLatestQuestion()}
+            title="Jump to latest question"
+            aria-label="Jump to latest question"
+            className="w-[28px] h-[28px] rounded-[10px] border border-sage-hairline bg-surface hover:bg-sage-surface text-muted hover:text-ink shadow-[0_4px_14px_-4px_rgba(0,0,0,0.18)] flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <LocateFixed className="w-3.5 h-3.5" />
+          </button>
+        </Panel>
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
 

@@ -86,8 +86,17 @@ export interface LocalCLIStreamRequest {
   forkSessionId?: string;
 }
 
+export interface CLIWorkStepPayload {
+  id: string;
+  kind?: 'read' | 'edit' | 'command' | 'search' | 'tool';
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+}
+
 export type LocalCLIStreamEvent =
   | { requestId: string; type: 'session'; sessionId: string }
+  | { requestId: string; type: 'step'; step: CLIWorkStepPayload }
   | { requestId: string; type: 'delta'; text: string }
   | { requestId: string; type: 'done'; sessionId?: string | null }
   | { requestId: string; type: 'aborted' }

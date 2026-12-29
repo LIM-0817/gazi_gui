@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -15,9 +15,18 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { ContextMenu } from './ContextMenu';
-import { ModelBrandIcon } from './ModelBrandIcon';
+import { GaziForkIcon, ModelBrandIcon } from './ModelBrandIcon';
 import { isIMEComposing } from '../utils/ime';
 import type { Project, Workspace } from '../types';
+
+const DEFAULT_SIDEBAR_WIDTH = 256;
+const MIN_SIDEBAR_WIDTH = 188;
+const MAX_SIDEBAR_WIDTH = 480;
+
+function clampSidebarWidth(width?: number): number {
+  if (typeof width !== 'number' || !Number.isFinite(width)) return DEFAULT_SIDEBAR_WIDTH;
+  return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+}
 
 export function formatWorkspaceBadgeName(workingDir?: string): string {
   if (!workingDir) return '';
@@ -39,8 +48,12 @@ interface SpaceDescriptor {
 export const RootSidebar: React.FC = () => {
   const projects = useAppStore((s) => s.projects);
   const workspaces = useAppStore((s) => s.workspaces);
+  const workspaceMeta = useAppStore((s) => s.workspaceMeta);
+  const runningWorkspaceIds = useAppStore((s) => s.runningWorkspaceIds);
+  const completedWorkspaceIds = useAppStore((s) => s.completedWorkspaceIds);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
-  const splitThreadId = useAppStore((s) => s.splitThreadId);
+  const threads = useAppStore((s) => s.threads);
+  const turns = useAppStore((s) => s.turns);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
   const settings = useAppStore((s) => s.settings);
   const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
@@ -62,6 +75,62 @@ export const RootSidebar: React.FC = () => {
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const toggleRootSidebar = useAppStore((s) => s.toggleRootSidebar);
+  const updateSettings = useAppStore((s) => s.updateSettings);
+
+  const [dragWidth, setDragWidth] = useState<number | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
+
+  const effectiveSidebarWidth = clampSidebarWidth(dragWidth ?? settings.rootSidebarWidth);
+
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const startX = e.clientX;
+      const startWidth = clampSidebarWidth(settings.rootSidebarWidth);
+      let latestWidth = startWidth;
+      setDragWidth(startWidth);
+
+      const prevCursor = document.body.style.cursor;
+      const prevUserSelect = document.body.style.userSelect;
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        latestWidth = clampSidebarWidth(startWidth + (ev.clientX - startX));
+        setDragWidth(latestWidth);
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        document.body.style.cursor = prevCursor;
+        document.body.style.userSelect = prevUserSelect;
+        dragCleanupRef.current = null;
+      };
+
+      const onUp = () => {
+        cleanup();
+        setDragWidth(null);
+        updateSettings({ rootSidebarWidth: latestWidth });
+      };
+
+      dragCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [settings.rootSidebarWidth, updateSettings]
+  );
 
   const closeDrawerOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -89,6 +158,25 @@ export const RootSidebar: React.FC = () => {
     y: number;
     project: Project;
   } | null>(null);
+
+  // Detect if the currently loaded workspace uses multiple distinct models/providers live
+  const activeWsHasMultipleModels = useMemo(() => {
+    if (!activeWorkspaceId) return false;
+    const keys = new Set<string>();
+    for (const th of threads) {
+      if (th.workspaceId !== activeWorkspaceId) continue;
+      if (th.agentProvider && th.agentProvider !== 'demo') {
+        keys.add(`${th.agentProvider}:${(th.agentModelId || '').toLowerCase()}`);
+      }
+    }
+    for (const tr of turns) {
+      if (tr.workspaceId !== activeWorkspaceId || tr.kind === 'merge') continue;
+      if (tr.provider && tr.provider !== 'demo') {
+        keys.add(`${tr.provider}:${(tr.modelId || '').toLowerCase()}`);
+      }
+    }
+    return keys.size > 1;
+  }, [activeWorkspaceId, threads, turns]);
 
   const { spaces, chatsBySpaceKey, chatsByProjectId } = useMemo(() => {
     const projectIds = new Set(projects.map((p) => p.id));
@@ -182,11 +270,44 @@ export const RootSidebar: React.FC = () => {
     setEditingDirWsId(ws.id);
   };
 
-  const renderWorkspaceRow = (ws: Workspace) => {
+  const renderStatusIndicator = (isRunning: boolean, isCompleted: boolean) => {
+    if (isRunning) {
+      return (
+        <Loader2
+          className="w-3 h-3 text-accent animate-spin shrink-0"
+          aria-label="Working"
+        />
+      );
+    }
+    if (isCompleted) {
+      return (
+        <span
+          className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"
+          title="Completed"
+          aria-label="Completed"
+        />
+      );
+    }
+    return null;
+  };
+
+  const renderWorkspaceRow = (ws: Workspace, parentProject?: Project) => {
     const isActive = ws.id === activeWorkspaceId;
     const isEditingTitle = editingId === ws.id;
     const isEditingDir = editingDirWsId === ws.id;
-    const badgeName = formatWorkspaceBadgeName(ws.workingDir);
+    const badgeName = parentProject ? '' : formatWorkspaceBadgeName(ws.workingDir);
+    const isRunning = Boolean((runningWorkspaceIds[ws.id] ?? 0) > 0);
+    const isCompleted = !isRunning && Boolean(completedWorkspaceIds[ws.id]);
+
+    const projectHasMultiModels = Boolean(parentProject && parentProject.agents.length > 1);
+    const wsHasMultiModels =
+      projectHasMultiModels ||
+      Boolean(workspaceMeta[ws.id]?.hasMultipleModels) ||
+      (ws.id === activeWorkspaceId && activeWsHasMultipleModels);
+
+    const singleProvider = parentProject?.agents[0]?.provider ?? ws.defaultProvider;
+    const singleModelId =
+      parentProject?.agents[0]?.modelId || ws.defaultModelId || 'default';
 
     if (isEditingTitle) {
       return (
@@ -277,20 +398,30 @@ export const RootSidebar: React.FC = () => {
             : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
         }`}
       >
-        {ws.defaultProvider && ws.defaultProvider !== 'demo' && (
-          <ModelBrandIcon
-            provider={ws.defaultProvider}
-            modelId={ws.defaultModelId || 'default'}
-            className="w-3 h-3 shrink-0 opacity-85"
-          />
+        {wsHasMultiModels ? (
+          <GaziForkIcon className="w-3.5 h-3.5 shrink-0" />
+        ) : (
+          singleProvider &&
+          singleProvider !== 'demo' && (
+            <ModelBrandIcon
+              provider={singleProvider}
+              modelId={singleModelId}
+              className="w-3 h-3 shrink-0 opacity-85"
+            />
+          )
         )}
         <span className="truncate text-[12.5px] leading-snug">{ws.title}</span>
-        {badgeName && (
-          <span
-            title={ws.workingDir}
-            className="ml-auto pl-1 text-[10px] font-mono text-muted shrink-0 max-w-[96px] truncate"
-          >
-            @ {badgeName}
+        {(badgeName || isRunning || isCompleted) && (
+          <span className="ml-auto pl-1 flex items-center gap-1.5 shrink-0">
+            {badgeName && (
+              <span
+                title={ws.workingDir}
+                className="text-[10px] font-mono text-muted max-w-[96px] truncate"
+              >
+                @ {badgeName}
+              </span>
+            )}
+            {renderStatusIndicator(isRunning, isCompleted)}
           </span>
         )}
       </button>
@@ -305,10 +436,31 @@ export const RootSidebar: React.FC = () => {
         className="fixed inset-0 z-40 bg-black/35 backdrop-blur-2xs md:hidden"
       />
       <aside
-        className={`${
-          splitThreadId ? 'md:w-56' : 'md:w-64'
-        } fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] shadow-2xl md:static md:inset-auto md:z-20 md:shadow-none shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 select-none`}
+        style={{ '--root-sidebar-width': `${effectiveSidebarWidth}px` } as React.CSSProperties}
+        className="md:w-[var(--root-sidebar-width)] fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] shadow-2xl md:relative md:inset-auto md:z-20 md:shadow-none shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 select-none"
       >
+        {/* Drag handle to stretch or shrink the left sidebar on desktop */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title="Drag to resize sidebar (double-click to reset)"
+          onPointerDown={handleResizePointerDown}
+          onDoubleClick={() => {
+            setDragWidth(null);
+            updateSettings({ rootSidebarWidth: DEFAULT_SIDEBAR_WIDTH });
+          }}
+          className="hidden md:flex absolute inset-y-0 -right-1 w-2 cursor-col-resize z-30 items-center justify-center group/resize"
+        >
+          <div
+            className={`w-[2px] h-full transition-colors ${
+              dragWidth !== null
+                ? 'bg-accent/70'
+                : 'bg-transparent group-hover/resize:bg-accent/40'
+            }`}
+          />
+        </div>
+
         <button
           type="button"
           onClick={() => {
@@ -360,6 +512,10 @@ export const RootSidebar: React.FC = () => {
                 {projects.map((proj) => {
                   const projChats = chatsByProjectId.get(proj.id) ?? [];
                   const isCollapsed = Boolean(proj.collapsed);
+                  const projRunning = projChats.some((ws) => (runningWorkspaceIds[ws.id] ?? 0) > 0);
+                  const projCompleted =
+                    !projRunning && projChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
+
                   return (
                     <div key={proj.id} className="flex flex-col gap-0.5">
                       <div
@@ -384,16 +540,11 @@ export const RootSidebar: React.FC = () => {
                           )}
                           <Layers className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
                           <span className="text-[12.5px] font-medium truncate">{proj.name}</span>
-                          <span className="ml-auto flex items-center gap-0.5 shrink-0 pr-0.5">
-                            {proj.agents.slice(0, 3).map((a) => (
-                              <ModelBrandIcon
-                                key={a.id}
-                                provider={a.provider}
-                                modelId={a.modelId || ''}
-                                className="w-2.5 h-2.5 opacity-80"
-                              />
-                            ))}
-                          </span>
+                          {isCollapsed && (projRunning || projCompleted) && (
+                            <span className="ml-auto pl-1 flex items-center shrink-0">
+                              {renderStatusIndicator(projRunning, projCompleted)}
+                            </span>
+                          )}
                         </button>
 
                         <button
@@ -414,38 +565,7 @@ export const RootSidebar: React.FC = () => {
                       {!isCollapsed && (
                         <div className="flex flex-col gap-0.5">
                           {projChats.length > 0 ? (
-                            projChats.map((ws) => {
-                              const isActive = ws.id === activeWorkspaceId;
-                              return (
-                                <button
-                                  key={ws.id}
-                                  type="button"
-                                  onClick={() => {
-                                    void selectWorkspace(ws.id);
-                                    closeDrawerOnMobile();
-                                  }}
-                                  onContextMenu={(e) => {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    setSpaceMenu(null);
-                                    setProjectMenu(null);
-                                    setChatMenu({ x: e.clientX, y: e.clientY, workspace: ws });
-                                  }}
-                                  className={`w-full text-left pl-5 pr-2 py-1.5 rounded-pill transition-colors flex items-center justify-between gap-1.5 min-w-0 ${
-                                    isActive
-                                      ? 'bg-sage-surface text-ink font-medium'
-                                      : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
-                                  }`}
-                                >
-                                  <span className="truncate text-[12.5px] leading-snug">
-                                    {ws.title}
-                                  </span>
-                                  <span className="text-[10px] font-mono text-muted shrink-0">
-                                    {proj.agents.length} agents
-                                  </span>
-                                </button>
-                              );
-                            })
+                            projChats.map((ws) => renderWorkspaceRow(ws, proj))
                           ) : (
                             <button
                               type="button"
@@ -492,6 +612,9 @@ export const RootSidebar: React.FC = () => {
               const spaceChats = chatsBySpaceKey.get(space.key) ?? [];
               const isCollapsed = Boolean(collapsedMap[space.key]);
               const remoteMeta = space.sshHost ? remoteCliStatus[space.sshHost] : null;
+              const spaceRunning = spaceChats.some((ws) => (runningWorkspaceIds[ws.id] ?? 0) > 0);
+              const spaceCompleted =
+                !spaceRunning && spaceChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
 
               return (
                 <div key={space.key} className="flex flex-col gap-0.5">
@@ -525,6 +648,11 @@ export const RootSidebar: React.FC = () => {
                       </span>
                       {remoteMeta?.loading && (
                         <Loader2 className="w-2.5 h-2.5 text-muted animate-spin shrink-0" />
+                      )}
+                      {isCollapsed && (spaceRunning || spaceCompleted) && (
+                        <span className="ml-auto pl-1 flex items-center shrink-0">
+                          {renderStatusIndicator(spaceRunning, spaceCompleted)}
+                        </span>
                       )}
                     </button>
 

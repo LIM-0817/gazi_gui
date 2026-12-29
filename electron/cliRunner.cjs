@@ -938,6 +938,198 @@ async function startCLIStream(opts, sendEvent) {
   runCLIStream(opts, sendEvent);
 }
 
+function sanitizeStepText(raw, maxLen = 110) {
+  const cleaned = redactSensitiveText(stripAnsi(String(raw || '')))
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen).trimEnd() : cleaned;
+}
+
+function unwrapShellCommand(rawCmd) {
+  let cmd = String(rawCmd || '').trim();
+  if (!cmd) return '';
+  const shellMatch = cmd.match(
+    /^(?:\/usr\/bin\/env\s+)?(?:\/bin\/|\/usr\/bin\/)?(?:zsh|bash|sh)\s+-[a-z]*c\s+([\s\S]+)$/i
+  );
+  if (shellMatch) {
+    let inner = shellMatch[1].trim();
+    if (
+      (inner.startsWith("'") && inner.endsWith("'") && inner.length >= 2) ||
+      (inner.startsWith('"') && inner.endsWith('"') && inner.length >= 2)
+    ) {
+      const quote = inner[0];
+      inner = inner.slice(1, -1);
+      if (quote === "'") {
+        inner = inner.replace(/'\\''/g, "'");
+      } else {
+        inner = inner.replace(/\\"/g, '"');
+      }
+    }
+    cmd = inner.trim() || cmd;
+  }
+  const firstLine =
+    cmd
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find(Boolean) || cmd;
+  return sanitizeStepText(firstLine, 110);
+}
+
+function shortenDisplayPath(rawPath, cwd) {
+  let p = String(rawPath || '').trim().replace(/^["']|["']$/g, '');
+  if (!p) return '';
+  if (p.startsWith('file://')) p = fileUriToLocalPath(p);
+  const cleanCwd = typeof cwd === 'string' ? cwd.trim().replace(/\/+$/, '') : '';
+  if (cleanCwd && cleanCwd !== '~' && p.startsWith(cleanCwd + '/')) {
+    return sanitizeStepText(p.slice(cleanCwd.length + 1), 96);
+  }
+  const home = os.homedir().replace(/\/+$/, '');
+  if (home && p.startsWith(home + '/')) {
+    const relHome = '~/' + p.slice(home.length + 1);
+    const segs = relHome.split('/');
+    return sanitizeStepText(
+      segs.length > 4 ? segs.slice(-3).join('/') : relHome,
+      96
+    );
+  }
+  const parts = p.split('/').filter(Boolean);
+  if (parts.length > 3) {
+    return sanitizeStepText(parts.slice(-3).join('/'), 96);
+  }
+  return sanitizeStepText(p, 96);
+}
+
+function describeToolStep(rawName, rawArgs, cwd) {
+  const name = String(rawName || '').trim();
+  const lower = name.toLowerCase();
+  const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
+
+  const pickPath = () =>
+    args.file_path ||
+    args.Path ||
+    args.TargetFile ||
+    args.AbsolutePath ||
+    args.DirectoryPath ||
+    args.SearchPath ||
+    args.notebook_path ||
+    args.path ||
+    '';
+
+  if (/^(?:read|read_file|view_file|view_file_outline|view_code_item)$/i.test(lower)) {
+    return {
+      kind: 'read',
+      label: 'Read file',
+      detail: shortenDisplayPath(pickPath(), cwd),
+    };
+  }
+  if (/^(?:ls|list_dir|list_directory)$/i.test(lower)) {
+    return {
+      kind: 'read',
+      label: 'List folder',
+      detail: shortenDisplayPath(pickPath(), cwd),
+    };
+  }
+  if (
+    /^(?:edit|multiedit|edit_file|replace_file_content|multi_replace_file_content|notebookedit)$/i.test(
+      lower
+    )
+  ) {
+    return {
+      kind: 'edit',
+      label: 'Edit file',
+      detail: shortenDisplayPath(pickPath(), cwd),
+    };
+  }
+  if (/^(?:write|write_file|write_to_file|create_file)$/i.test(lower)) {
+    return {
+      kind: 'edit',
+      label: 'Write file',
+      detail: shortenDisplayPath(pickPath(), cwd),
+    };
+  }
+  if (/^(?:bash|run_command|execute_command|shell)$/i.test(lower)) {
+    const cmdText =
+      unwrapShellCommand(args.command || args.CommandLine || '') ||
+      sanitizeStepText(args.toolSummary || args.description || '', 96);
+    return {
+      kind: 'command',
+      label: 'Run command',
+      detail: cmdText,
+    };
+  }
+  if (/^(?:glob|find_by_name)$/i.test(lower)) {
+    return {
+      kind: 'search',
+      label: 'Find files',
+      detail: sanitizeStepText(args.pattern || args.Pattern || pickPath(), 88),
+    };
+  }
+  if (/^(?:grep|grep_search)$/i.test(lower)) {
+    return {
+      kind: 'search',
+      label: 'Search code',
+      detail: sanitizeStepText(args.pattern || args.Query || args.query || '', 88),
+    };
+  }
+  if (/^(?:websearch|search_web|web_search)$/i.test(lower)) {
+    return {
+      kind: 'search',
+      label: 'Search web',
+      detail: sanitizeStepText(args.query || args.Query || '', 88),
+    };
+  }
+  if (/^(?:webfetch|read_url_content)$/i.test(lower)) {
+    return {
+      kind: 'read',
+      label: 'Read URL',
+      detail: sanitizeStepText(args.url || args.Url || '', 88),
+    };
+  }
+  if (/^(?:task|invoke_subagent)$/i.test(lower)) {
+    return {
+      kind: 'tool',
+      label: 'Run subagent',
+      detail: sanitizeStepText(
+        args.description || args.Role || args.subagent_type || args.TypeName || '',
+        88
+      ),
+    };
+  }
+  if (/^(?:todowrite|todo_list|update_steps|update_focus)$/i.test(lower)) {
+    return {
+      kind: 'tool',
+      label: 'Update plan',
+      detail: sanitizeStepText(args.focus || '', 88),
+    };
+  }
+  if (lower.startsWith('mcp__') || lower.startsWith('mcp_') || lower === 'call_mcp_tool') {
+    const cleanMcp = sanitizeStepText(
+      args.ToolName || args.tool || name.replace(/^mcp_+/, '').replace(/__/g, ' / '),
+      88
+    );
+    return {
+      kind: 'tool',
+      label: 'Use MCP tool',
+      detail: cleanMcp,
+    };
+  }
+
+  const pretty = sanitizeStepText(
+    name
+      .replace(/([a-z])([A-Z])/g, '$1 $2')
+      .replace(/[_-]+/g, ' ')
+      .replace(/^\w/, (c) => c.toUpperCase()),
+    48
+  );
+  return {
+    kind: 'tool',
+    label: pretty || 'Run tool',
+    detail: shortenDisplayPath(pickPath(), cwd) || undefined,
+  };
+}
+
 function runCLIStream(opts, sendEvent) {
   const { requestId, provider } = opts;
   let spec;
@@ -981,11 +1173,56 @@ function runCLIStream(opts, sendEvent) {
   let errorMessage = null;
   let finished = false;
   const codexItemLengths = new Map();
+  const emittedSteps = new Map();
+  const claudeToolBlocks = new Map();
+  let stepCounter = 0;
   let completed = false;
   child.stdin.on('error', () => {
     if (!finished && !child.aborted) errorMessage = 'Agent closed the prompt input unexpectedly.';
   });
   child.stdin.end(spec.stdin);
+
+  const emitStep = (patch) => {
+    if (!patch || typeof patch.id !== 'string' || !patch.id) return;
+    const prev = emittedSteps.get(patch.id);
+    if (!prev && emittedSteps.size >= 120) return;
+    const kind = patch.kind || prev?.kind || 'tool';
+    const label = sanitizeStepText(patch.label || prev?.label || 'Run step', 64) || 'Run step';
+    const rawDetail = patch.detail !== undefined ? patch.detail : prev?.detail;
+    const detail = rawDetail ? sanitizeStepText(rawDetail, 110) : undefined;
+    const status =
+      patch.status === 'done' || patch.status === 'error' || patch.status === 'running'
+        ? patch.status
+        : prev?.status || 'running';
+
+    if (
+      prev &&
+      prev.kind === kind &&
+      prev.label === label &&
+      prev.detail === detail &&
+      prev.status === status
+    ) {
+      return;
+    }
+
+    const next = {
+      id: patch.id,
+      kind,
+      label,
+      ...(detail ? { detail } : {}),
+      status,
+    };
+    emittedSteps.set(patch.id, next);
+    sendEvent({ type: 'step', step: next });
+  };
+
+  const finalizeRunningSteps = (finalStatus) => {
+    for (const step of emittedSteps.values()) {
+      if (step.status === 'running') {
+        emitStep({ id: step.id, status: finalStatus });
+      }
+    }
+  };
 
   const emitDelta = (delta) => {
     if (typeof delta !== 'string' || delta.length === 0) return;
@@ -1026,13 +1263,40 @@ function runCLIStream(opts, sendEvent) {
       if (obj.step_update?.conversation_id) emitSession(obj.step_update.conversation_id);
       if (obj.result?.conversation_id) emitSession(obj.result.conversation_id);
 
-      if (
-        obj.event === 'step_update' &&
-        /^(?:agent_response|planner_response)$/i.test(String(obj.step_update?.step_type || ''))
-      ) {
-        const delta = obj.step_update.text_delta ?? obj.step_update.delta;
-        if (typeof delta === 'string') {
-          emitDelta(delta);
+      if (obj.event === 'step_update' && obj.step_update) {
+        const su = obj.step_update;
+        const stepType = String(su.step_type || '');
+        if (/^(?:agent_response|planner_response)$/i.test(stepType)) {
+          const delta = su.text_delta ?? su.delta;
+          if (typeof delta === 'string') {
+            emitDelta(delta);
+          }
+          if (Array.isArray(su.tool_calls)) {
+            su.tool_calls.forEach((tc, idx) => {
+              if (!tc || typeof tc.name !== 'string') return;
+              if (/^(?:command_status)$/i.test(tc.name)) return;
+              const desc = describeToolStep(tc.name, tc.args || tc.input, opts.cwd);
+              const stepId = String(tc.id || `agy_tc_${su.step_index ?? ++stepCounter}_${idx}`);
+              emitStep({ id: stepId, ...desc, status: 'running' });
+            });
+          }
+        } else if (
+          stepType &&
+          !/^(?:user_input|thought|thinking|system_message|init|generic|command_status)$/i.test(
+            stepType
+          )
+        ) {
+          const stateStr = String(su.state || su.status || '');
+          const stepStatus = /^(?:DONE|COMPLETED|SUCCESS)$/i.test(stateStr)
+            ? 'done'
+            : /^(?:ERROR|FAILED|CANCELLED)$/i.test(stateStr)
+            ? 'error'
+            : 'running';
+          const toolName = su.tool_name || su.name || stepType;
+          const toolArgs = su.args || su.input || su.tool_args || su;
+          const desc = describeToolStep(toolName, toolArgs, opts.cwd);
+          const stepId = `agy_step_${su.step_index ?? su.id ?? stepType}`;
+          emitStep({ id: stepId, ...desc, status: stepStatus });
         }
       } else if (obj.event === 'result' && obj.result) {
         completed = true;
@@ -1061,12 +1325,68 @@ function runCLIStream(opts, sendEvent) {
     if (provider === 'claude-cli') {
       if (obj.session_id && !obj.parent_tool_use_id) emitSession(obj.session_id);
 
-      if (
-        obj.type === 'stream_event' &&
-        obj.event?.type === 'content_block_delta' &&
-        obj.event?.delta?.type === 'text_delta'
-      ) {
-        emitDelta(obj.event.delta.text);
+      if (obj.type === 'stream_event' && obj.event) {
+        const ev = obj.event;
+        if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta') {
+          emitDelta(ev.delta.text);
+        } else if (
+          ev.type === 'content_block_start' &&
+          ev.content_block &&
+          /^(?:tool_use|server_tool_use|mcp_tool_use)$/i.test(String(ev.content_block.type || ''))
+        ) {
+          const block = ev.content_block;
+          const id = String(block.id || `claude_tool_${++stepCounter}`);
+          const name = String(block.name || 'Tool');
+          if (typeof ev.index === 'number') {
+            claudeToolBlocks.set(ev.index, { id, name, jsonBuf: '' });
+          }
+          const desc = describeToolStep(name, block.input, opts.cwd);
+          emitStep({ id, ...desc, status: 'running' });
+        } else if (
+          ev.type === 'content_block_delta' &&
+          ev.delta?.type === 'input_json_delta' &&
+          typeof ev.index === 'number' &&
+          typeof ev.delta.partial_json === 'string'
+        ) {
+          const tracked = claudeToolBlocks.get(ev.index);
+          if (tracked && tracked.jsonBuf.length < 16384) {
+            tracked.jsonBuf += ev.delta.partial_json;
+          }
+        } else if (ev.type === 'content_block_stop' && typeof ev.index === 'number') {
+          const tracked = claudeToolBlocks.get(ev.index);
+          if (tracked) {
+            claudeToolBlocks.delete(ev.index);
+            if (tracked.jsonBuf.trim()) {
+              try {
+                const parsedArgs = JSON.parse(tracked.jsonBuf);
+                const desc = describeToolStep(tracked.name, parsedArgs, opts.cwd);
+                emitStep({ id: tracked.id, ...desc, status: 'running' });
+              } catch {
+                // ignore partial JSON parse error; full assistant event also carries input
+              }
+            }
+          }
+        }
+      } else if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
+        for (const block of obj.message.content) {
+          if (
+            block &&
+            /^(?:tool_use|server_tool_use|mcp_tool_use)$/i.test(String(block.type || '')) &&
+            block.id
+          ) {
+            const desc = describeToolStep(block.name || 'Tool', block.input, opts.cwd);
+            emitStep({ id: String(block.id), ...desc });
+          }
+        }
+      } else if (obj.type === 'user' && Array.isArray(obj.message?.content)) {
+        for (const block of obj.message.content) {
+          if (block && block.type === 'tool_result' && block.tool_use_id) {
+            emitStep({
+              id: String(block.tool_use_id),
+              status: block.is_error ? 'error' : 'done',
+            });
+          }
+        }
       } else if (obj.type === 'result') {
         completed = true;
         if (obj.is_error || (obj.subtype && obj.subtype !== 'success')) {
@@ -1101,6 +1421,85 @@ function runCLIStream(opts, sendEvent) {
             emitDelta('\n\n');
           }
           emitDelta(piece);
+        }
+      } else if (
+        (obj.type === 'item.started' ||
+          obj.type === 'item.updated' ||
+          obj.type === 'item.completed') &&
+        obj.item &&
+        typeof obj.item.type === 'string' &&
+        !/^(?:agent_message|user_message|reasoning|error)$/i.test(obj.item.type)
+      ) {
+        const item = obj.item;
+        const stepId = `codex_${item.id || ++stepCounter}`;
+        const isDoneEvent = obj.type === 'item.completed';
+        const failed =
+          item.status === 'failed' ||
+          Boolean(item.error) ||
+          (typeof item.exit_code === 'number' && item.exit_code !== 0);
+        const stepStatus = isDoneEvent ? (failed ? 'error' : 'done') : 'running';
+
+        if (item.type === 'command_execution') {
+          emitStep({
+            id: stepId,
+            kind: 'command',
+            label: 'Run command',
+            detail: unwrapShellCommand(item.command || ''),
+            status: stepStatus,
+          });
+        } else if (item.type === 'file_change') {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => shortenDisplayPath(c?.path || '', opts.cwd))
+            .filter(Boolean);
+          let label = 'Edit file';
+          if (changes.length === 1) {
+            if (changes[0]?.kind === 'add') label = 'Create file';
+            else if (changes[0]?.kind === 'delete') label = 'Delete file';
+          } else if (changes.length > 1) {
+            label = 'Edit files';
+          }
+          const detail =
+            paths.length <= 3
+              ? paths.join(', ')
+              : `${paths.slice(0, 3).join(', ')} (+${paths.length - 3})`;
+          emitStep({
+            id: stepId,
+            kind: 'edit',
+            label,
+            detail,
+            status: stepStatus,
+          });
+        } else if (item.type === 'mcp_tool_call') {
+          emitStep({
+            id: stepId,
+            kind: 'tool',
+            label: 'Use MCP tool',
+            detail: [item.server, item.tool].filter(Boolean).join(' / '),
+            status: stepStatus,
+          });
+        } else if (item.type === 'web_search') {
+          emitStep({
+            id: stepId,
+            kind: 'search',
+            label: 'Search web',
+            detail: item.query || '',
+            status: stepStatus,
+          });
+        } else if (item.type === 'todo_list') {
+          emitStep({
+            id: stepId,
+            kind: 'tool',
+            label: 'Update plan',
+            status: stepStatus,
+          });
+        } else {
+          const desc = describeToolStep(item.type, item, opts.cwd);
+          emitStep({
+            id: stepId,
+            ...desc,
+            status: stepStatus,
+          });
         }
       } else if (
         obj.type === 'item.completed' &&
@@ -1140,6 +1539,7 @@ function runCLIStream(opts, sendEvent) {
     if (finished) return;
     finished = true;
     release();
+    finalizeRunningSteps('error');
     sendEvent({ type: 'error', message: redactSensitiveText(`Failed to start ${provider}: ${err.message}`) });
   });
 
@@ -1155,11 +1555,13 @@ function runCLIStream(opts, sendEvent) {
     }
 
     if (errorMessage) {
+      finalizeRunningSteps('error');
       sendEvent({ type: 'error', message: redactSensitiveText(errorMessage) });
       return;
     }
 
     if (code !== 0 || signal || !completed || !emittedText.trim()) {
+      finalizeRunningSteps('error');
       const cleanedStderr = sanitizeCliStderr(stderrText);
       const detail = cleanedStderr.slice(0, 360) ||
         (code ? 'Agent exited with code ' + code : 'Agent exited without a complete response.');
@@ -1167,6 +1569,7 @@ function runCLIStream(opts, sendEvent) {
       return;
     }
 
+    finalizeRunningSteps('done');
     if (sessionId) rememberSession(opts, sessionId);
     sendEvent({ type: 'done', sessionId });
   });

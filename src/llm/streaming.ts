@@ -6,7 +6,7 @@ import {
 } from './credentials.ts';
 import { eligible } from '../store/context.ts';
 import { redactSensitiveText } from '../utils/redact.ts';
-import type { CLIProvider, LLMProvider, ProviderSettings, Turn } from '../types';
+import type { AgentWorkStep, CLIProvider, LLMProvider, ProviderSettings, Turn } from '../types';
 import type { LocalCLIInfo, LocalCLIProviderId } from '../vite-env';
 
 export const CLI_PROVIDERS: CLIProvider[] = ['codex-cli', 'agy-cli', 'claude-cli'];
@@ -40,6 +40,7 @@ export interface StreamOptions {
   };
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
+  onWorkStep?: (step: AgentWorkStep) => void;
 }
 
 export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: string[] }> = {
@@ -388,6 +389,10 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
           cliSession?.onSessionId?.(event.sessionId);
           return;
         }
+        if (event.type === 'step') {
+          opts.onWorkStep?.(event.step);
+          return;
+        }
         if (event.type === 'delta') {
           onDelta(event.text);
           return;
@@ -668,6 +673,7 @@ export async function summarizeBranchForMerge(opts: {
   modelId: string;
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
+  onWorkStep?: (step: AgentWorkStep) => void;
 }): Promise<void> {
   const { branchTurns, settings, provider, modelId, signal, onDelta } = opts;
   const activeProvider = provider ?? settings.activeProvider;

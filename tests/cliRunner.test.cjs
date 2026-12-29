@@ -131,3 +131,145 @@ test('SSH config handles recursive Includes and Match boundaries', () => {
   fs.writeFileSync(path.join(ssh, 'extra.conf'), 'Include config\nHost other\n  Port 2222');
   assert.deepEqual(listSSHConfigHosts(), [{ alias: 'other', port: 2222 }, { alias: 'server' }]);
 });
+
+test('all three CLI providers emit redacted work steps without exposing raw reasoning', async () => {
+  // 1) Codex CLI: command_execution + file_change, while reasoning is excluded
+  {
+    const { child, events } = await run({ provider: 'codex-cli' });
+    const lines = [
+      { type: 'thread.started', thread_id: 'session-steps-codex' },
+      { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'internal secret thought' } },
+      {
+        type: 'item.started',
+        item: {
+          id: 'cmd1',
+          type: 'command_execution',
+          command: "/bin/zsh -lc 'Authorization: Bearer sk-secret1234567890abcdef pytest -q'",
+          status: 'in_progress',
+        },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          id: 'cmd1',
+          type: 'command_execution',
+          command: "/bin/zsh -lc 'Authorization: Bearer sk-secret1234567890abcdef pytest -q'",
+          status: 'completed',
+          exit_code: 0,
+        },
+      },
+      {
+        type: 'item.completed',
+        item: {
+          id: 'fc1',
+          type: 'file_change',
+          changes: [{ path: '~/work/dna_tools.py', kind: 'update' }],
+          status: 'completed',
+        },
+      },
+      { type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'All tests passed.' } },
+      { type: 'turn.completed' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
+    assert.ok(stepEvents.length >= 3);
+    assert.ok(!JSON.stringify(events).includes('internal secret thought'));
+    assert.ok(!JSON.stringify(events).includes('sk-secret1234567890abcdef'));
+    assert.equal(stepEvents[0].label, 'Run command');
+    assert.equal(stepEvents[0].status, 'running');
+    assert.ok(stepEvents[0].detail.includes('pytest -q'));
+    assert.equal(stepEvents[1].status, 'done');
+    assert.equal(stepEvents[2].label, 'Edit file');
+    assert.equal(stepEvents[2].detail, 'dna_tools.py');
+  }
+
+  // 2) Claude Code CLI: streaming tool_use + input_json_delta + tool_result
+  {
+    const { child, events } = await run({ provider: 'claude-cli' });
+    const lines = [
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'thinking_delta', thinking: 'hidden thinking' },
+        },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_start',
+          index: 1,
+          content_block: { type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} },
+        },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 1,
+          delta: { type: 'input_json_delta', partial_json: '{"file_path":"~/work/notes.md"}' },
+        },
+      },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 1 } },
+      {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'ok', is_error: false }],
+        },
+      },
+      { type: 'result', subtype: 'success', result: 'Read notes.md.' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
+    assert.ok(!JSON.stringify(events).includes('hidden thinking'));
+    assert.equal(stepEvents[0].label, 'Read file');
+    assert.equal(stepEvents[0].status, 'running');
+    assert.equal(stepEvents[1].detail, 'notes.md');
+    assert.equal(stepEvents.at(-1).status, 'done');
+  }
+
+  // 3) Antigravity CLI: step_update ACTIVE -> DONE
+  {
+    const { child, events } = await run({ provider: 'agy-cli' });
+    const lines = [
+      {
+        event: 'step_update',
+        step_update: { step_index: 1, state: 'ACTIVE', step_type: 'thinking', text_delta: 'secret plan' },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          step_index: 2,
+          state: 'ACTIVE',
+          step_type: 'read_file',
+          args: { Path: '~/work/insulin.fasta' },
+        },
+      },
+      {
+        event: 'step_update',
+        step_update: {
+          step_index: 2,
+          state: 'DONE',
+          step_type: 'read_file',
+          args: { Path: '~/work/insulin.fasta' },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', response: '51 amino acids.' } },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
+    assert.ok(!JSON.stringify(events).includes('secret plan'));
+    assert.equal(stepEvents.length, 2);
+    assert.equal(stepEvents[0].label, 'Read file');
+    assert.equal(stepEvents[0].detail, 'insulin.fasta');
+    assert.equal(stepEvents[0].status, 'running');
+    assert.equal(stepEvents[1].status, 'done');
+  }
+});

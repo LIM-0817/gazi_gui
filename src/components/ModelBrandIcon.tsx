@@ -59,6 +59,40 @@ function detectBrandFamily(provider: LLMProvider, modelId: string): BrandFamily 
   return 'generic';
 }
 
+export const GaziForkIcon: React.FC<{ className?: string }> = ({
+  className = 'w-3.5 h-3.5 shrink-0',
+}) => {
+  const uid = useId().replace(/:/g, '');
+  return (
+    <svg viewBox="212 212 600 600" fill="none" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient
+          id={`gazi_fork_${uid}`}
+          x1="300"
+          y1="220"
+          x2="724"
+          y2="812"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#34BC68" />
+          <stop offset="48%" stopColor="#48A0CE" />
+          <stop offset="100%" stopColor="#916CF6" />
+        </linearGradient>
+      </defs>
+      <g
+        stroke={`url(#gazi_fork_${uid})`}
+        strokeWidth="102"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M512 268V452" />
+        <path d="M512 452C512 574 364 574 364 692V764" />
+        <path d="M512 452C512 574 660 574 660 692V764" />
+      </g>
+    </svg>
+  );
+};
+
 export const ModelBrandIcon: React.FC<ModelBrandIconProps> = ({
   provider,
   modelId,
@@ -215,23 +249,7 @@ export const ModelBrandIcon: React.FC<ModelBrandIconProps> = ({
       );
 
     case 'demo':
-      return (
-        <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
-          <defs>
-            <linearGradient id={`gazi_${uid}`} x1="4" y1="4" x2="20" y2="20" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#34BC68" />
-              <stop offset="100%" stopColor="#916CF6" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M12 4.5V10.5M12 10.5C12 14.2 7.5 14.2 7.5 17.5V19.5M12 10.5C12 14.2 16.5 14.2 16.5 17.5V19.5"
-            stroke={`url(#gazi_${uid})`}
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      );
+      return <GaziForkIcon className={className} />;
 
     default:
       return (

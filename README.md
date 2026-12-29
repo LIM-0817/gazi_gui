@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.1-10B981?style=flat-square" alt="v0.2.1" />
+  <img src="https://img.shields.io/badge/Version-v0.2.2-10B981?style=flat-square" alt="v0.2.2" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -184,7 +184,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.1-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.2-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -193,7 +193,14 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.1`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.1) — Security & UI Refinement Patch *(Latest)*
+### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Live Agent Work Steps, Sidebar & Canvas Navigation *(Latest)*
+Refined sidebar navigation, live coding-agent feedback, and canvas ergonomics:
+- **Live Agent Work Steps**: Streams real-time tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) above assistant responses for **Codex CLI**, **Claude Code**, and **Antigravity CLI**—automatically redacting sensitive tokens and collapsing cleanly once the response finishes.
+- **Resizable & Unified Left Sidebar**: Drag the sidebar border to resize width freely (double-click to reset), unified **Project** and **Chat** session rows, and added our frameless gradient **GaziGUI fork icon** for multi-model/multi-agent sessions.
+- **Live Session Status Indicators**: Active chats and project sessions display a spinning activity indicator while an agent is working and transition to an emerald completion dot when finished.
+- **Canvas "Jump to Latest Question" Control**: Added a standalone map-location (`LocateFixed`) button directly above the `+/-` zoom controls on the 2D Canvas to pan and focus straight to the most recent question.
+
+### [`v0.2.1`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.1) — Security & UI Refinement Patch
 Hardened desktop security boundaries, credential handling, and UI polish across the coding-agent workspace:
 - **Streamlined Coding-Agent UI**: Simplified **Settings** exclusively around Themes, Local CLI Agents, and Remote SSH Servers; decluttered the **Workspace File Explorer** header; and removed redundant model sub-labels from **Multi-Server Project** zone cards on the 2D Canvas.
 - **Electron Sandbox, CSP & Workspace Hardening**: Enforces `sandbox: true` and main-frame IPC origin checks, blocks remote Markdown image auto-loading via `AgentMarkdown` and strict build CSP (`img-src 'self' data: blob:`), jails local and SSH Workspace File Explorer previews to regular non-symlink files inside approved roots, delivers CLI prompts strictly over `stdin`, and redacts sensitive tokens/keys from error logs.

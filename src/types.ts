@@ -89,6 +89,14 @@ export interface ContextAttachment {
   content: string;
 }
 
+export interface AgentWorkStep {
+  id: string;
+  kind?: 'read' | 'edit' | 'command' | 'search' | 'tool';
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'error';
+}
+
 export interface Turn {
   id: string;
   workspaceId: string;
@@ -103,6 +111,7 @@ export interface Turn {
   mergedFromAgentLabel?: string; // 병합 원본 에이전트 + 서버 (예: Codex CLI @ lcdd)
   userPrompt: string;
   attachments?: ContextAttachment[];
+  workSteps?: AgentWorkStep[];
   assistantResponse: string;
   status: 'streaming' | 'done' | 'error';
   errorMessage?: string;
@@ -130,6 +139,7 @@ export interface ProviderSettings {
   cliWorkingDir: string;
   sshServers: SSHServer[];
   collapsedSpaces?: Record<string, boolean>;
+  rootSidebarWidth?: number;
   approvedLocalEndpoints?: string[];
   systemPrompt: string;
 }

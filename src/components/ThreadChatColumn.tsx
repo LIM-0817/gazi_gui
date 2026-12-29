@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
 import {
+  AlertCircle,
   ArrowRight,
+  Check,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Columns2,
   Eye,
   EyeOff,
+  FileCode2,
   FileText,
   Folder,
   GitBranch,
@@ -15,12 +19,15 @@ import {
   LogIn,
   Maximize2,
   Pencil,
+  Search,
   ShieldCheck,
+  Terminal,
+  Wrench,
   X,
 } from 'lucide-react';
 import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import { isCLIProvider, PROVIDER_MODELS } from '../llm/streaming';
-import type { ThreadNode, Turn } from '../types';
+import type { AgentWorkStep, ThreadNode, Turn } from '../types';
 import { ChatComposer, type ComposerBranchOption } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
 import { isIMEComposing } from '../utils/ime';
@@ -32,6 +39,100 @@ interface ThreadChatColumnProps {
   onCloseSplit?: () => void;
   onPromoteSplitToPrimary?: (threadId: string) => void;
 }
+
+const renderStepKindIcon = (kind?: AgentWorkStep['kind']) => {
+  switch (kind) {
+    case 'read':
+      return <FileText className="w-3 h-3 text-muted shrink-0" />;
+    case 'edit':
+      return <FileCode2 className="w-3 h-3 text-muted shrink-0" />;
+    case 'command':
+      return <Terminal className="w-3 h-3 text-muted shrink-0" />;
+    case 'search':
+      return <Search className="w-3 h-3 text-muted shrink-0" />;
+    default:
+      return <Wrench className="w-3 h-3 text-muted shrink-0" />;
+  }
+};
+
+const TurnWorkSteps: React.FC<{
+  steps?: AgentWorkStep[];
+  isStreaming: boolean;
+  hasResponse: boolean;
+}> = ({ steps, isStreaming, hasResponse }) => {
+  const [manualToggle, setManualToggle] = useState<boolean | null>(null);
+
+  if (!steps || steps.length === 0) return null;
+
+  const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? null;
+  const hasError = steps.some((s) => s.status === 'error');
+  const autoExpanded = isStreaming && !hasResponse;
+  const isExpanded = manualToggle !== null ? manualToggle : autoExpanded;
+  const showHeaderSpinner = Boolean(runningStep) || (isStreaming && !hasResponse);
+
+  const stepCountLabel = `${steps.length} ${steps.length === 1 ? 'step' : 'steps'}`;
+  const summaryText = runningStep
+    ? `${runningStep.label}${runningStep.detail ? ` · ${runningStep.detail}` : ''}`
+    : isStreaming && !hasResponse
+    ? `Working · ${stepCountLabel} completed`
+    : `${stepCountLabel} completed`;
+
+  return (
+    <div className="flex flex-col gap-1 select-none">
+      <button
+        type="button"
+        onClick={() => setManualToggle((prev) => (prev === null ? !autoExpanded : !prev))}
+        aria-expanded={isExpanded}
+        className="self-start max-w-full inline-flex items-center gap-1.5 px-2.5 py-1 -ml-1 rounded-lg text-xs text-muted hover:text-ink hover:bg-sage-subtle border border-transparent hover:border-sage-hairline transition-colors"
+      >
+        {showHeaderSpinner ? (
+          <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
+        ) : hasError ? (
+          <AlertCircle className="w-3.5 h-3.5 text-danger shrink-0" />
+        ) : (
+          <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+        )}
+        <span className="truncate font-medium text-ink-secondary max-w-[440px]">
+          {summaryText}
+        </span>
+        {runningStep && steps.length > 1 && (
+          <span className="text-[11px] text-muted-light shrink-0">({steps.length})</span>
+        )}
+        {isExpanded ? (
+          <ChevronDown className="w-3.5 h-3.5 text-muted-light shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-muted-light shrink-0" />
+        )}
+      </button>
+
+      {isExpanded && (
+        <div className="ml-2.5 pl-3 py-1 border-l border-sage-hairline flex flex-col gap-1.5">
+          {steps.map((step) => (
+            <div key={step.id} className="flex items-center gap-2 text-xs min-w-0">
+              {step.status === 'running' ? (
+                <Loader2 className="w-3 h-3 text-accent animate-spin shrink-0" />
+              ) : step.status === 'error' ? (
+                <AlertCircle className="w-3 h-3 text-danger shrink-0" />
+              ) : (
+                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+              )}
+              {renderStepKindIcon(step.kind)}
+              <span className="text-ink-secondary font-medium shrink-0">{step.label}</span>
+              {step.detail && (
+                <span
+                  title={step.detail}
+                  className="font-mono text-[11.5px] text-muted truncate min-w-0"
+                >
+                  {step.detail}
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   threadId,
@@ -185,6 +286,20 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     return () => window.cancelAnimationFrame(raf);
   }, [focusedTurnId, isSplitPane, threadId]);
 
+  const activeStreamingTurn =
+    report?.ownTurns.find((t) => t.status === 'streaming') ?? null;
+
+  useEffect(() => {
+    if (!activeStreamingTurn) return;
+    const el = scrollContainerRef.current;
+    if (!el || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [
+    activeStreamingTurn?.id,
+    activeStreamingTurn?.assistantResponse,
+    activeStreamingTurn?.workSteps?.length,
+  ]);
+
   if (!thread || !report) {
     return (
       <div className="flex-1 flex items-center justify-center text-xs text-muted bg-surface">
@@ -196,15 +311,6 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const parentThread = thread.parentThreadId
     ? threads.find((t) => t.id === thread.parentThreadId)
     : null;
-
-  const activeStreamingTurn = report.ownTurns.find((t) => t.status === 'streaming') ?? null;
-
-  useEffect(() => {
-    if (!activeStreamingTurn) return;
-    const el = scrollContainerRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [activeStreamingTurn?.id, activeStreamingTurn?.assistantResponse]);
   const currentZoneRootId = getRootAncestorId(thread.id, threads);
   const hasOtherAgentZones = threads.some(
     (t) => t.parentThreadId === null && t.id !== currentZoneRootId
@@ -494,6 +600,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           </section>
 
           <section className="relative flex flex-col gap-3 pr-2 select-text">
+            <TurnWorkSteps
+              steps={turn.workSteps}
+              isStreaming={turn.status === 'streaming'}
+              hasResponse={Boolean(turn.assistantResponse)}
+            />
             {turn.status === 'error' ? (
               <>
                 {turn.assistantResponse && (
@@ -562,12 +673,12 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                   </div>
                 )}
               </>
-            ) : (
+            ) : !turn.workSteps || turn.workSteps.length === 0 ? (
               <div className="flex items-center gap-2 text-xs text-muted py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-ink" />
-                <span>Thinking</span>
+                <span>Working</span>
               </div>
-            )}
+            ) : null}
           </section>
 
           {isBranchingHere && (
