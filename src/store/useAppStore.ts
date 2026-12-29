@@ -18,6 +18,7 @@ import {
 import { create } from 'zustand';
 import { db } from '../db.ts';
 import type {
+  AgentOptionQuestion,
   AgentWorkStep,
   CLIProvider,
   ContextAttachment,
@@ -2438,6 +2439,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     let accumulated = '';
     let liveWorkSteps: AgentWorkStep[] = [];
+    let liveOptionQuestions: AgentOptionQuestion[] = [];
     let lastDbFlush = 0;
     let lastStepsDbFlush = 0;
     let capturedCliSessionId: string | null = null;
@@ -2516,6 +2518,23 @@ export const useAppStore = create<AppState>((set, get) => ({
             void db.turns.update(newTurn.id, { workSteps: snapshot });
           }
         },
+        onOptionQuestions: (questions) => {
+          if (!Array.isArray(questions) || questions.length === 0) return;
+          const byId = new Map(liveOptionQuestions.map((q) => [q.id, q]));
+          for (const q of questions) {
+            if (q && q.id && Array.isArray(q.options) && q.options.length > 0) {
+              byId.set(q.id, q);
+            }
+          }
+          liveOptionQuestions = Array.from(byId.values());
+          const snapshot = liveOptionQuestions;
+          set((prev) => ({
+            turns: prev.turns.map((t) =>
+              t.id === newTurn.id ? { ...t, optionQuestions: snapshot } : t
+            ),
+          }));
+          void db.turns.update(newTurn.id, { optionQuestions: snapshot });
+        },
         onDelta: (delta) => {
           accumulated += delta;
           pacer.push(delta);
@@ -2532,6 +2551,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         );
       }
       const finalSteps = liveWorkSteps.length > 0 ? liveWorkSteps : undefined;
+      const finalOptions = liveOptionQuestions.length > 0 ? liveOptionQuestions : undefined;
       // Commit the response and its session stamp together. Never re-bind a
       // failed command, a deleted turn, or the parent ID returned as a fork.
       const sid = capturedCliSessionId || native.resumeSessionId;
@@ -2550,6 +2570,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           assistantResponse: accumulated,
           status: 'done',
           ...(finalSteps ? { workSteps: finalSteps } : {}),
+          ...(finalOptions ? { optionQuestions: finalOptions } : {}),
         });
         if (isCLIProvider(provider)) await db.threads.update(threadId, {cliSessions: nextCliSessions});
         return true;
@@ -2564,6 +2585,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 assistantResponse: accumulated,
                 status: 'done',
                 ...(finalSteps ? { workSteps: finalSteps } : {}),
+                ...(finalOptions ? { optionQuestions: finalOptions } : {}),
               }
             : t
         ),

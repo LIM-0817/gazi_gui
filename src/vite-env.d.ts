@@ -94,9 +94,27 @@ export interface CLIWorkStepPayload {
   status: 'running' | 'done' | 'error';
 }
 
+export interface CLIOptionChoicePayload {
+  id: string;
+  key?: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  replyText: string;
+}
+
+export interface CLIOptionQuestionPayload {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options: CLIOptionChoicePayload[];
+}
+
 export type LocalCLIStreamEvent =
   | { requestId: string; type: 'session'; sessionId: string }
   | { requestId: string; type: 'step'; step: CLIWorkStepPayload }
+  | { requestId: string; type: 'options'; questions: CLIOptionQuestionPayload[] }
   | { requestId: string; type: 'delta'; text: string }
   | { requestId: string; type: 'done'; sessionId?: string | null }
   | { requestId: string; type: 'aborted' }

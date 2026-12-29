@@ -1130,6 +1130,69 @@ function describeToolStep(rawName, rawArgs, cwd) {
   };
 }
 
+function isQuestionToolName(rawName) {
+  return /^(?:askuserquestion|ask_user_question|ask_question|request_user_input)$/i.test(
+    String(rawName || '').trim()
+  );
+}
+
+function normalizeCliOptionQuestions(rawArgs, baseId = 'q') {
+  if (!rawArgs || typeof rawArgs !== 'object') return [];
+  const rawQuestions = Array.isArray(rawArgs.questions)
+    ? rawArgs.questions
+    : Array.isArray(rawArgs.options) && typeof rawArgs.question === 'string'
+    ? [rawArgs]
+    : [];
+
+  const result = [];
+  rawQuestions.forEach((rq, qIdx) => {
+    if (!rq || typeof rq !== 'object') return;
+    const rawOpts = Array.isArray(rq.options) ? rq.options : [];
+    const options = [];
+    rawOpts.forEach((ro, oIdx) => {
+      let rawLabel = '';
+      let rawDesc = '';
+      if (typeof ro === 'string') {
+        rawLabel = ro;
+      } else if (ro && typeof ro === 'object') {
+        rawLabel = String(ro.label || ro.title || ro.value || '');
+        rawDesc = String(ro.description || ro.detail || '');
+      }
+      const recommended = /\((?:recommended|추천|권장)\)|\[(?:recommended|추천|권장)\]/i.test(rawLabel);
+      const cleanLabel = sanitizeStepText(
+        rawLabel.replace(/\s*(?:\((?:recommended|추천|권장)\)|\[(?:recommended|추천|권장)\])\s*/gi, ' '),
+        96
+      );
+      if (!cleanLabel) return;
+      const cleanDesc = rawDesc ? sanitizeStepText(rawDesc, 160) : undefined;
+      const key = String(oIdx + 1);
+      options.push({
+        id: `${baseId}_q${qIdx + 1}_opt${oIdx + 1}`,
+        key,
+        label: cleanLabel,
+        ...(cleanDesc ? { description: cleanDesc } : {}),
+        ...(recommended ? { recommended: true } : {}),
+        replyText: `${key}. ${cleanLabel}`,
+      });
+    });
+    if (options.length < 2) return;
+    const questionText =
+      sanitizeStepText(rq.question || rq.prompt || rq.header || 'Choose an option', 160) ||
+      'Choose an option';
+    const headerText = rq.header ? sanitizeStepText(rq.header, 64) : undefined;
+    const multiSelect = Boolean(rq.multiSelect || rq.is_multi_select || rq.isMultiSelect);
+    result.push({
+      id: `${baseId}_q${qIdx + 1}`,
+      ...(headerText ? { header: headerText } : {}),
+      question: questionText,
+      ...(multiSelect ? { multiSelect: true } : {}),
+      options,
+    });
+  });
+
+  return result;
+}
+
 function runCLIStream(opts, sendEvent) {
   const { requestId, provider } = opts;
   let spec;
@@ -1174,6 +1237,8 @@ function runCLIStream(opts, sendEvent) {
   let finished = false;
   const codexItemLengths = new Map();
   const emittedSteps = new Map();
+  const emittedOptionIds = new Set();
+  let latestOptionQuestions = [];
   const claudeToolBlocks = new Map();
   let stepCounter = 0;
   let completed = false;
@@ -1222,6 +1287,15 @@ function runCLIStream(opts, sendEvent) {
         emitStep({ id: step.id, status: finalStatus });
       }
     }
+  };
+
+  const emitOptionQuestions = (rawArgs, baseId) => {
+    const normalized = normalizeCliOptionQuestions(rawArgs, baseId);
+    const fresh = normalized.filter((q) => !emittedOptionIds.has(q.id));
+    if (fresh.length === 0) return;
+    for (const q of fresh) emittedOptionIds.add(q.id);
+    latestOptionQuestions = [...latestOptionQuestions, ...fresh];
+    sendEvent({ type: 'options', questions: fresh });
   };
 
   const emitDelta = (delta) => {
@@ -1275,8 +1349,12 @@ function runCLIStream(opts, sendEvent) {
             su.tool_calls.forEach((tc, idx) => {
               if (!tc || typeof tc.name !== 'string') return;
               if (/^(?:command_status)$/i.test(tc.name)) return;
-              const desc = describeToolStep(tc.name, tc.args || tc.input, opts.cwd);
               const stepId = String(tc.id || `agy_tc_${su.step_index ?? ++stepCounter}_${idx}`);
+              if (isQuestionToolName(tc.name)) {
+                emitOptionQuestions(tc.args || tc.input, stepId);
+                return;
+              }
+              const desc = describeToolStep(tc.name, tc.args || tc.input, opts.cwd);
               emitStep({ id: stepId, ...desc, status: 'running' });
             });
           }
@@ -1286,17 +1364,21 @@ function runCLIStream(opts, sendEvent) {
             stepType
           )
         ) {
-          const stateStr = String(su.state || su.status || '');
-          const stepStatus = /^(?:DONE|COMPLETED|SUCCESS)$/i.test(stateStr)
-            ? 'done'
-            : /^(?:ERROR|FAILED|CANCELLED)$/i.test(stateStr)
-            ? 'error'
-            : 'running';
           const toolName = su.tool_name || su.name || stepType;
           const toolArgs = su.args || su.input || su.tool_args || su;
-          const desc = describeToolStep(toolName, toolArgs, opts.cwd);
           const stepId = `agy_step_${su.step_index ?? su.id ?? stepType}`;
-          emitStep({ id: stepId, ...desc, status: stepStatus });
+          if (isQuestionToolName(toolName)) {
+            emitOptionQuestions(toolArgs, stepId);
+          } else {
+            const stateStr = String(su.state || su.status || '');
+            const stepStatus = /^(?:DONE|COMPLETED|SUCCESS)$/i.test(stateStr)
+              ? 'done'
+              : /^(?:ERROR|FAILED|CANCELLED)$/i.test(stateStr)
+              ? 'error'
+              : 'running';
+            const desc = describeToolStep(toolName, toolArgs, opts.cwd);
+            emitStep({ id: stepId, ...desc, status: stepStatus });
+          }
         }
       } else if (obj.event === 'result' && obj.result) {
         completed = true;
@@ -1340,8 +1422,12 @@ function runCLIStream(opts, sendEvent) {
           if (typeof ev.index === 'number') {
             claudeToolBlocks.set(ev.index, { id, name, jsonBuf: '' });
           }
-          const desc = describeToolStep(name, block.input, opts.cwd);
-          emitStep({ id, ...desc, status: 'running' });
+          if (isQuestionToolName(name)) {
+            emitOptionQuestions(block.input, id);
+          } else {
+            const desc = describeToolStep(name, block.input, opts.cwd);
+            emitStep({ id, ...desc, status: 'running' });
+          }
         } else if (
           ev.type === 'content_block_delta' &&
           ev.delta?.type === 'input_json_delta' &&
@@ -1359,8 +1445,12 @@ function runCLIStream(opts, sendEvent) {
             if (tracked.jsonBuf.trim()) {
               try {
                 const parsedArgs = JSON.parse(tracked.jsonBuf);
-                const desc = describeToolStep(tracked.name, parsedArgs, opts.cwd);
-                emitStep({ id: tracked.id, ...desc, status: 'running' });
+                if (isQuestionToolName(tracked.name)) {
+                  emitOptionQuestions(parsedArgs, tracked.id);
+                } else {
+                  const desc = describeToolStep(tracked.name, parsedArgs, opts.cwd);
+                  emitStep({ id: tracked.id, ...desc, status: 'running' });
+                }
               } catch {
                 // ignore partial JSON parse error; full assistant event also carries input
               }
@@ -1374,8 +1464,12 @@ function runCLIStream(opts, sendEvent) {
             /^(?:tool_use|server_tool_use|mcp_tool_use)$/i.test(String(block.type || '')) &&
             block.id
           ) {
-            const desc = describeToolStep(block.name || 'Tool', block.input, opts.cwd);
-            emitStep({ id: String(block.id), ...desc });
+            if (isQuestionToolName(block.name)) {
+              emitOptionQuestions(block.input, String(block.id));
+            } else {
+              const desc = describeToolStep(block.name || 'Tool', block.input, opts.cwd);
+              emitStep({ id: String(block.id), ...desc });
+            }
           }
         }
       } else if (obj.type === 'user' && Array.isArray(obj.message?.content)) {
@@ -1493,6 +1587,8 @@ function runCLIStream(opts, sendEvent) {
             label: 'Update plan',
             status: stepStatus,
           });
+        } else if (isQuestionToolName(item.type) || isQuestionToolName(item.tool)) {
+          emitOptionQuestions(item.arguments || item.args || item.input || item, stepId);
         } else {
           const desc = describeToolStep(item.type, item, opts.cwd);
           emitStep({
@@ -1558,6 +1654,10 @@ function runCLIStream(opts, sendEvent) {
       finalizeRunningSteps('error');
       sendEvent({ type: 'error', message: redactSensitiveText(errorMessage) });
       return;
+    }
+
+    if (code === 0 && !signal && completed && !emittedText.trim() && latestOptionQuestions.length > 0) {
+      emitDelta(latestOptionQuestions.map((q) => q.question).join('\n\n'));
     }
 
     if (code !== 0 || signal || !completed || !emittedText.trim()) {

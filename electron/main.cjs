@@ -248,8 +248,13 @@ app.whenReady().then(() => {
   });
   handle('cli-workspace-commands', (provider, cwd) => {
     agentOptions({provider});
-    const folder = cwd ? workspaceRoot(cwd) : undefined;
-    const allowed = folder && roots.has(JSON.stringify([null, folder]));
+    let folder;
+    try {
+      folder = cwd ? workspaceRoot(cwd) : undefined;
+    } catch {
+      folder = undefined;
+    }
+    const allowed = Boolean(folder && roots.has(JSON.stringify([null, folder])));
     return scanLocalSlashCommands(provider, allowed ? folder : undefined);
   });
   handle('cli-list-sessions', opts => listCLISessions(authorizeWorkspace(agentOptions(opts), 'cwd')));

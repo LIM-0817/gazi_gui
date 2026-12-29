@@ -6,7 +6,14 @@ import {
 } from './credentials.ts';
 import { eligible } from '../store/context.ts';
 import { redactSensitiveText } from '../utils/redact.ts';
-import type { AgentWorkStep, CLIProvider, LLMProvider, ProviderSettings, Turn } from '../types';
+import type {
+  AgentOptionQuestion,
+  AgentWorkStep,
+  CLIProvider,
+  LLMProvider,
+  ProviderSettings,
+  Turn,
+} from '../types';
 import type { LocalCLIInfo, LocalCLIProviderId } from '../vite-env';
 
 export const CLI_PROVIDERS: CLIProvider[] = ['codex-cli', 'agy-cli', 'claude-cli'];
@@ -41,6 +48,7 @@ export interface StreamOptions {
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
   onWorkStep?: (step: AgentWorkStep) => void;
+  onOptionQuestions?: (questions: AgentOptionQuestion[]) => void;
 }
 
 export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: string[] }> = {
@@ -393,6 +401,10 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
           opts.onWorkStep?.(event.step);
           return;
         }
+        if (event.type === 'options') {
+          opts.onOptionQuestions?.(event.questions);
+          return;
+        }
         if (event.type === 'delta') {
           onDelta(event.text);
           return;
@@ -674,6 +686,7 @@ export async function summarizeBranchForMerge(opts: {
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
   onWorkStep?: (step: AgentWorkStep) => void;
+  onOptionQuestions?: (questions: AgentOptionQuestion[]) => void;
 }): Promise<void> {
   const { branchTurns, settings, provider, modelId, signal, onDelta } = opts;
   const activeProvider = provider ?? settings.activeProvider;

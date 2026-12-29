@@ -273,3 +273,113 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
     assert.equal(stepEvents[1].status, 'done');
   }
 });
+
+test('all three CLI providers emit structured interactive option questions cleanly', async () => {
+  // 1) Claude Code AskUserQuestion via streamed input_json_delta
+  {
+    const { child, events } = await run({ provider: 'claude-cli' });
+    const payload = {
+      questions: [
+        {
+          header: 'Storage',
+          question: 'Which backend should we use?',
+          multiSelect: false,
+          options: [
+            { label: 'SQLite (Recommended)', description: 'Embedded file DB' },
+            { label: 'PostgreSQL', description: 'Remote SQL server' },
+          ],
+        },
+      ],
+    };
+    const lines = [
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_start',
+          index: 0,
+          content_block: { type: 'tool_use', id: 'toolu_ask_1', name: 'AskUserQuestion', input: {} },
+        },
+      },
+      {
+        type: 'stream_event',
+        event: {
+          type: 'content_block_delta',
+          index: 0,
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(payload) },
+        },
+      },
+      { type: 'stream_event', event: { type: 'content_block_stop', index: 0 } },
+      { type: 'result', subtype: 'success', result: '' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const optEvent = events.find((e) => e.type === 'options');
+    assert.ok(optEvent);
+    assert.equal(optEvent.questions[0].header, 'Storage');
+    assert.equal(optEvent.questions[0].options[0].label, 'SQLite');
+    assert.equal(optEvent.questions[0].options[0].recommended, true);
+    assert.equal(events.at(-1).type, 'done');
+  }
+
+  // 2) Antigravity CLI ask_question step_update
+  {
+    const { child, events } = await run({ provider: 'agy-cli' });
+    const lines = [
+      {
+        event: 'step_update',
+        step_update: {
+          step_index: 5,
+          state: 'ACTIVE',
+          step_type: 'ask_question',
+          args: {
+            questions: [
+              {
+                question: 'Pick output formats',
+                is_multi_select: true,
+                options: ['(Recommended) CSV', 'FASTA', 'JSON'],
+              },
+            ],
+          },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', response: '' } },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const optEvent = events.find((e) => e.type === 'options');
+    assert.ok(optEvent);
+    assert.equal(optEvent.questions[0].multiSelect, true);
+    assert.equal(optEvent.questions[0].options[0].label, 'CSV');
+    assert.equal(optEvent.questions[0].options[0].recommended, true);
+    assert.equal(events.at(-1).type, 'done');
+  }
+
+  // 3) Codex CLI request_user_input item
+  {
+    const { child, events } = await run({ provider: 'codex-cli' });
+    const lines = [
+      { type: 'thread.started', thread_id: 'session-opts-codex' },
+      {
+        type: 'item.completed',
+        item: {
+          id: 'ask_codex_1',
+          type: 'request_user_input',
+          question: 'Choose test runner',
+          options: ['pytest (Recommended)', 'unittest'],
+        },
+      },
+      { type: 'turn.completed' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const optEvent = events.find((e) => e.type === 'options');
+    assert.ok(optEvent);
+    assert.equal(optEvent.questions[0].question, 'Choose test runner');
+    assert.equal(optEvent.questions[0].options[0].label, 'pytest');
+    assert.equal(optEvent.questions[0].options[0].recommended, true);
+    assert.equal(events.at(-1).type, 'done');
+  }
+});

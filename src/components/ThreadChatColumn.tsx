@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
+import { AgentOptionPicker } from './AgentOptionPicker';
+import { resolveTurnOptionQuestions } from '../utils/agentOptions';
 import {
   AlertCircle,
   ArrowRight,
@@ -497,7 +499,14 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     );
   };
 
+  const latestOwnTurnId = report.ownTurns[report.ownTurns.length - 1]?.id ?? null;
+
   const renderTurnWithBranchEvents = (turn: Turn) => {
+    const isLatestOwnTurn = turn.id === latestOwnTurnId;
+    const detectedOptionQuestions =
+      isLatestOwnTurn && turn.status === 'done' && !activeStreamingTurn
+        ? resolveTurnOptionQuestions(turn)
+        : [];
     const isBranchingHere = branchComposer?.turnId === turn.id;
     const forkedChildrenHere = childForksByTurnId.byTurn.get(turn.id) ?? [];
     const outgoingMergesHere = outgoingMergesByTurnId.byTurn.get(turn.id) ?? [];
@@ -643,6 +652,23 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
                   <AgentMarkdown text={turn.assistantResponse} />
                 </div>
+                {detectedOptionQuestions.length > 0 && (
+                  <AgentOptionPicker
+                    key={turn.id}
+                    questions={detectedOptionQuestions}
+                    onSelectReply={(replyText) => {
+                      void sendPromptInThread(thread.id, replyText);
+                    }}
+                    onBranchWithReply={(replyText) => {
+                      void branchFromTurnAndAsk({
+                        parentThreadId: thread.id,
+                        forkFromTurnId: turn.id,
+                        prompt: replyText,
+                        openMode: isSplitPane ? 'focus' : 'focus',
+                      });
+                    }}
+                  />
+                )}
                 {turn.status === 'done' && (
                   <div className="flex md:hidden items-center gap-1.5 pt-1">
                     <button

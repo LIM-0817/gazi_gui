@@ -97,6 +97,23 @@ export interface AgentWorkStep {
   status: 'running' | 'done' | 'error';
 }
 
+export interface AgentOptionChoice {
+  id: string;
+  key?: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+  replyText: string;
+}
+
+export interface AgentOptionQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  multiSelect?: boolean;
+  options: AgentOptionChoice[];
+}
+
 export interface Turn {
   id: string;
   workspaceId: string;
@@ -112,6 +129,7 @@ export interface Turn {
   userPrompt: string;
   attachments?: ContextAttachment[];
   workSteps?: AgentWorkStep[];
+  optionQuestions?: AgentOptionQuestion[];
   assistantResponse: string;
   status: 'streaming' | 'done' | 'error';
   errorMessage?: string;
