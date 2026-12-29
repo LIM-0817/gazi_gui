@@ -359,11 +359,6 @@ export const ProjectModal: React.FC = () => {
                           )}
                           <span>{agent.sshHost || 'This computer'}</span>
                         </span>
-                        {agent.modelId && (
-                          <span className="text-[11px] font-mono text-muted truncate">
-                            {agent.modelId}
-                          </span>
-                        )}
                         {badgeDir && (
                           <span className="ml-auto text-[10.5px] font-mono text-muted shrink-0">
                             @ {badgeDir}
@@ -383,6 +378,19 @@ export const ProjectModal: React.FC = () => {
                 })}
               </div>
             )}
+          </div>
+
+          {/* Upward Arrow Indicator between Bundled Server Agents and Add Server Agent */}
+          <div className="flex items-center justify-center py-0.5">
+            <button
+              type="button"
+              onClick={handleAddAgentMember}
+              title="Add configured agent above"
+              aria-label="Add configured agent above"
+              className="w-7 h-7 rounded-full bg-sage-subtle hover:bg-sage-surface border border-sage-hairline text-ink-secondary hover:text-ink flex items-center justify-center shadow-2xs transition-colors"
+            >
+              <ArrowUp className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {/* Add Server + Agent Builder Card */}
@@ -534,10 +542,10 @@ export const ProjectModal: React.FC = () => {
               </div>
             )}
 
-            {/* Agent & Model Selection */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {/* Agent Selection (No Model Picker) */}
+            <div className="space-y-2.5">
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center justify-between mb-1.5">
                   <label className="text-[11px] font-medium text-ink-secondary">Agent</label>
                   {builderSshHost && (
                     <button
@@ -553,13 +561,13 @@ export const ProjectModal: React.FC = () => {
                     </button>
                   )}
                 </div>
-                <div className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                   {availableBuilderProviders.map((opt) => {
                     const selected = builderProvider === opt.id;
                     return (
                       <div
                         key={opt.id}
-                        className={`px-2.5 py-1.5 rounded-lg border flex items-center justify-between gap-1.5 ${
+                        className={`px-2.5 py-2 rounded-lg border flex items-center justify-between gap-1.5 ${
                           !opt.available
                             ? 'opacity-40 bg-surface border-sage-hairline'
                             : selected
@@ -583,7 +591,12 @@ export const ProjectModal: React.FC = () => {
                         {opt.available && !opt.loggedIn && isCLIProvider(opt.id) ? (
                           <button
                             type="button"
-                            onClick={() => openCLILoginModal(opt.id as 'codex-cli' | 'agy-cli' | 'claude-cli', builderSshHost)}
+                            onClick={() =>
+                              openCLILoginModal(
+                                opt.id as 'codex-cli' | 'agy-cli' | 'claude-cli',
+                                builderSshHost
+                              )
+                            }
                             className="px-1.5 py-0.5 rounded bg-danger-surface border border-danger/30 text-[10px] font-semibold text-danger inline-flex items-center gap-1 shrink-0"
                           >
                             <LogIn className="w-2.5 h-2.5" />
@@ -598,33 +611,14 @@ export const ProjectModal: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex flex-col justify-between gap-2">
-                <div>
-                  <label className="block text-[11px] font-medium text-ink-secondary mb-1">
-                    Model
-                  </label>
-                  <select
-                    value={builderModelId}
-                    onChange={(e) => setBuilderModelId(e.target.value)}
-                    className="w-full rounded-pill bg-surface border border-sage-hairline px-2.5 py-1.5 text-xs font-mono text-ink focus:outline-none focus:border-ink"
-                  >
-                    {builderModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleAddAgentMember}
-                  className="w-full py-2 px-3 rounded-pill border border-ink bg-surface hover:bg-sage-surface text-xs font-semibold text-ink inline-flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>Add Agent to Project</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={handleAddAgentMember}
+                className="w-full py-2 px-3 rounded-pill border border-ink bg-surface hover:bg-sage-surface text-xs font-semibold text-ink inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+                <span>Add Agent to Project</span>
+              </button>
             </div>
           </div>
         </div>

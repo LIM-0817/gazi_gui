@@ -322,7 +322,7 @@ export const RootSidebar: React.FC = () => {
           <span>New Chat</span>
         </button>
 
-        <nav aria-label="Projects and Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
+        <nav aria-label="Projects and Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-7">
           {/* PROJECTS Section (Multi-Server Agent Bundles) */}
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between px-1.5 pt-0.5">
@@ -468,7 +468,7 @@ export const RootSidebar: React.FC = () => {
           </div>
 
           {/* SPACES Section */}
-          <div className="flex flex-col gap-1.5 pt-2 border-t border-sage-hairline-light">
+          <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between px-1.5 pt-0.5">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
               SPACES
