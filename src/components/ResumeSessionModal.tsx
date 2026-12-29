@@ -16,6 +16,7 @@ import { PROVIDER_MODELS, isCLIProvider } from '../llm/streaming';
 import { resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import type { ResumableCLISession } from '../vite-env';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 function formatWorkspaceBadge(dirPath?: string): string {
   const clean = (dirPath || '').trim().replace(/\/+$/, '');
@@ -215,6 +216,8 @@ export const ResumeSessionModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [resumeModalTarget, closeResumeModal, filteredSessions, selectedIndex, handleResume]);
 
+  const backdropProps = useSafeBackdropClose(Boolean(resumeModalTarget), closeResumeModal);
+
   if (!resumeModalTarget) return null;
 
   const isCli = isCLIProvider(provider);
@@ -229,7 +232,7 @@ export const ResumeSessionModal: React.FC = () => {
 
   return (
     <div
-      onClick={closeResumeModal}
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
     >
       <div

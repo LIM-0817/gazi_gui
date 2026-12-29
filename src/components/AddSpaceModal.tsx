@@ -4,6 +4,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { CLIProvider } from '../types';
 import type { SSHConfigHostEntry } from '../vite-env';
 import { ModelBrandIcon } from './ModelBrandIcon';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 const CLI_BADGES: Array<{ id: CLIProvider; command: string }> = [
   { id: 'codex-cli', command: 'codex' },
@@ -56,6 +57,8 @@ export const AddSpaceModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, setAddSpaceModalOpen]);
 
+  const backdropProps = useSafeBackdropClose(isOpen, () => setAddSpaceModalOpen(false));
+
   if (!isOpen) return null;
 
   const savedServers = settings.sshServers ?? [];
@@ -73,7 +76,7 @@ export const AddSpaceModal: React.FC = () => {
 
   return (
     <div
-      onClick={() => setAddSpaceModalOpen(false)}
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
     >
       <div

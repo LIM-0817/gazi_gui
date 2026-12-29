@@ -5,6 +5,7 @@ import { useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn, Workspace } from '../types';
 import { isIMEComposing } from '../utils/ime';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 interface SearchResultItem {
   key: string;
@@ -226,6 +227,8 @@ export const SearchModal: React.FC = () => {
     }
   }, [selectedIndex]);
 
+  const backdropProps = useSafeBackdropClose(isSearchOpen, () => setSearchOpen(false));
+
   if (!isSearchOpen) return null;
 
   const handleSelect = (item: SearchResultItem) => {
@@ -240,10 +243,8 @@ export const SearchModal: React.FC = () => {
 
   return (
     <div
+      {...backdropProps}
       className="fixed inset-0 z-50 bg-black/25 backdrop-blur-[1px] flex items-start justify-center pt-[13vh] px-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setSearchOpen(false);
-      }}
     >
       <div className="w-full max-w-xl bg-surface border border-sage-hairline rounded-xl shadow-2xl overflow-hidden flex flex-col">
         {/* Search Input Header */}

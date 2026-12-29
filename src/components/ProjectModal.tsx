@@ -25,6 +25,7 @@ import {
 import type { LLMProvider, ProjectAgentMember } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { formatWorkspaceBadgeName } from './RootSidebar';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const ProjectModal: React.FC = () => {
   const modalState = useAppStore((s) => s.projectModalState);
@@ -232,6 +233,8 @@ export const ProjectModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [modalState, closeProjectModal]);
 
+  const backdropProps = useSafeBackdropClose(Boolean(modalState), closeProjectModal);
+
   if (!modalState) return null;
 
   const handleAddAgentMember = () => {
@@ -276,7 +279,7 @@ export const ProjectModal: React.FC = () => {
 
   return (
     <div
-      onClick={closeProjectModal}
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
     >
       <form

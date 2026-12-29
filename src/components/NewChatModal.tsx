@@ -24,6 +24,7 @@ import {
 import type { LLMProvider } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { formatWorkspaceBadgeName } from './RootSidebar';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const NewChatModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isNewChatModalOpen);
@@ -251,6 +252,8 @@ export const NewChatModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, closeNewChatModal]);
 
+  const backdropProps = useSafeBackdropClose(isOpen, closeNewChatModal);
+
   if (!isOpen) return null;
 
   const handleStart = async (providerOverride?: LLMProvider) => {
@@ -269,7 +272,7 @@ export const NewChatModal: React.FC = () => {
 
   return (
     <div
-      onClick={closeNewChatModal}
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
     >
       <div

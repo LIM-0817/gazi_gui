@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { HardDrive, Loader2, Trash2, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const DeleteConfirmModal: React.FC = () => {
   const target = useAppStore((s) => s.deleteConfirmTarget);
@@ -29,6 +30,8 @@ export const DeleteConfirmModal: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [target, isDeleting, closeDeleteConfirm, confirmPendingDelete]);
 
+  const backdropProps = useSafeBackdropClose(Boolean(target), closeDeleteConfirm);
+
   if (!target) return null;
 
   const noun =
@@ -50,7 +53,7 @@ export const DeleteConfirmModal: React.FC = () => {
 
   return (
     <div
-      onClick={closeDeleteConfirm}
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
     >
       <div

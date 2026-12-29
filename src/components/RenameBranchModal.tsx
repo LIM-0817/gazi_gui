@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity';
 import { isIMEComposing } from '../utils/ime';
+import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
 export const RenameBranchModal: React.FC = () => {
   const targetThreadId = useAppStore((s) => s.renameBranchModalThreadId);
@@ -29,6 +30,10 @@ export const RenameBranchModal: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [targetThreadId, identity]);
 
+  const backdropProps = useSafeBackdropClose(Boolean(targetThreadId && identity), () =>
+    setRenameBranchModalThreadId(null)
+  );
+
   if (!targetThreadId || !identity) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -38,10 +43,8 @@ export const RenameBranchModal: React.FC = () => {
 
   return (
     <div
+      {...backdropProps}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-2xs p-4"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) setRenameBranchModalThreadId(null);
-      }}
     >
       <form
         onSubmit={(e) => void handleSubmit(e)}
