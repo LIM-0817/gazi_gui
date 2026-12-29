@@ -1,7 +1,8 @@
 import Dexie, { type EntityTable } from 'dexie';
-import type { Workspace, ThreadNode, Turn } from './types';
+import type { Project, Workspace, ThreadNode, Turn } from './types';
 
 class BranchGuiDatabase extends Dexie {
+  projects!: EntityTable<Project, 'id'>;
   workspaces!: EntityTable<Workspace, 'id'>;
   threads!: EntityTable<ThreadNode, 'id'>;
   turns!: EntityTable<Turn, 'id'>;
@@ -16,6 +17,12 @@ class BranchGuiDatabase extends Dexie {
     this.version(2).stores({
       projects: 'id, updatedAt',
       workspaces: 'id, updatedAt',
+      threads: 'id, workspaceId, parentThreadId, updatedAt',
+      turns: 'id, workspaceId, threadId, index, createdAt',
+    });
+    this.version(3).stores({
+      projects: 'id, updatedAt',
+      workspaces: 'id, projectId, updatedAt',
       threads: 'id, workspaceId, parentThreadId, updatedAt',
       turns: 'id, workspaceId, threadId, index, createdAt',
     });

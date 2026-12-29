@@ -15,9 +15,28 @@ export interface SSHServer {
   createdAt: number;
 }
 
+export interface ProjectAgentMember {
+  id: string;
+  sshHost: string | null;
+  workingDir?: string;
+  provider: LLMProvider;
+  modelId?: string;
+  effort?: string;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  agents: ProjectAgentMember[];
+  collapsed?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface Workspace {
   id: string;
   title: string;
+  projectId?: string | null;
   sshHost?: string | null;
   workingDir?: string;
   defaultProvider?: LLMProvider;
@@ -44,6 +63,11 @@ export interface ThreadNode {
   position: { x: number; y: number };
   hasManualPosition?: boolean;
   collapsedOnCanvas?: boolean;   // true면 2D 캔버스에서 레인을 접고 부모 질문 옆 배지로 축약 표시
+  sshHost?: string | null;
+  workingDir?: string;
+  agentProvider?: LLMProvider;
+  agentModelId?: string;
+  agentEffort?: string;
   cliSessions?: Record<string, { sessionId: string; lastTurnId: string }>;
   createdAt: number;
   updatedAt: number;
@@ -68,6 +92,7 @@ export interface Turn {
   mergedFromTitle?: string;      // 병합 원본 하위 스레드 제목
   mergedFromBranchName?: string; // 병합 시점 하위 브랜치 식별자 (예: branch-3)
   mergedFromBranchColor?: string;
+  mergedFromAgentLabel?: string; // 병합 원본 에이전트 + 서버 (예: Codex CLI @ lcdd)
   userPrompt: string;
   attachments?: ContextAttachment[];
   assistantResponse: string;

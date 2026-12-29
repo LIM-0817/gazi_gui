@@ -4,6 +4,7 @@ import {
   ChevronRight,
   FolderOpen,
   Laptop,
+  Layers,
   Loader2,
   Pencil,
   Plus,
@@ -16,7 +17,7 @@ import { useAppStore } from '../store/useAppStore';
 import { ContextMenu } from './ContextMenu';
 import { ModelBrandIcon } from './ModelBrandIcon';
 import { isIMEComposing } from '../utils/ime';
-import type { Workspace } from '../types';
+import type { Project, Workspace } from '../types';
 
 export function formatWorkspaceBadgeName(workingDir?: string): string {
   if (!workingDir) return '';
@@ -36,6 +37,7 @@ interface SpaceDescriptor {
 }
 
 export const RootSidebar: React.FC = () => {
+  const projects = useAppStore((s) => s.projects);
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const splitThreadId = useAppStore((s) => s.splitThreadId);
@@ -44,6 +46,11 @@ export const RootSidebar: React.FC = () => {
   const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
 
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const createWorkspace = useAppStore((s) => s.createWorkspace);
+  const openCreateProjectModal = useAppStore((s) => s.openCreateProjectModal);
+  const openEditProjectModal = useAppStore((s) => s.openEditProjectModal);
+  const toggleProjectCollapsed = useAppStore((s) => s.toggleProjectCollapsed);
+  const deleteProject = useAppStore((s) => s.deleteProject);
   const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
   const toggleSpaceCollapsed = useAppStore((s) => s.toggleSpaceCollapsed);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
@@ -77,8 +84,31 @@ export const RootSidebar: React.FC = () => {
     y: number;
     space: SpaceDescriptor;
   } | null>(null);
+  const [projectMenu, setProjectMenu] = useState<{
+    x: number;
+    y: number;
+    project: Project;
+  } | null>(null);
 
-  const { spaces, chatsBySpaceKey } = useMemo(() => {
+  const { spaces, chatsBySpaceKey, chatsByProjectId } = useMemo(() => {
+    const projectIds = new Set(projects.map((p) => p.id));
+    const byProject = new Map<string, Workspace[]>();
+    for (const p of projects) byProject.set(p.id, []);
+
+    const spaceWorkspaces: Workspace[] = [];
+    for (const ws of workspaces) {
+      if (ws.projectId && projectIds.has(ws.projectId)) {
+        const arr = byProject.get(ws.projectId) ?? [];
+        arr.push(ws);
+        byProject.set(ws.projectId, arr);
+      } else {
+        spaceWorkspaces.push(ws);
+      }
+    }
+    for (const arr of byProject.values()) {
+      arr.sort((a, b) => b.updatedAt - a.updatedAt);
+    }
+
     const sshServers = settings.sshServers ?? [];
     const list: SpaceDescriptor[] = [
       {
@@ -105,8 +135,7 @@ export const RootSidebar: React.FC = () => {
       });
     }
 
-    // Ensure any chat tied to an unlisted SSH host still appears under its host Space
-    for (const ws of workspaces) {
+    for (const ws of spaceWorkspaces) {
       const host = ws.sshHost?.trim();
       if (host && !seenHosts.has(host)) {
         seenHosts.add(host);
@@ -123,7 +152,7 @@ export const RootSidebar: React.FC = () => {
     for (const sp of list) {
       grouped.set(sp.key, []);
     }
-    for (const ws of workspaces) {
+    for (const ws of spaceWorkspaces) {
       const key = ws.sshHost?.trim() || '__local__';
       const arr = grouped.get(key) ?? [];
       arr.push(ws);
@@ -133,8 +162,8 @@ export const RootSidebar: React.FC = () => {
       arr.sort((a, b) => b.updatedAt - a.updatedAt);
     }
 
-    return { spaces: list, chatsBySpaceKey: grouped };
-  }, [settings.sshServers, workspaces]);
+    return { spaces: list, chatsBySpaceKey: grouped, chatsByProjectId: byProject };
+  }, [projects, settings.sshServers, workspaces]);
 
   if (!isRootSidebarOpen) return null;
 
@@ -235,6 +264,7 @@ export const RootSidebar: React.FC = () => {
           e.preventDefault();
           e.stopPropagation();
           setSpaceMenu(null);
+          setProjectMenu(null);
           setChatMenu({
             x: e.clientX,
             y: e.clientY,
@@ -292,7 +322,153 @@ export const RootSidebar: React.FC = () => {
           <span>New Chat</span>
         </button>
 
-        <nav aria-label="Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1.5">
+        <nav aria-label="Projects and Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
+          {/* PROJECTS Section (Multi-Server Agent Bundles) */}
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center justify-between px-1.5 pt-0.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+                PROJECTS
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  openCreateProjectModal();
+                  closeDrawerOnMobile();
+                }}
+                title="New multi-agent project"
+                aria-label="New project"
+                className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {projects.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  openCreateProjectModal();
+                  closeDrawerOnMobile();
+                }}
+                className="text-left px-2.5 py-1.5 rounded-pill text-[12px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-2 transition-colors"
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                <span>Bundle multi-server agents</span>
+              </button>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {projects.map((proj) => {
+                  const projChats = chatsByProjectId.get(proj.id) ?? [];
+                  const isCollapsed = Boolean(proj.collapsed);
+                  return (
+                    <div key={proj.id} className="flex flex-col gap-0.5">
+                      <div
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setChatMenu(null);
+                          setSpaceMenu(null);
+                          setProjectMenu({ x: e.clientX, y: e.clientY, project: proj });
+                        }}
+                        className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-pill hover:bg-sage-surface/70 transition-colors"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void toggleProjectCollapsed(proj.id)}
+                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-ink-secondary hover:text-ink"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="w-3 h-3 text-muted shrink-0" />
+                          ) : (
+                            <ChevronDown className="w-3 h-3 text-muted shrink-0" />
+                          )}
+                          <Layers className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                          <span className="text-[12.5px] font-medium truncate">{proj.name}</span>
+                          <span className="ml-auto flex items-center gap-0.5 shrink-0 pr-0.5">
+                            {proj.agents.slice(0, 3).map((a) => (
+                              <ModelBrandIcon
+                                key={a.id}
+                                provider={a.provider}
+                                modelId={a.modelId || ''}
+                                className="w-2.5 h-2.5 opacity-80"
+                              />
+                            ))}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void createWorkspace(undefined, undefined, { projectId: proj.id });
+                            closeDrawerOnMobile();
+                          }}
+                          title={`New canvas in ${proj.name}`}
+                          aria-label={`New canvas in ${proj.name}`}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {!isCollapsed && (
+                        <div className="flex flex-col gap-0.5">
+                          {projChats.length > 0 ? (
+                            projChats.map((ws) => {
+                              const isActive = ws.id === activeWorkspaceId;
+                              return (
+                                <button
+                                  key={ws.id}
+                                  type="button"
+                                  onClick={() => {
+                                    void selectWorkspace(ws.id);
+                                    closeDrawerOnMobile();
+                                  }}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setSpaceMenu(null);
+                                    setProjectMenu(null);
+                                    setChatMenu({ x: e.clientX, y: e.clientY, workspace: ws });
+                                  }}
+                                  className={`w-full text-left pl-5 pr-2 py-1.5 rounded-pill transition-colors flex items-center justify-between gap-1.5 min-w-0 ${
+                                    isActive
+                                      ? 'bg-sage-surface text-ink font-medium'
+                                      : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
+                                  }`}
+                                >
+                                  <span className="truncate text-[12.5px] leading-snug">
+                                    {ws.title}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-muted shrink-0">
+                                    {proj.agents.length} agents
+                                  </span>
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void createWorkspace(undefined, undefined, { projectId: proj.id });
+                                closeDrawerOnMobile();
+                              }}
+                              className="text-left pl-6 pr-2 py-1 text-[11px] text-muted-light hover:text-muted transition-colors"
+                            >
+                              Start project canvas
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* SPACES Section */}
+          <div className="flex flex-col gap-1.5 pt-2 border-t border-sage-hairline-light">
           <div className="flex items-center justify-between px-1.5 pt-0.5">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
               SPACES
@@ -389,6 +565,7 @@ export const RootSidebar: React.FC = () => {
               );
             })}
           </div>
+          </div>
         </nav>
 
         <div className="pt-2 border-t border-sage-hairline shrink-0">
@@ -406,6 +583,39 @@ export const RootSidebar: React.FC = () => {
             <span>Settings</span>
           </button>
         </div>
+
+        {projectMenu && (
+          <ContextMenu
+            x={projectMenu.x}
+            y={projectMenu.y}
+            onClose={() => setProjectMenu(null)}
+            items={[
+              {
+                id: 'proj-new-canvas',
+                label: 'New Project Canvas',
+                icon: <Plus className="w-3.5 h-3.5 text-ink" />,
+                onClick: () =>
+                  void createWorkspace(undefined, undefined, {
+                    projectId: projectMenu.project.id,
+                  }),
+              },
+              {
+                id: 'proj-edit',
+                label: 'Edit project & agents',
+                icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => openEditProjectModal(projectMenu.project.id),
+              },
+              {
+                id: 'proj-delete',
+                label: 'Delete project',
+                danger: true,
+                dividerBefore: true,
+                icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
+                onClick: () => void deleteProject(projectMenu.project.id),
+              },
+            ]}
+          />
+        )}
 
         {spaceMenu && (
           <ContextMenu

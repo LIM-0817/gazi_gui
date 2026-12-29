@@ -1,6 +1,86 @@
 import React, { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Loader2, Minimize2, Plus } from 'lucide-react';
+import { Laptop, Loader2, Minimize2, Plus, Server } from 'lucide-react';
+import type { LLMProvider } from '../types';
+import { ModelBrandIcon } from './ModelBrandIcon';
+
+export interface AgentZoneHeaderNodeData extends Record<string, unknown> {
+  rootThreadId: string;
+  agentName: string;
+  sshHost: string | null;
+  modelId: string;
+  workspaceBadge?: string;
+  provider: LLMProvider;
+  zoneWidth: number;
+  isActiveZone: boolean;
+  onSelectZone: (rootThreadId: string) => void;
+  onEnterZoneFocus: (rootThreadId: string) => void;
+}
+
+export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
+  const d = data as AgentZoneHeaderNodeData;
+  return (
+    <div
+      onClick={(e) => {
+        e.stopPropagation();
+        d.onSelectZone(d.rootThreadId);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        d.onEnterZoneFocus(d.rootThreadId);
+      }}
+      style={{ width: d.zoneWidth }}
+      className={`nodrag px-3.5 py-2 rounded-xl border select-none cursor-pointer transition-colors flex items-center justify-between gap-2 ${
+        d.isActiveZone
+          ? 'bg-surface border-ink shadow-xs'
+          : 'bg-sage-subtle/90 border-sage-hairline hover:border-muted'
+      }`}
+    >
+      <div className="flex items-center gap-2 min-w-0">
+        <ModelBrandIcon
+          provider={d.provider}
+          modelId={d.modelId}
+          className="w-4 h-4 shrink-0"
+        />
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs font-semibold text-ink truncate">{d.agentName}</span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-sage-surface border border-sage-hairline text-[10.5px] font-medium text-ink-secondary shrink-0">
+              {d.sshHost ? <Server className="w-2.5 h-2.5" /> : <Laptop className="w-2.5 h-2.5" />}
+              <span>{d.sshHost || 'This computer'}</span>
+            </span>
+          </div>
+          <div className="text-[10.5px] font-mono text-muted truncate mt-0.5">
+            {d.modelId}
+          </div>
+        </div>
+      </div>
+
+      {d.workspaceBadge && (
+        <span className="text-[10.5px] font-mono text-muted shrink-0 max-w-[110px] truncate">
+          @ {d.workspaceBadge}
+        </span>
+      )}
+    </div>
+  );
+});
+AgentZoneHeaderNode.displayName = 'AgentZoneHeaderNode';
+
+export interface AgentZoneDividerNodeData extends Record<string, unknown> {
+  height: number;
+}
+
+export const AgentZoneDividerNode: React.FC<NodeProps> = memo(({ data }) => {
+  const d = data as AgentZoneDividerNodeData;
+  return (
+    <div
+      style={{ height: d.height }}
+      aria-hidden="true"
+      className="nodrag pointer-events-none w-[2px] border-l-[1.5px] border-dashed border-sage-hairline"
+    />
+  );
+});
+AgentZoneDividerNode.displayName = 'AgentZoneDividerNode';
 
 export interface FoldedBranchBadgeInfo {
   threadId: string;

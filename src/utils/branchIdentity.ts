@@ -53,8 +53,19 @@ export function computeWorkspaceBranchIdentities(threads: ThreadNode[]): {
   for (const r of roots) visit(r);
   for (const t of threads) visit(t);
 
+  const hasMultipleRoots = roots.length > 1;
+  const rootIndexMap = new Map<string, number>();
+  roots.forEach((r, i) => rootIndexMap.set(r.id, i + 1));
+
+  let childCounter = 0;
   orderedThreads.forEach((t, idx) => {
-    const defaultName = idx === 0 ? 'main' : `branch-${idx}`;
+    let defaultName: string;
+    if (t.parentThreadId === null) {
+      defaultName = hasMultipleRoots ? `main-${rootIndexMap.get(t.id) ?? 1}` : 'main';
+    } else {
+      childCounter += 1;
+      defaultName = `branch-${childCounter}`;
+    }
     const custom = t.customBranchName?.trim();
     identityMap.set(t.id, {
       threadId: t.id,

@@ -35,6 +35,35 @@ function sanitizeCliStderr(raw) {
 
 const AGY_EFFORT_SUFFIX_RE = /-(none|low|medium|high|xhigh|max)$/i;
 
+const FALLBACK_CODEX_MODELS = [
+  'gpt-6.3-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-terra',
+  'gpt-6.1-sol',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-5.6-sol',
+];
+
+const FALLBACK_AGY_MODELS = [
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-helium',
+  'gemini-4-hydrogen',
+  'gemini-pro-orchestrator-neon',
+  'gemini-pro-orchestrator',
+  'claude-opus-5-5',
+  'claude-sonnet-5-5',
+];
+
+const CLAUDE_CLI_MODELS = [
+  'claude-sonnet',
+  'claude-opus',
+  'claude-haiku',
+  'claude-fable',
+];
+
 const BUILTIN_SLASH_COMMANDS = {
   'codex-cli': [
     { command: '/review', description: 'Run Codex repository review for bugs, risks, and regressions', takesArgs: true },
@@ -152,12 +181,12 @@ function parseCodexModelsCache(rawText) {
 
     const topSlugs = slugs.slice(0, 12);
     return {
-      models: topSlugs.length > 0 ? ['default', ...topSlugs] : ['default'],
+      models: topSlugs.length > 0 ? topSlugs : FALLBACK_CODEX_MODELS,
       modelEfforts,
     };
   } catch {
     return {
-      models: ['default'],
+      models: FALLBACK_CODEX_MODELS,
       modelEfforts: { default: defaultEfforts },
     };
   }
@@ -202,7 +231,7 @@ function normalizeAgyModelsList(rawIds) {
   }
 
   return {
-    models: baseModels.length > 0 ? ['default', ...baseModels] : ['default'],
+    models: baseModels.length > 0 ? baseModels : FALLBACK_AGY_MODELS,
     modelEfforts,
   };
 }
@@ -398,7 +427,7 @@ async function detectCLIs() {
       ]);
       const version = (verRes.stdout || verRes.stderr).trim().split(/\r?\n/)[0] || 'installed';
 
-      let models = ['default'];
+      let models = FALLBACK_CODEX_MODELS;
       let modelEfforts = { default: claudeEfforts };
 
       if (id === 'codex-cli') {
@@ -410,12 +439,13 @@ async function detectCLIs() {
         models = parsed.models;
         modelEfforts = parsed.modelEfforts;
       } else if (id === 'claude-cli') {
-        models = ['default', 'sonnet', 'opus', 'haiku'];
+        models = CLAUDE_CLI_MODELS;
         modelEfforts = {
           default: claudeEfforts,
-          sonnet: claudeEfforts,
-          opus: claudeEfforts,
-          haiku: claudeEfforts,
+          'claude-sonnet': claudeEfforts,
+          'claude-opus': claudeEfforts,
+          'claude-haiku': claudeEfforts,
+          'claude-fable': claudeEfforts,
         };
       }
 
@@ -576,21 +606,30 @@ async function detectRemoteCLIs(sshHost) {
       const [, bin, binPath, version] = line.split('|');
       const id = mapBinToId[bin];
       if (!id || !binPath) continue;
+      const localCodexFallback = readLocalCodexCachedModels();
       result[id] = {
         available: true,
         path: binPath,
         version: version || 'installed',
         loggedIn: true,
         authDetail: null,
-        models: id === 'claude-cli' ? ['default', 'sonnet', 'opus', 'haiku'] : ['default'],
+        models:
+          id === 'claude-cli'
+            ? CLAUDE_CLI_MODELS
+            : id === 'codex-cli'
+            ? localCodexFallback.models
+            : FALLBACK_AGY_MODELS,
         modelEfforts:
           id === 'claude-cli'
             ? {
                 default: claudeEfforts,
-                sonnet: claudeEfforts,
-                opus: claudeEfforts,
-                haiku: claudeEfforts,
+                'claude-sonnet': claudeEfforts,
+                'claude-opus': claudeEfforts,
+                'claude-haiku': claudeEfforts,
+                'claude-fable': claudeEfforts,
               }
+            : id === 'codex-cli'
+            ? localCodexFallback.modelEfforts
             : { default: ['low', 'medium', 'high', 'xhigh'] },
         slashCommands: [...(BUILTIN_SLASH_COMMANDS[id] || [])],
       };
@@ -743,6 +782,9 @@ function buildCliCommandParts(opts, includeLocalCwdFlag = false, safeCwd = '') {
   }
 
   if (provider === 'claude-cli') {
+    const claudeModelArg = rawModel
+      ? rawModel.replace(/^claude-(sonnet|opus|haiku|fable)$/i, '$1')
+      : null;
     const parts = [
       'claude',
       '-p',
@@ -752,7 +794,7 @@ function buildCliCommandParts(opts, includeLocalCwdFlag = false, safeCwd = '') {
       '--verbose',
       '--include-partial-messages',
     ];
-    if (rawModel) parts.push('--model', rawModel);
+    if (claudeModelArg) parts.push('--model', claudeModelArg);
     if (useEffort) parts.push('--effort', useEffort);
     if (forkSessionId) {
       parts.push('--resume', forkSessionId, '--fork-session');

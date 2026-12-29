@@ -28,6 +28,7 @@ export interface StreamOptions {
     sshHost?: string;
     resumeSessionId?: string;
     forkSessionId?: string;
+    pendingMergedBlocks?: string[];
     onSessionId?: (sessionId: string) => void;
   };
   signal: AbortSignal;
@@ -49,15 +50,33 @@ export const PROVIDER_MODELS: Record<LLMProvider, { label: string; models: strin
   },
   'codex-cli': {
     label: 'Codex CLI',
-    models: ['default'],
+    models: [
+      'gpt-6.3-astra',
+      'gpt-6.2-astra',
+      'gpt-6.2-sol',
+      'gpt-6.1-terra',
+      'gpt-6.1-sol',
+      'gpt-6-astra',
+      'gpt-6-sol',
+      'gpt-5.6-sol',
+    ],
   },
   'agy-cli': {
     label: 'Antigravity CLI',
-    models: ['default'],
+    models: [
+      'gemini-4-neon',
+      'gemini-4-carbon',
+      'gemini-helium',
+      'gemini-4-hydrogen',
+      'gemini-pro-orchestrator-neon',
+      'gemini-pro-orchestrator',
+      'claude-opus-5-5',
+      'claude-sonnet-5-5',
+    ],
   },
   'claude-cli': {
     label: 'Claude Code',
-    models: ['default', 'sonnet', 'opus', 'haiku'],
+    models: ['claude-sonnet', 'claude-opus', 'claude-haiku', 'claude-fable'],
   },
   demo: {
     label: 'Demo Simulator',
@@ -294,11 +313,23 @@ export async function streamLLMResponse(opts: StreamOptions): Promise<void> {
 
 function buildCliPromptFromMessages(
   messages: ChatMessagePayload[],
-  hasNativeSessionContext: boolean
+  hasNativeSessionContext: boolean,
+  pendingMergedBlocks?: string[]
 ): string {
   const nonSystem = messages.filter((m) => m.role !== 'system');
   const latestUser = nonSystem[nonSystem.length - 1]?.content ?? '';
-  if (hasNativeSessionContext || nonSystem.length <= 1) {
+  if (hasNativeSessionContext) {
+    if (pendingMergedBlocks && pendingMergedBlocks.length > 0) {
+      return [
+        '[Merged Conclusions from Other Server Agents / Branches]',
+        pendingMergedBlocks.join('\n\n'),
+        '[Current User Request]',
+        latestUser,
+      ].join('\n\n');
+    }
+    return latestUser;
+  }
+  if (nonSystem.length <= 1) {
     return latestUser;
   }
 
@@ -308,7 +339,7 @@ function buildCliPromptFromMessages(
     .join('\n\n');
 
   return [
-    '[Isolated Branch Context — Continue strictly from these prior ancestor turns]',
+    '[Isolated Branch Context — Continue strictly from these prior ancestor and merged turns]',
     transcript,
     '[Current User Request]',
     latestUser,
@@ -325,7 +356,11 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
   }
 
   const hasNativeSession = Boolean(cliSession?.resumeSessionId || cliSession?.forkSessionId);
-  const prompt = buildCliPromptFromMessages(messages, hasNativeSession);
+  const prompt = buildCliPromptFromMessages(
+    messages,
+    hasNativeSession,
+    cliSession?.pendingMergedBlocks
+  );
   const requestId = `cli_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 
   return new Promise<void>((resolve, reject) => {
@@ -631,15 +666,21 @@ async function streamDemoSimulator(opts: StreamOptions): Promise<void> {
 export async function summarizeBranchForMerge(opts: {
   branchTurns: Turn[];
   settings: ProviderSettings;
+  provider?: LLMProvider;
   modelId: string;
+  cliSession?: {
+    cwd?: string;
+    sshHost?: string;
+  };
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
 }): Promise<void> {
-  const { branchTurns, settings, modelId, signal, onDelta } = opts;
+  const { branchTurns, settings, provider, modelId, cliSession, signal, onDelta } = opts;
+  const activeProvider = provider ?? settings.activeProvider;
   const validTurns = branchTurns.filter(eligible);
   if (!validTurns.length) throw new Error('No eligible turns to merge.');
 
-  if (settings.activeProvider === 'demo') {
+  if (activeProvider === 'demo') {
     const bulletPoints = validTurns.map((t, idx) => {
       const cleanAns = t.assistantResponse
         .replace(/[#>*`]/g, '')
@@ -692,10 +733,11 @@ export async function summarizeBranchForMerge(opts: {
   ];
 
   await streamLLMResponse({
-    provider: settings.activeProvider,
+    provider: activeProvider,
     modelId,
     messages,
     settings,
+    cliSession,
     signal,
     onDelta,
   });

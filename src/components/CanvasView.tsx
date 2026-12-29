@@ -23,20 +23,29 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
+import { PROVIDER_MODELS } from '../llm/streaming';
 import type { ThreadNode, Turn } from '../types';
 import {
+  AgentZoneDividerNode,
+  AgentZoneHeaderNode,
   CommitQuestionNode,
+  type AgentZoneDividerNodeData,
+  type AgentZoneHeaderNodeData,
   type CommitQuestionNodeData,
   type FoldedBranchBadgeInfo,
 } from './CanvasGitNodes';
 import { GitRailEdge, type GitRailEdgeData } from './GitRailEdge';
 import { ChatComposer } from './ChatComposer';
 import { ContextMenu } from './ContextMenu';
+import { formatWorkspaceBadgeName } from './RootSidebar';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
 
 const COL_STRIDE = 344;
-const FIRST_ROW_Y = 44;
+const FIRST_ROW_Y_SINGLE = 44;
+const FIRST_ROW_Y_MULTI = 96;
+const ZONE_HEADER_Y = 12;
+const ZONE_GAP = 96;
 const ROW_STRIDE = 104;
 const NODE_W = 312;
 const NODE_H = 72;
@@ -50,6 +59,8 @@ const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1.0 };
 
 const nodeTypes: NodeTypes = {
   commitQuestion: CommitQuestionNode,
+  agentZoneHeader: AgentZoneHeaderNode,
+  agentZoneDivider: AgentZoneDividerNode,
 };
 
 const edgeTypes: EdgeTypes = {
@@ -60,9 +71,12 @@ interface TimelineCommitItem {
   rowId: string;
   turnId: string | null;
   threadId: string;
+  zoneRootId: string;
   branchName: string;
   branchColor: string;
   lane: number;
+  xPos: number;
+  yPos: number;
   isBranchStart: boolean;
   isBranchHead: boolean;
   questionIndexLabel: string;
@@ -78,8 +92,11 @@ interface TimelineCommitItem {
 }
 
 export const CanvasView: React.FC = () => {
+  const workspaces = useAppStore((s) => s.workspaces);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const threads = useAppStore((s) => s.threads);
   const turns = useAppStore((s) => s.turns);
+  const settings = useAppStore((s) => s.settings);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
   const focusedTurnId = useAppStore((s) => s.focusedTurnId);
 
@@ -94,7 +111,6 @@ export const CanvasView: React.FC = () => {
   const toggleThreadCollapsed = useAppStore((s) => s.toggleThreadCollapsed);
   const setAllBranchesCollapsed = useAppStore((s) => s.setAllBranchesCollapsed);
   const deleteThreadSubtree = useAppStore((s) => s.deleteThreadSubtree);
-  const buildContextReport = useAppStore((s) => s.buildContextReport);
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
 
@@ -111,8 +127,13 @@ export const CanvasView: React.FC = () => {
   } | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
 
-  // 1) 전체 트리 DFS 순서 및 브랜치 식별자(사용자 지정 이름 또는 main, branch-1, branch-2...) 부여
-  const { allOrderedThreads, branchIdentityMap, childrenByParent } = useMemo(() => {
+  const activeWs = useMemo(
+    () => workspaces.find((w) => w.id === activeWorkspaceId),
+    [workspaces, activeWorkspaceId]
+  );
+
+  // 1) Branch identities & tree hierarchy
+  const { allOrderedThreads, rootThreads, branchIdentityMap, childrenByParent } = useMemo(() => {
     const kidsMap = new Map<string, ThreadNode[]>();
     for (const t of threads) {
       if (t.parentThreadId) {
@@ -126,13 +147,17 @@ export const CanvasView: React.FC = () => {
     }
 
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
+    const roots = orderedThreads.filter((t) => t.parentThreadId === null);
 
     return {
       allOrderedThreads: orderedThreads,
+      rootThreads: roots,
       branchIdentityMap: identityMap,
       childrenByParent: kidsMap,
     };
   }, [threads]);
+
+  const isMultiAgentCanvas = rootThreads.length > 1;
 
   const turnsByThread = useMemo(() => {
     const map = new Map<string, Turn[]>();
@@ -151,20 +176,22 @@ export const CanvasView: React.FC = () => {
     const set = new Set<string>();
     for (const turn of turns) {
       if (turn.kind === 'merge' && turn.mergedFromThreadId) {
-        set.add(turn.mergedFromThreadId);
+        const srcThread = threads.find((t) => t.id === turn.mergedFromThreadId);
+        if (srcThread && srcThread.parentThreadId === turn.threadId) {
+          set.add(turn.mergedFromThreadId);
+        }
       }
     }
     return set;
-  }, [turns]);
+  }, [turns, threads]);
 
-  // 2) 방법 2 (Branch Folding): 접힌 브랜치 서브트리 필터링 및 부모 커밋별 접힌 배지 매핑
+  // 2) Folded child branches within each zone
   const { visibleThreads, foldedBadgesByTurnId, foldedBranchInfoById } = useMemo(() => {
     const visible: ThreadNode[] = [];
     const hiddenSubtreeIds = new Set<string>();
     const badgesByTurn = new Map<string, FoldedBranchBadgeInfo[]>();
     const foldedInfoMap = new Map<string, FoldedBranchBadgeInfo>();
 
-    // 서브트리 전체 턴 개수 합산 헬퍼
     const countSubtreeTurns = (rootBranchId: string): number => {
       let total = (turnsByThread.get(rootBranchId) ?? []).length;
       const stack = [...(childrenByParent.get(rootBranchId) ?? [])];
@@ -217,12 +244,14 @@ export const CanvasView: React.FC = () => {
     };
   }, [allOrderedThreads, branchIdentityMap, childrenByParent, turnsByThread, mergedChildThreadIds]);
 
-  // 3) 위상 + 시간순 행(Row) 정렬 후 방법 1 (Interval-Graph Lane Recycling) 적용!
-  const timelineRows = useMemo(() => {
+  // 3) Per-Agent Vertical Zone Layout + Interval-Graph Lane Recycling + Vertical Divider Coordinates
+  const { timelineRows, zoneHeaders, zoneDividers } = useMemo(() => {
     const visibleIdSet = new Set(visibleThreads.map((t) => t.id));
-    const rawItems: Omit<TimelineCommitItem, 'lane'>[] = [];
+    type RawItem = Omit<TimelineCommitItem, 'lane' | 'xPos' | 'yPos'>;
+    const rawItems: RawItem[] = [];
 
     for (const thread of visibleThreads) {
+      const zoneRootId = getRootAncestorId(thread.id, threads);
       const ident = branchIdentityMap.get(thread.id) ?? {
         name: 'branch',
         color: LANE_COLORS[0],
@@ -250,6 +279,7 @@ export const CanvasView: React.FC = () => {
           rowId: `draft_${thread.id}`,
           turnId: null,
           threadId: thread.id,
+          zoneRootId,
           branchName: ident.name,
           branchColor: ident.color,
           isBranchStart: true,
@@ -271,18 +301,22 @@ export const CanvasView: React.FC = () => {
           if (!isMerge) qCounter += 1;
           const mergeSourceVisible =
             isMerge && turn.mergedFromThreadId && visibleIdSet.has(turn.mergedFromThreadId);
+          const fromLabel = turn.mergedFromBranchName || turn.mergedFromTitle || 'branch';
 
           rawItems.push({
             rowId: turn.id,
             turnId: turn.id,
             threadId: thread.id,
+            zoneRootId,
             branchName: ident.name,
             branchColor: ident.color,
             isBranchStart: idx === 0,
             isBranchHead: idx === tTurns.length - 1,
             questionIndexLabel: isMerge ? 'merge' : `Q${qCounter}`,
             questionText: isMerge
-              ? `Merged from ${turn.mergedFromTitle ?? 'child branch'}`
+              ? `Merged from ${fromLabel}${
+                  turn.mergedFromAgentLabel ? ` (${turn.mergedFromAgentLabel})` : ''
+                }`
               : turn.userPrompt,
             isMergeCommit: isMerge,
             mergedFromThreadId: turn.mergedFromThreadId,
@@ -297,12 +331,12 @@ export const CanvasView: React.FC = () => {
       }
     }
 
-    // Step 3-A: 위상 + 시간순 행 인덱스 확정
+    // Topological sort across all items (respecting both intra-zone parentRowId and cross-zone mergeFromRowId)
     const byId = new Map(rawItems.map((item) => [item.rowId, item]));
     const placed = new Set<string>();
-    const sorted: Omit<TimelineCommitItem, 'lane'>[] = [];
+    const topoSorted: RawItem[] = [];
 
-    while (sorted.length < rawItems.length) {
+    while (topoSorted.length < rawItems.length) {
       const ready = rawItems.filter((item) => {
         if (placed.has(item.rowId)) return false;
         const pReady =
@@ -314,7 +348,7 @@ export const CanvasView: React.FC = () => {
         return pReady && mReady;
       });
       if (ready.length === 0) {
-        sorted.push(...rawItems.filter((item) => !placed.has(item.rowId)));
+        topoSorted.push(...rawItems.filter((item) => !placed.has(item.rowId)));
         break;
       }
       ready.sort((a, b) => {
@@ -326,91 +360,241 @@ export const CanvasView: React.FC = () => {
       });
       const next = ready[0];
       placed.add(next.rowId);
-      sorted.push(next);
+      topoSorted.push(next);
     }
 
-    // Step 3-B: 각 브랜치의 실제 수직 점유 구간 [startRow, endRow] 계산 및 빈 열 재활용(Lane Recycling)!
-    const rowIdxById = new Map<string, number>();
-    sorted.forEach((item, idx) => rowIdxById.set(item.rowId, idx));
+    // Single-agent canvas: keep classic unified vertical timeline
+    if (!isMultiAgentCanvas) {
+      const rowIdxById = new Map<string, number>();
+      topoSorted.forEach((item, idx) => rowIdxById.set(item.rowId, idx));
 
-    const spanByThread = new Map<string, { startRow: number; endRow: number }>();
-    for (let idx = 0; idx < sorted.length; idx++) {
-      const item = sorted[idx];
-      const cur = spanByThread.get(item.threadId);
-      if (!cur) {
-        const forkRow =
-          item.parentRowId && rowIdxById.has(item.parentRowId)
-            ? rowIdxById.get(item.parentRowId)!
-            : idx;
-        spanByThread.set(item.threadId, { startRow: forkRow, endRow: idx });
-      } else {
-        cur.endRow = Math.max(cur.endRow, idx);
+      const spanByThread = new Map<string, { startRow: number; endRow: number }>();
+      for (let idx = 0; idx < topoSorted.length; idx++) {
+        const item = topoSorted[idx];
+        const cur = spanByThread.get(item.threadId);
+        if (!cur) {
+          const forkRow =
+            item.parentRowId && rowIdxById.has(item.parentRowId)
+              ? rowIdxById.get(item.parentRowId)!
+              : idx;
+          spanByThread.set(item.threadId, { startRow: forkRow, endRow: idx });
+        } else {
+          cur.endRow = Math.max(cur.endRow, idx);
+        }
+        if (
+          item.isMergeCommit &&
+          item.mergedFromThreadId &&
+          spanByThread.has(item.mergedFromThreadId)
+        ) {
+          const childSpan = spanByThread.get(item.mergedFromThreadId)!;
+          childSpan.endRow = Math.max(childSpan.endRow, idx);
+        }
       }
 
-      // 이 행이 다른 하위 브랜치를 병합하는 MERGE 커밋이면, 원본 하위 브랜치 레인이 이 행까지 점유됨
-      if (item.isMergeCommit && item.mergedFromThreadId && spanByThread.has(item.mergedFromThreadId)) {
-        const childSpan = spanByThread.get(item.mergedFromThreadId)!;
-        childSpan.endRow = Math.max(childSpan.endRow, idx);
+      const laneIntervals: Array<Array<{ startRow: number; endRow: number }>> = [[]];
+      const assignedLaneByThread = new Map<string, number>();
+
+      const rootId = visibleThreads[0]?.id;
+      if (rootId) {
+        assignedLaneByThread.set(rootId, 0);
+        const rootSpan = spanByThread.get(rootId) ?? { startRow: 0, endRow: topoSorted.length };
+        laneIntervals[0].push(rootSpan);
       }
+
+      const childBranches = visibleThreads.filter((t) => t.id !== rootId);
+      childBranches.sort((a, b) => {
+        const sa = spanByThread.get(a.id)?.startRow ?? 0;
+        const sb = spanByThread.get(b.id)?.startRow ?? 0;
+        return sa - sb || a.createdAt - b.createdAt;
+      });
+
+      for (const branch of childBranches) {
+        const span = spanByThread.get(branch.id) ?? { startRow: 0, endRow: 0 };
+        const parentLane = branch.parentThreadId
+          ? assignedLaneByThread.get(branch.parentThreadId) ?? 0
+          : 0;
+
+        let chosenLane = -1;
+        for (let candidate = 1; candidate < laneIntervals.length; candidate++) {
+          if (candidate === parentLane) continue;
+          const hasOverlap = laneIntervals[candidate].some(
+            (iv) => !(span.startRow > iv.endRow || span.endRow < iv.startRow)
+          );
+          if (!hasOverlap) {
+            chosenLane = candidate;
+            break;
+          }
+        }
+        if (chosenLane === -1) {
+          chosenLane = Math.max(1, laneIntervals.length);
+          while (laneIntervals.length <= chosenLane) laneIntervals.push([]);
+        }
+        assignedLaneByThread.set(branch.id, chosenLane);
+        laneIntervals[chosenLane].push(span);
+      }
+
+      const rows: TimelineCommitItem[] = topoSorted.map((item, rowIdx) => {
+        const lane = assignedLaneByThread.get(item.threadId) ?? 0;
+        return {
+          ...item,
+          lane,
+          xPos: lane * COL_STRIDE,
+          yPos: FIRST_ROW_Y_SINGLE + rowIdx * ROW_STRIDE,
+        };
+      });
+
+      return { timelineRows: rows, zoneHeaders: [], zoneDividers: [] };
     }
 
-    // 레인별 점유 구간 리스트: laneIntervals[lane] = Array<{ startRow, endRow }>
-    const laneIntervals: Array<Array<{ startRow: number; endRow: number }>> = [[]];
-    const assignedLaneByThread = new Map<string, number>();
+    // Multi-Agent Project Canvas: Each Agent Zone starts from row 0 in its own vertical partition,
+    // separated by full-height vertical divider lines, with cross-zone merges aligned smoothly!
+    const assignedRowByItemId = new Map<string, number>();
+    const nextFreeRowByZone = new Map<string, number>();
+    for (const r of rootThreads) nextFreeRowByZone.set(r.id, 0);
 
-    const rootId = visibleThreads[0]?.id;
-    if (rootId) {
-      assignedLaneByThread.set(rootId, 0);
-      const rootSpan = spanByThread.get(rootId) ?? { startRow: 0, endRow: sorted.length };
-      laneIntervals[0].push(rootSpan);
+    for (const item of topoSorted) {
+      let row = nextFreeRowByZone.get(item.zoneRootId) ?? 0;
+      if (item.mergeFromRowId && assignedRowByItemId.has(item.mergeFromRowId)) {
+        const srcRow = assignedRowByItemId.get(item.mergeFromRowId)!;
+        row = Math.max(row, srcRow);
+      }
+      assignedRowByItemId.set(item.rowId, row);
+      nextFreeRowByZone.set(item.zoneRootId, row + 1);
     }
 
-    // 브랜치 시작 시점 순으로 가장 왼쪽의 비어있는 보조 레인(lane >= 1)을 배정
-    const childBranches = visibleThreads.filter((t) => t.id !== rootId);
-    childBranches.sort((a, b) => {
-      const sa = spanByThread.get(a.id)?.startRow ?? 0;
-      const sb = spanByThread.get(b.id)?.startRow ?? 0;
-      return sa - sb || a.createdAt - b.createdAt;
+    // Assign local lanes inside each Agent Zone independently
+    const localLaneByThread = new Map<string, number>();
+    const laneCountByZone = new Map<string, number>();
+
+    for (const zoneRoot of rootThreads) {
+      const zoneId = zoneRoot.id;
+      const zoneThreads = visibleThreads.filter(
+        (t) => getRootAncestorId(t.id, threads) === zoneId
+      );
+      const zoneItems = topoSorted.filter((it) => it.zoneRootId === zoneId);
+
+      const spanByThread = new Map<string, { startRow: number; endRow: number }>();
+      for (const item of zoneItems) {
+        const rIdx = assignedRowByItemId.get(item.rowId) ?? 0;
+        const cur = spanByThread.get(item.threadId);
+        if (!cur) {
+          const forkRow =
+            item.parentRowId && assignedRowByItemId.has(item.parentRowId)
+              ? assignedRowByItemId.get(item.parentRowId)!
+              : rIdx;
+          spanByThread.set(item.threadId, { startRow: forkRow, endRow: rIdx });
+        } else {
+          cur.endRow = Math.max(cur.endRow, rIdx);
+        }
+        if (
+          item.isMergeCommit &&
+          item.mergedFromThreadId &&
+          spanByThread.has(item.mergedFromThreadId)
+        ) {
+          const childSpan = spanByThread.get(item.mergedFromThreadId)!;
+          childSpan.endRow = Math.max(childSpan.endRow, rIdx);
+        }
+      }
+
+      const laneIntervals: Array<Array<{ startRow: number; endRow: number }>> = [[]];
+      localLaneByThread.set(zoneId, 0);
+      laneIntervals[0].push(spanByThread.get(zoneId) ?? { startRow: 0, endRow: 999 });
+
+      const zoneChildren = zoneThreads.filter((t) => t.id !== zoneId);
+      zoneChildren.sort((a, b) => {
+        const sa = spanByThread.get(a.id)?.startRow ?? 0;
+        const sb = spanByThread.get(b.id)?.startRow ?? 0;
+        return sa - sb || a.createdAt - b.createdAt;
+      });
+
+      for (const branch of zoneChildren) {
+        const span = spanByThread.get(branch.id) ?? { startRow: 0, endRow: 0 };
+        const parentLane = branch.parentThreadId
+          ? localLaneByThread.get(branch.parentThreadId) ?? 0
+          : 0;
+        let chosen = -1;
+        for (let candidate = 1; candidate < laneIntervals.length; candidate++) {
+          if (candidate === parentLane) continue;
+          const overlap = laneIntervals[candidate].some(
+            (iv) => !(span.startRow > iv.endRow || span.endRow < iv.startRow)
+          );
+          if (!overlap) {
+            chosen = candidate;
+            break;
+          }
+        }
+        if (chosen === -1) {
+          chosen = Math.max(1, laneIntervals.length);
+          while (laneIntervals.length <= chosen) laneIntervals.push([]);
+        }
+        localLaneByThread.set(branch.id, chosen);
+        laneIntervals[chosen].push(span);
+      }
+
+      laneCountByZone.set(zoneId, Math.max(1, laneIntervals.length));
+    }
+
+    // Compute horizontal X ranges for each Agent Zone & vertical divider lines between them
+    const zoneStartX = new Map<string, number>();
+    const headers: Array<{
+      zoneRoot: ThreadNode;
+      x: number;
+      width: number;
+    }> = [];
+    const dividers: Array<{ id: string; x: number }> = [];
+
+    let cursorX = 0;
+    rootThreads.forEach((zoneRoot, zIdx) => {
+      const lCount = laneCountByZone.get(zoneRoot.id) ?? 1;
+      const zoneWidth = (lCount - 1) * COL_STRIDE + NODE_W;
+      zoneStartX.set(zoneRoot.id, cursorX);
+      headers.push({
+        zoneRoot,
+        x: cursorX + 16,
+        width: Math.max(NODE_W - 16, zoneWidth - 16),
+      });
+      if (zIdx < rootThreads.length - 1) {
+        dividers.push({
+          id: `zone_div_${zoneRoot.id}`,
+          x: cursorX + zoneWidth + ZONE_GAP / 2,
+        });
+      }
+      cursorX += zoneWidth + ZONE_GAP;
     });
 
-    for (const branch of childBranches) {
-      const span = spanByThread.get(branch.id) ?? { startRow: 0, endRow: 0 };
-      const parentLane = branch.parentThreadId
-        ? assignedLaneByThread.get(branch.parentThreadId) ?? 0
-        : 0;
-
-      let chosenLane = -1;
-      for (let candidate = 1; candidate < laneIntervals.length; candidate++) {
-        if (candidate === parentLane) continue;
-        const intervals = laneIntervals[candidate];
-        const hasOverlap = intervals.some(
-          (iv) => !(span.startRow > iv.endRow || span.endRow < iv.startRow)
-        );
-        if (!hasOverlap) {
-          chosenLane = candidate;
-          break;
-        }
-      }
-
-      if (chosenLane === -1) {
-        chosenLane = Math.max(1, laneIntervals.length);
-        while (laneIntervals.length <= chosenLane) {
-          laneIntervals.push([]);
-        }
-      }
-
-      assignedLaneByThread.set(branch.id, chosenLane);
-      laneIntervals[chosenLane].push(span);
+    let globalLaneOffset = 0;
+    const globalLaneBaseByZone = new Map<string, number>();
+    for (const r of rootThreads) {
+      globalLaneBaseByZone.set(r.id, globalLaneOffset);
+      globalLaneOffset += laneCountByZone.get(r.id) ?? 1;
     }
 
-    return sorted.map((item) => ({
-      ...item,
-      lane: assignedLaneByThread.get(item.threadId) ?? 0,
-    }));
-  }, [visibleThreads, branchIdentityMap, turnsByThread]);
+    const rows: TimelineCommitItem[] = topoSorted.map((item) => {
+      const localLane = localLaneByThread.get(item.threadId) ?? 0;
+      const rowIdx = assignedRowByItemId.get(item.rowId) ?? 0;
+      const baseX = zoneStartX.get(item.zoneRootId) ?? 0;
+      return {
+        ...item,
+        lane: (globalLaneBaseByZone.get(item.zoneRootId) ?? 0) + localLane,
+        xPos: baseX + localLane * COL_STRIDE,
+        yPos: FIRST_ROW_Y_MULTI + rowIdx * ROW_STRIDE,
+      };
+    });
 
-  // 4) 호버/선택 기준 활성 브랜치 전체 + 상위 분기 계보(parentRowId 역추적) 하이라이트
-  //    timelineRows 그래프에서 직접 역추적하므로 뮤트 여부나 하위 브랜치 위치와 무관하게 100% 정확히 강조됨!
+    const maxRowIdx = Math.max(
+      1,
+      ...Array.from(assignedRowByItemId.values(), (v) => v + 1)
+    );
+    const dividerHeight = FIRST_ROW_Y_MULTI + maxRowIdx * ROW_STRIDE + 56;
+
+    return {
+      timelineRows: rows,
+      zoneHeaders: headers,
+      zoneDividers: dividers.map((d) => ({ ...d, height: dividerHeight })),
+    };
+  }, [visibleThreads, threads, rootThreads, isMultiAgentCanvas, branchIdentityMap, turnsByThread]);
+
+  // 4) Active branch lineage highlight (within its agent zone)
   const targetThreadForLineage = hoveredBranchId ?? activeThreadId;
 
   const activeLineageRowIds = useMemo(() => {
@@ -419,7 +603,6 @@ export const CanvasView: React.FC = () => {
 
     const itemById = new Map(timelineRows.map((r) => [r.rowId, r]));
 
-    // 타겟 브랜치에 속한 모든 질문 행 포함 + 각 시작점에서 parentRowId를 따라 루트 첫 질문까지 역추적
     for (const row of timelineRows) {
       if (row.threadId !== targetThreadForLineage) continue;
       let cur: TimelineCommitItem | undefined = row;
@@ -497,15 +680,68 @@ export const CanvasView: React.FC = () => {
     setHoveredBranchId((prev) => (prev === threadId ? null : prev));
   }, []);
 
-  // 5) React Flow Nodes
-  //    @xyflow/react v12에서 controlled nodes 재생성 시 measured/handles가 빠지면
-  //    매 렌더마다 노드가 1프레임 visibility:hidden 처리되어 mouseleave↔mouseenter 무한 진동이 발생하므로
-  //    고정 크기(312x64)와 핸들 좌표를 명시적으로 고정합니다.
+  const activeZoneRootId = useMemo(
+    () => (activeThreadId ? getRootAncestorId(activeThreadId, threads) : rootThreads[0]?.id ?? null),
+    [activeThreadId, threads, rootThreads]
+  );
+
+  // 5) React Flow Nodes (Zone Headers + Vertical Divider Lines + Commit Nodes)
   const nodes: Node[] = useMemo(() => {
     const hasHover = Boolean(hoveredBranchId);
-    const rootId = visibleThreads[0]?.id;
+    const rootIdSet = new Set(rootThreads.map((r) => r.id));
+    const list: Node[] = [];
 
-    return timelineRows.map((item, rowIdx) => {
+    const EMPTY_HANDLES: NodeHandle[] = [];
+    const ZONE_HEADER_H = 54;
+
+    for (const div of zoneDividers) {
+      const divData: AgentZoneDividerNodeData = { height: div.height };
+      list.push({
+        id: div.id,
+        type: 'agentZoneDivider',
+        position: { x: div.x, y: 8 },
+        width: 2,
+        height: div.height,
+        measured: { width: 2, height: div.height },
+        handles: EMPTY_HANDLES,
+        selectable: false,
+        draggable: false,
+        focusable: false,
+        zIndex: 1,
+        data: divData,
+      });
+    }
+
+    for (const hdr of zoneHeaders) {
+      const target = resolveThreadTarget(hdr.zoneRoot, activeWs, turns, settings);
+      const hdrData: AgentZoneHeaderNodeData = {
+        rootThreadId: hdr.zoneRoot.id,
+        agentName: PROVIDER_MODELS[target.provider].label,
+        sshHost: target.sshHost,
+        modelId: target.modelId,
+        workspaceBadge: formatWorkspaceBadgeName(target.workingDir),
+        provider: target.provider,
+        zoneWidth: hdr.width,
+        isActiveZone: activeZoneRootId === hdr.zoneRoot.id,
+        onSelectZone: (rid) => handleSelectCommit(rid, null),
+        onEnterZoneFocus: (rid) => handleEnterCommitFocus(rid, null),
+      };
+      list.push({
+        id: `zone_hdr_${hdr.zoneRoot.id}`,
+        type: 'agentZoneHeader',
+        position: { x: hdr.x, y: ZONE_HEADER_Y },
+        width: hdr.width,
+        height: ZONE_HEADER_H,
+        measured: { width: hdr.width, height: ZONE_HEADER_H },
+        handles: EMPTY_HANDLES,
+        selectable: false,
+        draggable: false,
+        zIndex: 15,
+        data: hdrData,
+      });
+    }
+
+    for (const item of timelineRows) {
       const inLineage = activeLineageRowIds.has(item.rowId);
       const isHoveredBranch = hoveredBranchId !== null && item.threadId === hoveredBranchId;
       const isSelected =
@@ -524,7 +760,7 @@ export const CanvasView: React.FC = () => {
         turnId: item.turnId,
         threadId: item.threadId,
         branchName: item.branchName,
-        canCollapseBranch: item.threadId !== rootId,
+        canCollapseBranch: !rootIdSet.has(item.threadId),
         isBranchStart: item.isBranchStart,
         isMergedBranch: mergedChildThreadIds.has(item.threadId),
         questionIndexLabel: item.questionIndexLabel,
@@ -550,12 +786,12 @@ export const CanvasView: React.FC = () => {
         onHoverLeave: handleHoverLeave,
       };
 
-      return {
+      list.push({
         id: `commit_${item.rowId}`,
         type: 'commitQuestion',
         position: {
-          x: item.lane * COL_STRIDE,
-          y: FIRST_ROW_Y + rowIdx * ROW_STRIDE,
+          x: item.xPos,
+          y: item.yPos,
         },
         width: NODE_W,
         height: NODE_H,
@@ -564,10 +800,18 @@ export const CanvasView: React.FC = () => {
         zIndex: 10,
         draggable: false,
         data: commitData,
-      };
-    });
+      });
+    }
+
+    return list;
   }, [
-    visibleThreads,
+    zoneDividers,
+    zoneHeaders,
+    rootThreads,
+    activeWs,
+    turns,
+    settings,
+    activeZoneRootId,
     timelineRows,
     activeLineageRowIds,
     foldedBadgesByTurnId,
@@ -585,7 +829,7 @@ export const CanvasView: React.FC = () => {
     handleHoverLeave,
   ]);
 
-  // 6) React Flow Edges
+  // 6) React Flow Edges (Intra-Zone Rails & Forks + Cross-Zone Dashed Merge Curves)
   const edges: Edge[] = useMemo(() => {
     const hasHover = Boolean(hoveredBranchId);
     const result: Edge[] = [];
@@ -594,7 +838,7 @@ export const CanvasView: React.FC = () => {
     for (const row of timelineRows) {
       if (row.parentRowId && itemById.has(row.parentRowId)) {
         const parent = itemById.get(row.parentRowId)!;
-        const isFork = parent.lane !== row.lane;
+        const isFork = parent.xPos !== row.xPos;
         const edgeActive =
           activeLineageRowIds.has(row.rowId) && activeLineageRowIds.has(parent.rowId);
         const isHoveredBranch = hoveredBranchId !== null && row.threadId === hoveredBranchId;
@@ -661,21 +905,40 @@ export const CanvasView: React.FC = () => {
   }, [timelineRows, activeLineageRowIds, hoveredBranchId, handleHoverEnter, handleHoverLeave, handleSelectCommit]);
 
   const rootThread = allOrderedThreads[0] ?? null;
-  const isBrandNewEmptyRoot = turns.length === 0 && rootThread !== null;
+  const selectedCanvasThread =
+    (activeThreadId ? threads.find((t) => t.id === activeThreadId) : null) ?? rootThread;
+  const selectedCanvasThreadTurns = selectedCanvasThread
+    ? turnsByThread.get(selectedCanvasThread.id) ?? []
+    : [];
+  const showEmptyBranchComposer =
+    selectedCanvasThread !== null && selectedCanvasThreadTurns.length === 0;
+  const selectedBranchIdent = selectedCanvasThread
+    ? branchIdentityMap.get(selectedCanvasThread.id)
+    : undefined;
 
   const menuThread = contextMenu
     ? threads.find((t) => t.id === contextMenu.threadId) ?? null
     : null;
   const menuThreadTurns = contextMenu ? turnsByThread.get(contextMenu.threadId) ?? [] : [];
+  const hasCompletedMenuTurns = menuThreadTurns.some(
+    (t) => t.status === 'done' && !t.excludedFromContext && Boolean(t.assistantResponse.trim())
+  );
   const effectiveMenuTurnId =
     contextMenu?.turnId ?? menuThreadTurns[menuThreadTurns.length - 1]?.id ?? null;
   const menuTurnObj = effectiveMenuTurnId
     ? turns.find((t) => t.id === effectiveMenuTurnId) ?? null
     : null;
-  const canMergeMenuThread =
-    menuThread !== null &&
-    menuThread.parentThreadId !== null &&
-    menuThreadTurns.length > 0;
+
+  const menuZoneRootId = menuThread ? getRootAncestorId(menuThread.id, threads) : null;
+  const otherZoneRoots = useMemo(() => {
+    if (!menuZoneRootId) return [];
+    return rootThreads.filter((r) => r.id !== menuZoneRootId);
+  }, [rootThreads, menuZoneRootId]);
+
+  const canMergeToParent =
+    menuThread !== null && menuThread.parentThreadId !== null && hasCompletedMenuTurns;
+  const canMergeAcrossZones =
+    menuThread !== null && otherZoneRoots.length > 0 && hasCompletedMenuTurns;
 
   const hasAnyFoldedBranches = threads.some((t) => t.parentThreadId !== null && t.collapsedOnCanvas);
   const hasAnyUnfoldedChildBranches = threads.some(
@@ -693,8 +956,13 @@ export const CanvasView: React.FC = () => {
         nodesConnectable={false}
         zoomOnDoubleClick={false}
         onNodeDoubleClick={(_e, node) => {
-          const d = node.data as CommitQuestionNodeData;
-          handleEnterCommitFocus(d.threadId, d.turnId);
+          if (node.type === 'commitQuestion') {
+            const d = node.data as CommitQuestionNodeData;
+            handleEnterCommitFocus(d.threadId, d.turnId);
+          } else if (node.type === 'agentZoneHeader') {
+            const d = node.data as AgentZoneHeaderNodeData;
+            handleEnterCommitFocus(d.rootThreadId, null);
+          }
         }}
         onPaneClick={() => {
           setContextMenu(null);
@@ -722,15 +990,25 @@ export const CanvasView: React.FC = () => {
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
 
-      {/* 새 빈 대화 첫 질문 입력창 (AGY / Codex 2-Tier Composer) */}
-      {isBrandNewEmptyRoot && rootThread && (
+      {/* Bottom Floating Composer when selected branch on Canvas has 0 turns */}
+      {showEmptyBranchComposer && selectedCanvasThread && (
         <div className="absolute bottom-7 left-1/2 -translate-x-1/2 z-20 w-full max-w-xl px-4">
           <ChatComposer
+            key={selectedCanvasThread.id}
+            threadId={selectedCanvasThread.id}
             autoFocus
             placeholder="Ask anything"
+            branchBadge={
+              isMultiAgentCanvas && selectedBranchIdent
+                ? {
+                    name: selectedBranchIdent.name,
+                    color: selectedBranchIdent.color,
+                  }
+                : undefined
+            }
             onSubmit={async (promptText, attached) => {
-              enterThreadFocus(rootThread.id);
-              await sendPromptInThread(rootThread.id, promptText, attached);
+              enterThreadFocus(selectedCanvasThread.id);
+              await sendPromptInThread(selectedCanvasThread.id, promptText, attached);
             }}
           />
         </div>
@@ -766,13 +1044,40 @@ export const CanvasView: React.FC = () => {
                 });
               },
             },
-            {
-              id: 'merge',
-              label: 'Squash merge',
-              disabled: !canMergeMenuThread,
-              icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-              onClick: () => setMergeModalThreadId(menuThread.id),
-            },
+            ...(menuThread.parentThreadId !== null
+              ? [
+                  {
+                    id: 'merge-parent',
+                    label: 'Squash merge to parent',
+                    disabled: !canMergeToParent,
+                    icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
+                    onClick: () => setMergeModalThreadId(menuThread.id, menuThread.parentThreadId),
+                  },
+                ]
+              : []),
+            ...otherZoneRoots.map((otherRoot, idx) => {
+              const targetInfo = resolveThreadTarget(otherRoot, activeWs, turns, settings);
+              const otherIdent = branchIdentityMap.get(otherRoot.id);
+              return {
+                id: `merge-zone-${otherRoot.id}`,
+                label: `Merge summary to ${targetInfo.agentLabel} (${otherIdent?.name ?? 'main'})`,
+                disabled: !canMergeAcrossZones,
+                dividerBefore: idx === 0 && menuThread.parentThreadId === null,
+                icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
+                onClick: () => setMergeModalThreadId(menuThread.id, otherRoot.id),
+              };
+            }),
+            ...(menuThread.parentThreadId === null && otherZoneRoots.length === 0
+              ? [
+                  {
+                    id: 'merge-disabled',
+                    label: 'Squash merge',
+                    disabled: true,
+                    icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
+                    onClick: () => {},
+                  },
+                ]
+              : []),
             ...(menuThread.parentThreadId !== null
               ? [
                   {
@@ -803,14 +1108,18 @@ export const CanvasView: React.FC = () => {
                   },
                 ]
               : []),
-            {
-              id: 'delete',
-              label: menuThread.parentThreadId === null ? 'Delete chat' : 'Delete branch',
-              danger: true,
-              dividerBefore: true,
-              icon: <Trash2 className="w-4 h-4 text-danger" />,
-              onClick: () => void deleteThreadSubtree(menuThread.id),
-            },
+            ...(menuThread.parentThreadId !== null || !isMultiAgentCanvas
+              ? [
+                  {
+                    id: 'delete',
+                    label: menuThread.parentThreadId === null ? 'Delete chat' : 'Delete branch',
+                    danger: true,
+                    dividerBefore: true,
+                    icon: <Trash2 className="w-4 h-4 text-danger" />,
+                    onClick: () => void deleteThreadSubtree(menuThread.id),
+                  },
+                ]
+              : []),
           ]}
         />
       )}

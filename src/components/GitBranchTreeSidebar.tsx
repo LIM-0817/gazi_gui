@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { getRootAncestorId, useAppStore } from '../store/useAppStore';
 import type { ThreadNode, Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
 import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchIdentity';
@@ -57,10 +57,17 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
     threadId: string;
   } | null>(null);
 
-  const { treeThreads, branchIdentityMap } = useMemo(() => {
+  const { treeThreads, branchIdentityMap, hasOtherAgentZones } = useMemo(() => {
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
-    return { treeThreads: orderedThreads, branchIdentityMap: identityMap };
-  }, [threads]);
+    const currentZoneRootId = getRootAncestorId(currentThreadId, threads);
+    const sameZone = orderedThreads.filter(
+      (t) => getRootAncestorId(t.id, threads) === currentZoneRootId
+    );
+    const otherZones = orderedThreads.some(
+      (t) => t.parentThreadId === null && t.id !== currentZoneRootId
+    );
+    return { treeThreads: sameZone, branchIdentityMap: identityMap, hasOtherAgentZones: otherZones };
+  }, [threads, currentThreadId]);
 
   const activeContextTurnIds = useMemo(() => {
     const report = buildContextReport(currentThreadId);
@@ -517,8 +524,8 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             },
             {
               id: 'merge',
-              label: 'Squash merge to parent',
-              disabled: rowMenu.row.lane === 0 || rowMenu.row.isDraft,
+              label: rowMenu.row.lane === 0 && hasOtherAgentZones ? 'Squash merge to another agent' : 'Squash merge',
+              disabled: (rowMenu.row.lane === 0 && !hasOtherAgentZones) || rowMenu.row.isDraft,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(rowMenu.row.threadId),
             },

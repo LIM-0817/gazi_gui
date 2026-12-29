@@ -18,11 +18,10 @@ import {
 import type { ContextAttachment, LLMProvider } from '../types';
 import type { SlashCommandItem } from '../vite-env';
 import { isIMEComposing } from '../utils/ime';
-import { useAppStore } from '../store/useAppStore';
+import { normalizeSubModelId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import {
   isCLIProvider,
   isLocalOpenAIEndpoint,
-  isProviderConfigured,
   PROVIDER_MODELS,
 } from '../llm/streaming';
 import { ModelBrandIcon } from './ModelBrandIcon';
@@ -191,6 +190,7 @@ interface SlashMenuOption {
 }
 
 interface ChatComposerProps {
+  threadId?: string;
   placeholder?: string;
   autoFocus?: boolean;
   isStreaming?: boolean;
@@ -208,6 +208,7 @@ interface ChatComposerProps {
 }
 
 export const ChatComposer: React.FC<ChatComposerProps> = ({
+  threadId,
   placeholder = 'Ask anything',
   autoFocus = false,
   isStreaming = false,
@@ -236,7 +237,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
   const isDetectingCLIs = useAppStore((s) => s.isDetectingCLIs);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const activeStoreThreadId = useAppStore((s) => s.activeThreadId);
   const workspaces = useAppStore((s) => s.workspaces);
+  const threads = useAppStore((s) => s.threads);
+  const turns = useAppStore((s) => s.turns);
   const viewMode = useAppStore((s) => s.viewMode);
 
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -255,9 +259,19 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
     [workspaces, activeWorkspaceId]
   );
 
-  const activeSshHost = activeWs?.sshHost?.trim() || null;
-  const activeWorkingDir =
-    activeWs?.workingDir?.trim() || (!activeSshHost ? settings.cliWorkingDir.trim() : '');
+  const effectiveThreadId = threadId ?? activeStoreThreadId;
+  const targetThread = useMemo(
+    () => (effectiveThreadId ? threads.find((t) => t.id === effectiveThreadId) : undefined),
+    [threads, effectiveThreadId]
+  );
+
+  const threadTarget = useMemo(
+    () => resolveThreadTarget(targetThread, activeWs, turns, settings),
+    [targetThread, activeWs, turns, settings]
+  );
+
+  const activeSshHost = threadTarget.sshHost;
+  const activeWorkingDir = threadTarget.workingDir ?? '';
 
   const effectiveCliStatus = activeSshHost
     ? remoteCliStatus[activeSshHost]?.clis
@@ -272,82 +286,48 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
 
-  const formatModelLabel = (provider: LLMProvider, modelId: string): string => {
-    if (modelId === 'default') {
-      if (provider === 'codex-cli') return 'Codex CLI';
-      if (provider === 'agy-cli') return 'Antigravity CLI';
-      if (provider === 'claude-cli') return 'Claude Code';
-    }
-    return modelId;
-  };
-
-  // Enforce 1 Chat = 1 Locked Agent
-  const lockedProvider: LLMProvider = activeWs?.defaultProvider ?? settings.activeProvider;
-
-  const isLockedLocalReachable =
-    lockedProvider !== 'openai' ||
-    !isLocalOpenAIEndpoint(settings) ||
-    Boolean(providerModels.openai && providerModels.openai.length > 0);
-
-  const effectiveProvider: LLMProvider =
-    isProviderConfigured(lockedProvider, settings, effectiveCliStatus) &&
-    isLockedLocalReachable
-      ? lockedProvider
-      : lockedProvider;
+  // Enforce 1 Agent Zone = 1 Locked Agent; Model selector shows ONLY real sub-models!
+  const effectiveProvider: LLMProvider = threadTarget.provider;
 
   const activeAgentLabel = useMemo(() => {
     if (effectiveProvider === 'openai' && isLocalOpenAIEndpoint(settings)) {
       return 'Local LLM';
     }
     const base = PROVIDER_MODELS[effectiveProvider].label;
-    if (activeSshHost && isCLIProvider(effectiveProvider)) {
-      return `${base} · ${activeSshHost}`;
+    if (isCLIProvider(effectiveProvider)) {
+      return `${base} · ${activeSshHost || 'This computer'}`;
     }
     return base;
   }, [effectiveProvider, settings, activeSshHost]);
 
-  const activeRawModelId = useMemo(() => {
-    if (activeWs?.defaultProvider === effectiveProvider && activeWs?.defaultModelId) {
-      return activeWs.defaultModelId;
-    }
-    if (effectiveProvider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
-    if (effectiveProvider === 'anthropic') {
-      return settings.anthropicModel || 'claude-sonnet-4-20250514';
-    }
-    if (effectiveProvider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
-    if (effectiveProvider === 'codex-cli') return settings.codexCliModel || 'default';
-    if (effectiveProvider === 'agy-cli') return settings.agyCliModel || 'default';
-    if (effectiveProvider === 'claude-cli') return settings.claudeCliModel || 'default';
-    return 'context-isolation-simulator';
-  }, [activeWs?.defaultProvider, activeWs?.defaultModelId, effectiveProvider, settings]);
-
   const singleAgentModels = useMemo(() => {
+    const filterOutDefault = (arr: string[]) => arr.filter((m) => m && m !== 'default');
     if (isCLIProvider(effectiveProvider)) {
-      const detected = effectiveCliStatus?.[effectiveProvider]?.models ?? providerModels[effectiveProvider];
-      const base =
-        detected && detected.length > 0
-          ? detected
-          : PROVIDER_MODELS[effectiveProvider].models;
-      return activeRawModelId && !base.includes(activeRawModelId)
-        ? [activeRawModelId, ...base]
-        : base;
+      const detected = filterOutDefault(
+        effectiveCliStatus?.[effectiveProvider]?.models ?? providerModels[effectiveProvider] ?? []
+      );
+      return detected.length > 0
+        ? detected
+        : filterOutDefault(PROVIDER_MODELS[effectiveProvider].models);
     }
     if (effectiveProvider === 'demo') {
       return PROVIDER_MODELS.demo.models;
     }
-    const fetched = providerModels[effectiveProvider];
+    const fetched = filterOutDefault(providerModels[effectiveProvider] ?? []);
     if (effectiveProvider === 'openai' && isLocalOpenAIEndpoint(settings)) {
-      return fetched && fetched.length > 0 ? fetched : activeRawModelId ? [activeRawModelId] : [];
+      return fetched;
     }
-    const base = fetched && fetched.length > 0 ? fetched : PROVIDER_MODELS[effectiveProvider].models;
-    return activeRawModelId && !base.includes(activeRawModelId) && activeRawModelId !== 'llama3.2'
-      ? [activeRawModelId, ...base]
-      : base;
-  }, [effectiveProvider, effectiveCliStatus, providerModels, settings, activeRawModelId]);
+    return fetched.length > 0 ? fetched : PROVIDER_MODELS[effectiveProvider].models;
+  }, [effectiveProvider, effectiveCliStatus, providerModels, settings]);
+
+  const activeRawModelId = useMemo(
+    () => normalizeSubModelId(effectiveProvider, threadTarget.modelId, singleAgentModels),
+    [effectiveProvider, threadTarget.modelId, singleAgentModels]
+  );
 
   const activeModelDisplay = useMemo(() => {
     if (effectiveProvider === 'demo') return 'Demo';
-    return formatModelLabel(effectiveProvider, activeRawModelId);
+    return activeRawModelId;
   }, [effectiveProvider, activeRawModelId]);
 
   const needsCliLogin =
@@ -368,10 +348,10 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
   }, [effectiveProvider, activeRawModelId, effectiveCliStatus]);
 
   const activeEffort = useMemo(() => {
-    const saved = activeWs?.defaultEffort || settings.reasoningEffort || 'default';
+    const saved = threadTarget.effort || 'default';
     if (saved === 'default') return 'default';
     return supportedEfforts.includes(saved) ? saved : 'default';
-  }, [activeWs?.defaultEffort, settings.reasoningEffort, supportedEfforts]);
+  }, [threadTarget.effort, supportedEfforts]);
 
   // Load workspace-scoped slash commands/skills for local CLI workspaces
   useEffect(() => {
@@ -572,7 +552,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const handleSelectModel = (modelId: string) => {
     if (activeWorkspaceId) {
-      void updateWorkspaceModel(activeWorkspaceId, modelId);
+      void updateWorkspaceModel(activeWorkspaceId, modelId, effectiveThreadId);
     } else if (effectiveProvider === 'openai') {
       updateSettings({ openaiModel: modelId });
     } else if (effectiveProvider === 'anthropic') {
@@ -592,7 +572,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
 
   const handleSelectEffort = (level: string) => {
     if (activeWorkspaceId) {
-      void updateWorkspaceEffort(activeWorkspaceId, level);
+      void updateWorkspaceEffort(activeWorkspaceId, level, effectiveThreadId);
     } else {
       updateSettings({ reasoningEffort: level });
     }
@@ -750,7 +730,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       if (arg && (arg === 'default' || arg === 'auto' || supportedEfforts.includes(arg))) {
         const nextEffort = arg === 'auto' ? 'default' : arg;
         if (activeWorkspaceId) {
-          void updateWorkspaceEffort(activeWorkspaceId, nextEffort);
+          void updateWorkspaceEffort(activeWorkspaceId, nextEffort, effectiveThreadId);
         } else {
           updateSettings({ reasoningEffort: nextEffort });
         }
@@ -1148,7 +1128,21 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
             )}
           </div>
 
-          {/* Model / Code Agent Selector */}
+          {/* Read-only Locked Agent Badge + Sub-Model Selector */}
+          {isCLIProvider(effectiveProvider) && (
+            <span
+              title={activeAgentLabel}
+              className="h-6 px-2 rounded-full bg-sage-subtle border border-sage-hairline text-[11px] font-medium text-ink-secondary inline-flex items-center gap-1 select-none"
+            >
+              <ModelBrandIcon
+                provider={effectiveProvider}
+                modelId=""
+                className="w-3 h-3 shrink-0"
+              />
+              <span className="truncate max-w-[164px]">{activeAgentLabel}</span>
+            </span>
+          )}
+
           <div ref={modelPickerRef} className="relative flex items-center">
             <button
               type="button"
@@ -1167,9 +1161,9 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   }
                 }
               }}
-              title="Select model"
+              title="Select sub-model"
               aria-label="Select model"
-              className={`h-6 max-w-[216px] px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+              className={`h-6 max-w-[208px] px-2 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
                 isModelPickerOpen
                   ? 'bg-sage-surface border-muted text-ink'
                   : 'bg-surface border-sage-hairline text-ink-secondary hover:text-ink hover:bg-sage-surface hover:border-muted'
@@ -1180,10 +1174,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                 modelId={activeRawModelId}
                 className="w-3.5 h-3.5 shrink-0"
               />
-              <span className="truncate">
-                {activeModelDisplay}
-                {activeSshHost && isCLIProvider(effectiveProvider) ? ` @${activeSshHost}` : ''}
-              </span>
+              <span className="truncate">{activeModelDisplay}</span>
               <ChevronDown
                 className={`w-3 h-3 text-muted shrink-0 transition-transform ${
                   isModelPickerOpen ? 'rotate-180' : ''
@@ -1195,7 +1186,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
               <div className="absolute bottom-full left-0 mb-2 w-64 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1 z-40 select-none">
                 <div className="px-3 py-1.5 flex items-center justify-between border-b border-sage-hairline-light">
                   <span className="text-[11px] font-semibold text-muted uppercase tracking-wider truncate">
-                    {activeAgentLabel}
+                    {activeAgentLabel} · Models
                   </span>
                   {effectiveProvider !== 'demo' && (
                     <button
@@ -1224,7 +1215,6 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                   {singleAgentModels.length > 0 ? (
                     singleAgentModels.map((modelId) => {
                       const isSelected = activeRawModelId === modelId;
-                      const displayName = formatModelLabel(effectiveProvider, modelId);
                       return (
                         <button
                           key={modelId}
@@ -1242,7 +1232,7 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
                               modelId={modelId}
                               className="w-3.5 h-3.5 shrink-0"
                             />
-                            <span className="truncate">{displayName}</span>
+                            <span className="truncate font-mono text-[11.5px]">{modelId}</span>
                           </span>
                           {isSelected && <Check className="w-3.5 h-3.5 text-ink shrink-0" />}
                         </button>

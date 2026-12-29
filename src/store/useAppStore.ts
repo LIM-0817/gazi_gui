@@ -6,6 +6,8 @@ import type {
   ContextAttachment,
   ContextLineageReport,
   LLMProvider,
+  Project,
+  ProjectAgentMember,
   ProviderSettings,
   SSHServer,
   ThreadNode,
@@ -20,6 +22,7 @@ import {
   getProviderCredentialFingerprint,
   isCLIProvider,
   isProviderConfigured,
+  PROVIDER_MODELS,
   streamLLMResponse,
   summarizeBranchForMerge,
   type ChatMessagePayload,
@@ -47,7 +50,7 @@ async function persistedContext(report: ContextLineageReport, append?: Turn) {
     if (append?.kind === 'merge') {
       const source = contextFor(workspaceId, threads, turns, append.mergedFromThreadId ?? '');
       const inputs = mergeInputs(source);
-      if (source?.targetThread.parentThreadId !== id || inputs.length !== append.sourceTurnIds?.length ||
+      if (!source || source.targetThread.id === id || inputs.length !== append.sourceTurnIds?.length ||
           inputs.some((t, i) => t.id !== append.sourceTurnIds?.[i])) return false;
     }
     if (append) await db.turns.add(append);
@@ -84,9 +87,9 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   anthropicModel: 'claude-sonnet-4-20250514',
   geminiApiKey: envGemini,
   geminiModel: 'gemini-2.5-flash',
-  codexCliModel: 'default',
-  agyCliModel: 'default',
-  claudeCliModel: 'default',
+  codexCliModel: 'gpt-6.3-astra',
+  agyCliModel: 'gemini-4-neon',
+  claudeCliModel: 'claude-sonnet',
   cliWorkingDir: '',
   sshServers: [],
   collapsedSpaces: {},
@@ -148,6 +151,23 @@ function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
 }
 
+export function normalizeSubModelId(
+  provider: LLMProvider,
+  rawModelId?: string,
+  availableModels?: string[]
+): string {
+  if (provider === 'demo') return 'context-isolation-simulator';
+  const fallback =
+    (availableModels && availableModels.length > 0 ? availableModels[0] : undefined) ??
+    PROVIDER_MODELS[provider].models[0];
+  const trimmed = rawModelId?.trim();
+  if (!trimmed || trimmed === 'default') return fallback;
+  if (provider === 'claude-cli' && /^(sonnet|opus|haiku|fable)$/i.test(trimmed)) {
+    return `claude-${trimmed.toLowerCase()}`;
+  }
+  return trimmed;
+}
+
 function resolveLockedWorkspaceProvider(
   ws: Workspace | undefined,
   wsTurns: Turn[],
@@ -156,6 +176,71 @@ function resolveLockedWorkspaceProvider(
   if (ws?.defaultProvider) return ws.defaultProvider;
   const firstTurn = wsTurns.find((t) => t.kind !== 'merge') ?? wsTurns[0];
   return firstTurn?.provider ?? fallbackProvider;
+}
+
+export function resolveThreadTarget(
+  thread: ThreadNode | undefined,
+  ws: Workspace | undefined,
+  wsTurns: Turn[],
+  settings: ProviderSettings
+): {
+  sshHost: string | null;
+  workingDir: string | undefined;
+  provider: LLMProvider;
+  modelId: string;
+  effort: string;
+  agentLabel: string;
+} {
+  const sshHost =
+    thread?.sshHost !== undefined
+      ? thread.sshHost?.trim() || null
+      : ws?.sshHost?.trim() || null;
+  const workingDir =
+    thread?.workingDir?.trim() ||
+    ws?.workingDir?.trim() ||
+    (!sshHost ? settings.cliWorkingDir.trim() || undefined : undefined);
+  const provider =
+    thread?.agentProvider ??
+    resolveLockedWorkspaceProvider(ws, wsTurns, settings.activeProvider);
+  const savedSettingModel =
+    provider === 'openai'
+      ? settings.openaiModel
+      : provider === 'anthropic'
+      ? settings.anthropicModel
+      : provider === 'gemini'
+      ? settings.geminiModel
+      : provider === 'codex-cli'
+      ? settings.codexCliModel
+      : provider === 'agy-cli'
+      ? settings.agyCliModel
+      : provider === 'claude-cli'
+      ? settings.claudeCliModel
+      : 'context-isolation-simulator';
+  const rawModel =
+    thread?.agentModelId ||
+    (ws?.defaultProvider === provider ? ws?.defaultModelId : undefined) ||
+    savedSettingModel;
+  const modelId = normalizeSubModelId(provider, rawModel);
+  const effort =
+    thread?.agentEffort || ws?.defaultEffort || settings.reasoningEffort || 'default';
+  const baseLabel = PROVIDER_MODELS[provider].label;
+  const agentLabel = isCLIProvider(provider)
+    ? `${baseLabel} @ ${sshHost || 'This computer'}`
+    : baseLabel;
+  return { sshHost, workingDir, provider, modelId, effort, agentLabel };
+}
+
+export function getRootAncestorId(threadId: string, threads: ThreadNode[]): string {
+  const byId = new Map(threads.map((t) => [t.id, t]));
+  let cur = byId.get(threadId);
+  const seen = new Set<string>();
+  while (cur && cur.parentThreadId && !seen.has(cur.id)) {
+    seen.add(cur.id);
+    const parent = byId.get(cur.parentThreadId);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur?.id ?? threadId;
 }
 
 const ACCENTS: Array<ThreadNode['colorAccent']> = ['emerald', 'indigo', 'amber', 'cyan', 'rose'];
@@ -200,6 +285,7 @@ function pushNavSnapshot(
 
 interface AppState {
   initialized: boolean;
+  projects: Project[];
   workspaces: Workspace[];
   workspaceMeta: Record<string, WorkspaceSummaryMeta>;
   activeWorkspaceId: string | null;
@@ -216,12 +302,15 @@ interface AppState {
   navIndex: number;
   isSearchOpen: boolean;
 
-  // Squash Merge Modal target child thread ID
+  // Squash Merge Modal source & optional target thread ID
   mergeModalThreadId: string | null;
+  mergeModalTargetThreadId: string | null;
   // Rename Branch Modal target thread ID
   renameBranchModalThreadId: string | null;
   isNewChatModalOpen: boolean;
   newChatPresetSshHost: string | null;
+  newChatPresetProjectId: string | null;
+  projectModalState: { mode: 'create' } | { mode: 'edit'; projectId: string } | null;
   isAddSpaceModalOpen: boolean;
   cliLoginModalTarget: { provider: CLIProvider; sshHost: string | null } | null;
 
@@ -252,6 +341,7 @@ interface AppState {
     title?: string,
     initialPrompt?: string,
     opts?: {
+      projectId?: string | null;
       sshHost?: string | null;
       workingDir?: string;
       provider?: LLMProvider;
@@ -262,12 +352,22 @@ interface AppState {
   selectWorkspace: (workspaceId: string) => Promise<void>;
   renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
   updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string) => Promise<void>;
-  updateWorkspaceModel: (workspaceId: string, modelId: string) => Promise<void>;
-  updateWorkspaceEffort: (workspaceId: string, effort: string) => Promise<void>;
+  updateWorkspaceModel: (workspaceId: string, modelId: string, threadId?: string | null) => Promise<void>;
+  updateWorkspaceEffort: (workspaceId: string, effort: string, threadId?: string | null) => Promise<void>;
   deleteWorkspace: (workspaceId: string) => Promise<void>;
 
-  openNewChatModal: (presetSshHost?: string | null) => void;
+  openNewChatModal: (presetSshHost?: string | null, presetProjectId?: string | null) => void;
   closeNewChatModal: () => void;
+  openCreateProjectModal: () => void;
+  openEditProjectModal: (projectId: string) => void;
+  closeProjectModal: () => void;
+  createProject: (name: string, agents: Omit<ProjectAgentMember, 'id'>[]) => Promise<string>;
+  updateProject: (
+    projectId: string,
+    patch: { name?: string; agents?: ProjectAgentMember[] }
+  ) => Promise<void>;
+  toggleProjectCollapsed: (projectId: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<void>;
   setAddSpaceModalOpen: (open: boolean) => void;
   toggleSpaceCollapsed: (spaceKey: string) => void;
   openCLILoginModal: (provider: CLIProvider, sshHost?: string | null) => void;
@@ -283,7 +383,7 @@ interface AppState {
   setActiveThreadId: (threadId: string | null, turnId?: string | null) => void;
   setSplitThreadId: (threadId: string | null) => void;
   setHoveredThreadId: (threadId: string | null) => void;
-  setMergeModalThreadId: (threadId: string | null) => void;
+  setMergeModalThreadId: (threadId: string | null, targetThreadId?: string | null) => void;
   setRenameBranchModalThreadId: (threadId: string | null) => void;
 
   setSettingsOpen: (open: boolean) => void;
@@ -325,8 +425,10 @@ interface AppState {
   ) => Promise<void>;
   commitSquashMerge: (opts: {
     childThreadId: string;
+    targetThreadId?: string | null;
     summaryText: string;
     draftSources: string[];
+    followUpPrompt?: string;
     navigateToParent?: boolean;
   }) => Promise<void>;
 
@@ -347,6 +449,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => ({
   initialized: false,
+  projects: [],
   workspaces: [],
   workspaceMeta: {},
   activeWorkspaceId: null,
@@ -362,9 +465,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   navIndex: -1,
   isSearchOpen: false,
   mergeModalThreadId: null,
+  mergeModalTargetThreadId: null,
   renameBranchModalThreadId: null,
   isNewChatModalOpen: false,
   newChatPresetSshHost: null,
+  newChatPresetProjectId: null,
+  projectModalState: null,
   isAddSpaceModalOpen: false,
   cliLoginModalTarget: null,
 
@@ -384,12 +490,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   getActiveModelId: (providerOverride) => {
     const s = get().settings;
     const p = providerOverride ?? s.activeProvider;
-    if (p === 'openai') return s.openaiModel || 'gpt-4.1-mini';
-    if (p === 'anthropic') return s.anthropicModel || 'claude-sonnet-4-20250514';
-    if (p === 'gemini') return s.geminiModel || 'gemini-2.5-flash';
-    if (p === 'codex-cli') return s.codexCliModel || 'default';
-    if (p === 'agy-cli') return s.agyCliModel || 'default';
-    if (p === 'claude-cli') return s.claudeCliModel || 'default';
+    const avail = get().providerModels[p];
+    if (p === 'openai') return normalizeSubModelId(p, s.openaiModel, avail);
+    if (p === 'anthropic') return normalizeSubModelId(p, s.anthropicModel, avail);
+    if (p === 'gemini') return normalizeSubModelId(p, s.geminiModel, avail);
+    if (p === 'codex-cli') return normalizeSubModelId(p, s.codexCliModel, avail);
+    if (p === 'agy-cli') return normalizeSubModelId(p, s.agyCliModel, avail);
+    if (p === 'claude-cli') return normalizeSubModelId(p, s.claudeCliModel, avail);
     return 'context-isolation-simulator';
   },
 
@@ -421,6 +528,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
+    const rawProjects = await db.projects.orderBy('updatedAt').reverse().toArray();
+    const projects = rawProjects
+      .map((p) => ({
+        ...p,
+        agents: Array.isArray(p.agents) ? p.agents : [],
+      }))
+      .filter((p) => p.agents.length > 0);
     await get().refreshWorkspaceMeta();
 
     const firstId = workspaces[0]?.id ?? null;
@@ -447,10 +561,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           turns,
           get().settings.activeProvider
         );
-        const lockedModel =
-          turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked);
+        const lockedModel = normalizeSubModelId(
+          locked,
+          turns.find((t) => t.kind !== 'merge')?.modelId ?? get().getActiveModelId(locked)
+        );
         firstWs.defaultProvider = locked;
-        firstWs.defaultModelId = firstWs.defaultModelId || lockedModel;
+        firstWs.defaultModelId = normalizeSubModelId(locked, firstWs.defaultModelId || lockedModel);
         void db.workspaces.update(firstWs.id, {
           defaultProvider: locked,
           defaultModelId: firstWs.defaultModelId,
@@ -458,6 +574,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       set({
         initialized: true,
+        projects,
         workspaces,
         activeWorkspaceId: firstId,
         threads: laidOutThreads,
@@ -468,7 +585,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         navIndex: 0,
       });
       } else {
-        set({ initialized: true, workspaces: [] });
+        set({ initialized: true, projects, workspaces: [] });
       }
       void get().refreshAvailableModels(false);
       void get().detectLocalCLIs();
@@ -480,44 +597,67 @@ export const useAppStore = create<AppState>((set, get) => ({
   createWorkspace: async (title, initialPrompt, opts) => {
     const now = Date.now();
     const trimmedPrompt = initialPrompt?.trim() ?? '';
+    const linkedProject = opts?.projectId
+      ? get().projects.find((p) => p.id === opts.projectId)
+      : undefined;
+
     const finalTitle =
       title?.trim() ||
-      (trimmedPrompt ? summarizeTitle(trimmedPrompt) : `New Chat ${get().workspaces.length + 1}`);
+      (trimmedPrompt
+        ? summarizeTitle(trimmedPrompt)
+        : linkedProject
+        ? `${linkedProject.name} ${
+            get().workspaces.filter((w) => w.projectId === linkedProject.id).length + 1
+          }`
+        : `New Chat ${get().workspaces.length + 1}`);
 
-    const resolvedSshHost = opts?.sshHost?.trim() || null;
+    const primaryProjectAgent = linkedProject?.agents[0];
+    const resolvedSshHost =
+      opts?.sshHost !== undefined
+        ? opts.sshHost?.trim() || null
+        : primaryProjectAgent?.sshHost ?? null;
     const resolvedWorkingDir =
       opts?.workingDir !== undefined
         ? opts.workingDir.trim() || undefined
-        : !resolvedSshHost && get().settings.cliWorkingDir.trim()
-        ? get().settings.cliWorkingDir.trim()
-        : undefined;
+        : primaryProjectAgent?.workingDir?.trim() ||
+          (!resolvedSshHost && get().settings.cliWorkingDir.trim()
+            ? get().settings.cliWorkingDir.trim()
+            : undefined);
 
-    const chosenProvider = opts?.provider ?? get().settings.activeProvider;
-    const chosenModelId = opts?.modelId ?? get().getActiveModelId(chosenProvider);
-    const chosenEffort = opts?.effort ?? get().settings.reasoningEffort ?? 'default';
+    const chosenProvider =
+      opts?.provider ?? primaryProjectAgent?.provider ?? get().settings.activeProvider;
+    const chosenModelId = normalizeSubModelId(
+      chosenProvider,
+      opts?.modelId ?? primaryProjectAgent?.modelId ?? get().getActiveModelId(chosenProvider)
+    );
+    const chosenEffort =
+      opts?.effort ??
+      primaryProjectAgent?.effort ??
+      get().settings.reasoningEffort ??
+      'default';
 
     const spaceKey = resolvedSshHost || '__local__';
     const nextCollapsed = {
       ...(get().settings.collapsedSpaces ?? {}),
-      [spaceKey]: false,
+      ...(linkedProject ? {} : { [spaceKey]: false }),
     };
 
     const settingsPatch: Partial<ProviderSettings> = {
       collapsedSpaces: nextCollapsed,
       reasoningEffort: chosenEffort,
     };
-    if (!resolvedSshHost && resolvedWorkingDir) {
+    if (!linkedProject && !resolvedSshHost && resolvedWorkingDir) {
       settingsPatch.cliWorkingDir = resolvedWorkingDir;
     }
     if (opts?.provider) {
       settingsPatch.activeProvider = opts.provider;
-      if (opts.modelId) {
-        if (opts.provider === 'openai') settingsPatch.openaiModel = opts.modelId;
-        else if (opts.provider === 'anthropic') settingsPatch.anthropicModel = opts.modelId;
-        else if (opts.provider === 'gemini') settingsPatch.geminiModel = opts.modelId;
-        else if (opts.provider === 'codex-cli') settingsPatch.codexCliModel = opts.modelId;
-        else if (opts.provider === 'agy-cli') settingsPatch.agyCliModel = opts.modelId;
-        else if (opts.provider === 'claude-cli') settingsPatch.claudeCliModel = opts.modelId;
+      if (chosenModelId) {
+        if (opts.provider === 'openai') settingsPatch.openaiModel = chosenModelId;
+        else if (opts.provider === 'anthropic') settingsPatch.anthropicModel = chosenModelId;
+        else if (opts.provider === 'gemini') settingsPatch.geminiModel = chosenModelId;
+        else if (opts.provider === 'codex-cli') settingsPatch.codexCliModel = chosenModelId;
+        else if (opts.provider === 'agy-cli') settingsPatch.agyCliModel = chosenModelId;
+        else if (opts.provider === 'claude-cli') settingsPatch.claudeCliModel = chosenModelId;
       }
     }
     get().updateSettings(settingsPatch);
@@ -525,6 +665,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const ws: Workspace = {
       id: uid('ws'),
       title: finalTitle,
+      projectId: linkedProject?.id ?? null,
       sshHost: resolvedSshHost,
       workingDir: resolvedWorkingDir,
       defaultProvider: chosenProvider,
@@ -534,41 +675,80 @@ export const useAppStore = create<AppState>((set, get) => ({
       updatedAt: now,
     };
 
-    const rootThread: ThreadNode = {
-      id: uid('th'),
-      workspaceId: ws.id,
-      title: finalTitle,
-      parentThreadId: null,
-      forkFromTurnId: null,
-      colorAccent: 'emerald',
-      position: { x: 310, y: 56 },
-      hasManualPosition: false,
-      createdAt: now,
-      updatedAt: now,
-    };
+    const initialThreads: ThreadNode[] =
+      linkedProject && linkedProject.agents.length > 0
+        ? linkedProject.agents.map((member, idx) => ({
+            id: uid('th'),
+            workspaceId: ws.id,
+            title: `${PROVIDER_MODELS[member.provider].label} (${
+              member.sshHost || 'This computer'
+            })`,
+            parentThreadId: null,
+            forkFromTurnId: null,
+            colorAccent: ACCENTS[idx % ACCENTS.length],
+            position: { x: 100 + idx * 420, y: 56 },
+            hasManualPosition: false,
+            sshHost: member.sshHost,
+            workingDir: member.workingDir,
+            agentProvider: member.provider,
+            agentModelId: normalizeSubModelId(member.provider, member.modelId),
+            agentEffort: member.effort || 'default',
+            createdAt: now + idx,
+            updatedAt: now + idx,
+          }))
+        : [
+            {
+              id: uid('th'),
+              workspaceId: ws.id,
+              title: finalTitle,
+              parentThreadId: null,
+              forkFromTurnId: null,
+              colorAccent: 'emerald',
+              position: { x: 310, y: 56 },
+              hasManualPosition: false,
+              sshHost: resolvedSshHost,
+              workingDir: resolvedWorkingDir,
+              agentProvider: chosenProvider,
+              agentModelId: chosenModelId,
+              agentEffort: chosenEffort,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ];
 
-    await db.transaction('rw', db.workspaces, db.threads, async () => {
+    await db.transaction('rw', db.projects, db.workspaces, db.threads, async () => {
       await db.workspaces.add(ws);
-      await db.threads.add(rootThread);
+      await db.threads.bulkAdd(initialThreads);
+      if (linkedProject) {
+        await db.projects.update(linkedProject.id, { collapsed: false, updatedAt: now });
+      }
     });
 
+    const primaryRoot = initialThreads[0];
     const nextViewMode: ViewMode = trimmedPrompt ? 'focus' : 'canvas';
     set((state) => ({
+      projects: linkedProject
+        ? state.projects.map((p) =>
+            p.id === linkedProject.id ? { ...p, collapsed: false, updatedAt: now } : p
+          )
+        : state.projects,
       workspaces: [ws, ...state.workspaces],
       activeWorkspaceId: ws.id,
       mergeModalThreadId: null,
+      mergeModalTargetThreadId: null,
       isNewChatModalOpen: false,
       newChatPresetSshHost: null,
-      threads: [rootThread],
+      newChatPresetProjectId: null,
+      threads: initialThreads,
       turns: [],
-      activeThreadId: rootThread.id,
+      activeThreadId: primaryRoot.id,
       focusedTurnId: null,
       splitThreadId: null,
       viewMode: nextViewMode,
       ...pushNavSnapshot(state, {
         workspaceId: ws.id,
         viewMode: nextViewMode,
-        activeThreadId: rootThread.id,
+        activeThreadId: primaryRoot.id,
         focusedTurnId: null,
       }),
     }));
@@ -576,7 +756,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().refreshWorkspaceMeta();
 
     if (trimmedPrompt) {
-      await get().sendPromptInThread(rootThread.id, trimmedPrompt);
+      await get().sendPromptInThread(primaryRoot.id, trimmedPrompt);
     }
 
     return ws.id;
@@ -698,33 +878,78 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
   },
 
-  updateWorkspaceModel: async (workspaceId, modelId) => {
+  updateWorkspaceModel: async (workspaceId, modelId, threadId = null) => {
     const ws = get().workspaces.find((w) => w.id === workspaceId);
-    const provider = ws?.defaultProvider ?? get().settings.activeProvider;
-    await db.workspaces.update(workspaceId, {
-      defaultProvider: provider,
-      defaultModelId: modelId,
-    });
-    set((state) => ({
-      workspaces: state.workspaces.map((w) =>
-        w.id === workspaceId
-          ? { ...w, defaultProvider: provider, defaultModelId: modelId }
-          : w
-      ),
-    }));
+    const targetThreadId = threadId ?? get().activeThreadId;
+    const thread = targetThreadId ? get().threads.find((t) => t.id === targetThreadId) : undefined;
+    const provider =
+      thread?.agentProvider ?? ws?.defaultProvider ?? get().settings.activeProvider;
+    const cleanModel = normalizeSubModelId(provider, modelId);
+
+    if (thread) {
+      const rootId = getRootAncestorId(thread.id, get().threads);
+      const zoneThreadIds = get()
+        .threads.filter((t) => getRootAncestorId(t.id, get().threads) === rootId)
+        .map((t) => t.id);
+      await Promise.all(
+        zoneThreadIds.map((tid) =>
+          db.threads.update(tid, { agentProvider: provider, agentModelId: cleanModel })
+        )
+      );
+      set((state) => ({
+        threads: state.threads.map((t) =>
+          zoneThreadIds.includes(t.id)
+            ? { ...t, agentProvider: provider, agentModelId: cleanModel }
+            : t
+        ),
+      }));
+    }
+
+    if (!ws?.projectId || ws.defaultProvider === provider) {
+      await db.workspaces.update(workspaceId, {
+        defaultProvider: ws?.defaultProvider ?? provider,
+        defaultModelId: cleanModel,
+      });
+      set((state) => ({
+        workspaces: state.workspaces.map((w) =>
+          w.id === workspaceId
+            ? {
+                ...w,
+                defaultProvider: w.defaultProvider ?? provider,
+                defaultModelId: cleanModel,
+              }
+            : w
+        ),
+      }));
+    }
+
     const patch: Partial<ProviderSettings> = {};
-    if (provider === 'openai') patch.openaiModel = modelId;
-    else if (provider === 'anthropic') patch.anthropicModel = modelId;
-    else if (provider === 'gemini') patch.geminiModel = modelId;
-    else if (provider === 'codex-cli') patch.codexCliModel = modelId;
-    else if (provider === 'agy-cli') patch.agyCliModel = modelId;
-    else if (provider === 'claude-cli') patch.claudeCliModel = modelId;
+    if (provider === 'openai') patch.openaiModel = cleanModel;
+    else if (provider === 'anthropic') patch.anthropicModel = cleanModel;
+    else if (provider === 'gemini') patch.geminiModel = cleanModel;
+    else if (provider === 'codex-cli') patch.codexCliModel = cleanModel;
+    else if (provider === 'agy-cli') patch.agyCliModel = cleanModel;
+    else if (provider === 'claude-cli') patch.claudeCliModel = cleanModel;
     if (Object.keys(patch).length > 0) {
       get().updateSettings(patch);
     }
   },
 
-  updateWorkspaceEffort: async (workspaceId, effort) => {
+  updateWorkspaceEffort: async (workspaceId, effort, threadId = null) => {
+    const targetThreadId = threadId ?? get().activeThreadId;
+    const thread = targetThreadId ? get().threads.find((t) => t.id === targetThreadId) : undefined;
+    if (thread) {
+      const rootId = getRootAncestorId(thread.id, get().threads);
+      const zoneThreadIds = get()
+        .threads.filter((t) => getRootAncestorId(t.id, get().threads) === rootId)
+        .map((t) => t.id);
+      await Promise.all(zoneThreadIds.map((tid) => db.threads.update(tid, { agentEffort: effort })));
+      set((state) => ({
+        threads: state.threads.map((t) =>
+          zoneThreadIds.includes(t.id) ? { ...t, agentEffort: effort } : t
+        ),
+      }));
+    }
     await db.workspaces.update(workspaceId, { defaultEffort: effort });
     set((state) => ({
       workspaces: state.workspaces.map((w) =>
@@ -801,12 +1026,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   setSplitThreadId: (threadId) => set({ splitThreadId: threadId }),
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
-  setMergeModalThreadId: (threadId) => set({ mergeModalThreadId: threadId }),
+  setMergeModalThreadId: (threadId, targetThreadId = null) =>
+    set({
+      mergeModalThreadId: threadId,
+      mergeModalTargetThreadId: threadId ? targetThreadId : null,
+    }),
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
-  openNewChatModal: (presetSshHost = null) => {
+  openNewChatModal: (presetSshHost = null, presetProjectId = null) => {
     const cleanHost = presetSshHost?.trim() || null;
-    set({ isNewChatModalOpen: true, newChatPresetSshHost: cleanHost });
+    set({
+      isNewChatModalOpen: true,
+      newChatPresetSshHost: cleanHost,
+      newChatPresetProjectId: presetProjectId,
+    });
     if (cleanHost) {
       if (!get().remoteCliStatus[cleanHost]) {
         void get().detectRemoteCLIsForHost(cleanHost);
@@ -815,7 +1048,105 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().detectLocalCLIs();
     }
   },
-  closeNewChatModal: () => set({ isNewChatModalOpen: false, newChatPresetSshHost: null }),
+  closeNewChatModal: () =>
+    set({
+      isNewChatModalOpen: false,
+      newChatPresetSshHost: null,
+      newChatPresetProjectId: null,
+    }),
+  openCreateProjectModal: () => set({ projectModalState: { mode: 'create' } }),
+  openEditProjectModal: (projectId) => set({ projectModalState: { mode: 'edit', projectId } }),
+  closeProjectModal: () => set({ projectModalState: null }),
+
+  createProject: async (name, agents) => {
+    const cleanName = name.trim() || 'Untitled Project';
+    const now = Date.now();
+    const members: ProjectAgentMember[] = agents.map((a) => ({
+      id: uid('pagent'),
+      sshHost: a.sshHost?.trim() || null,
+      workingDir: a.workingDir?.trim() || undefined,
+      provider: a.provider,
+      modelId: normalizeSubModelId(a.provider, a.modelId),
+      effort: a.effort || 'default',
+    }));
+    const project: Project = {
+      id: uid('proj'),
+      name: cleanName,
+      agents: members,
+      collapsed: false,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.projects.add(project);
+    set((state) => ({
+      projects: [project, ...state.projects],
+      projectModalState: null,
+    }));
+    await get().createWorkspace(`${cleanName} 1`, undefined, { projectId: project.id });
+    return project.id;
+  },
+
+  updateProject: async (projectId, patch) => {
+    const now = Date.now();
+    const cleanPatch: Partial<Project> = { updatedAt: now };
+    if (patch.name !== undefined) {
+      const trimmed = patch.name.trim();
+      if (trimmed) cleanPatch.name = trimmed;
+    }
+    if (patch.agents !== undefined && patch.agents.length > 0) {
+      cleanPatch.agents = patch.agents.map((a) => ({
+        ...a,
+        id: a.id || uid('pagent'),
+        sshHost: a.sshHost?.trim() || null,
+        workingDir: a.workingDir?.trim() || undefined,
+        modelId: normalizeSubModelId(a.provider, a.modelId),
+        effort: a.effort || 'default',
+      }));
+    }
+    await db.projects.update(projectId, cleanPatch);
+    set((state) => ({
+      projects: state.projects.map((p) => (p.id === projectId ? { ...p, ...cleanPatch } : p)),
+      projectModalState: null,
+    }));
+  },
+
+  toggleProjectCollapsed: async (projectId) => {
+    const proj = get().projects.find((p) => p.id === projectId);
+    if (!proj) return;
+    const collapsed = !proj.collapsed;
+    await db.projects.update(projectId, { collapsed });
+    set((state) => ({
+      projects: state.projects.map((p) => (p.id === projectId ? { ...p, collapsed } : p)),
+    }));
+  },
+
+  deleteProject: async (projectId) => {
+    const projectWsIds = get()
+      .workspaces.filter((w) => w.projectId === projectId)
+      .map((w) => w.id);
+    await db.transaction('rw', db.projects, db.workspaces, db.threads, db.turns, async () => {
+      await db.projects.delete(projectId);
+      for (const wsId of projectWsIds) {
+        await db.turns.where('workspaceId').equals(wsId).delete();
+        await db.threads.where('workspaceId').equals(wsId).delete();
+        await db.workspaces.delete(wsId);
+      }
+    });
+    const remaining = get().workspaces.filter((w) => w.projectId !== projectId);
+    set((state) => ({
+      projects: state.projects.filter((p) => p.id !== projectId),
+      workspaces: remaining,
+    }));
+    await get().refreshWorkspaceMeta();
+    const activeWsId = get().activeWorkspaceId;
+    if (activeWsId && projectWsIds.includes(activeWsId)) {
+      if (remaining.length > 0) {
+        await get().selectWorkspace(remaining[0].id);
+      } else {
+        await get().createWorkspace('New Chat');
+      }
+    }
+  },
   setAddSpaceModalOpen: (open) => set({ isAddSpaceModalOpen: open }),
   openCLILoginModal: (provider, sshHost = null) =>
     set({
@@ -1211,6 +1542,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       y: basePos.y + 330,
     };
 
+    const wsForFork = state.workspaces.find((w) => w.id === wsId);
+    const parentTarget = resolveThreadTarget(parentThread, wsForFork, state.turns, state.settings);
+
     const newThread: ThreadNode = {
       id: uid('th'),
       workspaceId: wsId,
@@ -1222,6 +1556,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       colorAccent: ACCENTS[(state.threads.length + 1) % ACCENTS.length],
       position: initialPos,
       hasManualPosition: false,
+      sshHost: parentTarget.sshHost,
+      workingDir: parentTarget.workingDir,
+      agentProvider: parentTarget.provider,
+      agentModelId: parentTarget.modelId,
+      agentEffort: parentTarget.effort,
       createdAt: now,
       updatedAt: now,
     };
@@ -1311,10 +1650,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
     }
 
-    // Parent thread has 0 eligible turns yet: create a clean child branch with forkFromTurnId = null
+    // Parent thread has 0 eligible turns yet: create a clean child branch within the same agent zone
     const siblings = state.threads.filter((t) => t.parentThreadId === parentThreadId);
     const now = Date.now();
     const basePos = parentThread.position ?? { x: 310, y: 56 };
+    const wsForHead = state.workspaces.find((w) => w.id === wsId);
+    const parentTarget = resolveThreadTarget(parentThread, wsForHead, state.turns, state.settings);
     const newThread: ThreadNode = {
       id: uid('th'),
       workspaceId: wsId,
@@ -1327,6 +1668,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         y: basePos.y + 330,
       },
       hasManualPosition: false,
+      sshHost: parentTarget.sshHost,
+      workingDir: parentTarget.workingDir,
+      agentProvider: parentTarget.provider,
+      agentModelId: parentTarget.modelId,
+      agentEffort: parentTarget.effort,
       createdAt: now,
       updatedAt: now,
     };
@@ -1384,29 +1730,43 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!report || report.ownTurns.length !== threadTurns.length) return contextChanged();
     const settings = get().settings;
     const wsObj = state.workspaces.find((w) => w.id === thread.workspaceId);
-    const provider = resolveLockedWorkspaceProvider(wsObj, state.turns, settings.activeProvider);
-    const modelId = wsObj?.defaultModelId || get().getActiveModelId(provider);
+    const threadTarget = resolveThreadTarget(thread, wsObj, state.turns, settings);
+    const provider = threadTarget.provider;
+    const modelId = threadTarget.modelId;
 
-    // 첫 질문이면 스레드(및 Root인 경우 좌측 대화 제목) 자동 요약 업데이트 대상 판별
+    const isMultiAgentProjectWs = Boolean(
+      wsObj?.projectId && state.threads.filter((t) => t.parentThreadId === null).length > 1
+    );
+
+    // 첫 질문이면 스레드(및 단일 에이전트 대화인 경우 좌측 대화 제목) 자동 요약 업데이트 대상 판별
     const isDefaultTitle =
       thread.title.startsWith('새 대화') ||
       thread.title.startsWith('New Chat') ||
       thread.title === 'Child branch' ||
       thread.title === 'main' ||
+      thread.title.includes('(') ||
       thread.title === '새 독립 스레드' ||
       thread.title === '하위 분기 스레드' ||
       thread.title === '메인 스레드';
 
     const shouldAutoSummarizeRoot =
-      threadTurns.length === 0 && thread.parentThreadId === null && isDefaultTitle;
+      !isMultiAgentProjectWs &&
+      threadTurns.length === 0 &&
+      thread.parentThreadId === null &&
+      isDefaultTitle;
     const initialWsTitleBeforeSend =
       get().workspaces.find((w) => w.id === thread.workspaceId)?.title ?? thread.title;
 
     if (threadTurns.length === 0 && isDefaultTitle) {
       if (!shouldAutoSummarizeRoot || provider === 'demo' || isCLIProvider(provider)) {
         const fallbackTitle = summarizeTitle(displayPrompt);
-        await get().renameThread(threadId, fallbackTitle);
-        if (thread.parentThreadId === null) {
+        await db.threads.update(threadId, { title: fallbackTitle });
+        set((prev) => ({
+          threads: prev.threads.map((t) =>
+            t.id === threadId ? { ...t, title: fallbackTitle } : t
+          ),
+        }));
+        if (!isMultiAgentProjectWs && thread.parentThreadId === null) {
           await get().renameWorkspace(thread.workspaceId, fallbackTitle);
         }
       }
@@ -1448,27 +1808,50 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     if (!await persistedContext(report, newTurn)) return contextChanged();
-    const activeEffort = wsObj?.defaultEffort || settings.reasoningEffort || 'default';
-    void db.threads.update(threadId, { updatedAt: now });
+    const activeEffort = threadTarget.effort;
+    void db.threads.update(threadId, {
+      updatedAt: now,
+      agentProvider: provider,
+      agentModelId: modelId,
+      agentEffort: activeEffort,
+    });
     void db.workspaces.update(thread.workspaceId, {
       updatedAt: now,
-      defaultProvider: provider,
-      defaultModelId: modelId,
-      defaultEffort: activeEffort,
+      ...(!isMultiAgentProjectWs
+        ? {
+            defaultProvider: provider,
+            defaultModelId: modelId,
+            defaultEffort: activeEffort,
+          }
+        : {}),
     });
 
     set((prev) => prev.activeWorkspaceId !== thread.workspaceId ? {} : ({
       turns: [...prev.turns, newTurn],
-      threads: prev.threads.map((t) => (t.id === threadId ? { ...t, updatedAt: now } : t)),
+      threads: prev.threads.map((t) =>
+        t.id === threadId
+          ? {
+              ...t,
+              updatedAt: now,
+              agentProvider: provider,
+              agentModelId: modelId,
+              agentEffort: activeEffort,
+            }
+          : t
+      ),
       workspaces: prev.workspaces
         .map((w) =>
           w.id === thread.workspaceId
             ? {
                 ...w,
                 updatedAt: now,
-                defaultProvider: provider,
-                defaultModelId: modelId,
-                defaultEffort: activeEffort,
+                ...(!isMultiAgentProjectWs
+                  ? {
+                      defaultProvider: provider,
+                      defaultModelId: modelId,
+                      defaultEffort: activeEffort,
+                    }
+                  : {}),
               }
             : w
         )
@@ -1483,26 +1866,37 @@ export const useAppStore = create<AppState>((set, get) => ({
     let lastDbFlush = 0;
     let capturedCliSessionId: string | null = null;
 
-    const activeWsForCwd = get().workspaces.find((w) => w.id === thread.workspaceId);
-    const effectiveSshHost = activeWsForCwd?.sshHost?.trim() || undefined;
-    const effectiveCliCwd =
-      activeWsForCwd?.workingDir?.trim() ||
-      (effectiveSshHost ? undefined : settings.cliWorkingDir.trim() || undefined);
+    const effectiveSshHost = threadTarget.sshHost ?? undefined;
+    const effectiveCliCwd = threadTarget.workingDir;
     const cliSessionKey = effectiveSshHost ? `${provider}@${effectiveSshHost}` : provider;
 
-    // Resolve native CLI resume/fork session while preserving GaziGUI's strict context isolation
+    // Resolve native CLI resume/fork session while injecting any newly merged cross-server summaries
     let cliResumeSessionId: string | undefined;
     let cliForkSessionId: string | undefined;
+    let pendingMergedBlocks: string[] | undefined;
     if (isCLIProvider(provider)) {
-      const lastEffectiveTurnId = report.effectiveTurns.at(-1)?.turn.id ?? null;
       const ownCliSession = thread.cliSessions?.[cliSessionKey];
-      if (
-        ownCliSession &&
-        report.totalMutedTurns === 0 &&
-        lastEffectiveTurnId &&
-        ownCliSession.lastTurnId === lastEffectiveTurnId
-      ) {
-        cliResumeSessionId = ownCliSession.sessionId;
+      if (ownCliSession && report.totalMutedTurns === 0) {
+        const lastIdx = report.effectiveTurns.findIndex(
+          (item) => item.turn.id === ownCliSession.lastTurnId
+        );
+        if (lastIdx >= 0) {
+          const trailingItems = report.effectiveTurns.slice(lastIdx + 1);
+          if (trailingItems.every((item) => item.turn.kind === 'merge')) {
+            cliResumeSessionId = ownCliSession.sessionId;
+            if (trailingItems.length > 0) {
+              pendingMergedBlocks = trailingItems.map(({ turn: mTurn }) => {
+                const fromTag = [
+                  mTurn.mergedFromBranchName || mTurn.mergedFromTitle || 'branch',
+                  mTurn.mergedFromAgentLabel ? `(${mTurn.mergedFromAgentLabel})` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ');
+                return `--- Merged from ${fromTag} ---\n${mTurn.assistantResponse}`;
+              });
+            }
+          }
+        }
       } else if (
         threadTurns.length === 0 &&
         thread.parentThreadId &&
@@ -1543,6 +1937,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               sshHost: effectiveSshHost,
               resumeSessionId: cliResumeSessionId,
               forkSessionId: cliForkSessionId,
+              pendingMergedBlocks,
               onSessionId: (sid) => {
                 capturedCliSessionId = sid;
               },
@@ -1623,11 +2018,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   generateMergeSummaryDraft: async (childThreadId, signal, onDelta) => {
     const state = get();
     const childThread = state.threads.find((t) => t.id === childThreadId);
-    if (!childThread) throw new Error('Child branch not found.');
+    if (!childThread) throw new Error('Source branch not found.');
 
     const report = state.buildContextReport(childThreadId);
     const childTurns = mergeInputs(report);
-    if (!report || !childThread.parentThreadId || !childTurns.length) {
+    if (!report || !childTurns.length) {
       throw new Error('No completed turns available to merge.');
     }
     if (!await persistedContext(report) ||
@@ -1636,30 +2031,47 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     signal.throwIfAborted();
     const wsForMerge = state.workspaces.find((w) => w.id === childThread.workspaceId);
-    const mergeProvider = resolveLockedWorkspaceProvider(
+    const sourceTarget = resolveThreadTarget(
+      childThread,
       wsForMerge,
       state.turns,
-      state.settings.activeProvider
+      state.settings
     );
-    const mergeModelId = wsForMerge?.defaultModelId || state.getActiveModelId(mergeProvider);
     await summarizeBranchForMerge({
       branchTurns: childTurns,
-      settings: { ...state.settings, activeProvider: mergeProvider },
-      modelId: mergeModelId,
+      settings: state.settings,
+      provider: sourceTarget.provider,
+      modelId: sourceTarget.modelId,
+      cliSession: isCLIProvider(sourceTarget.provider)
+        ? {
+            sshHost: sourceTarget.sshHost ?? undefined,
+            cwd: sourceTarget.workingDir,
+          }
+        : undefined,
       signal,
       onDelta,
     });
   },
 
-  commitSquashMerge: async ({ childThreadId, summaryText, draftSources, navigateToParent = true }) => {
+  commitSquashMerge: async ({
+    childThreadId,
+    targetThreadId,
+    summaryText,
+    draftSources,
+    followUpPrompt,
+    navigateToParent = true,
+  }) => {
     const trimmed = summaryText.trim();
     if (!trimmed) return;
 
     const state = get();
     const childThread = state.threads.find((t) => t.id === childThreadId);
-    if (!childThread || !childThread.parentThreadId) return;
+    if (!childThread) return;
 
-    const parentThread = state.threads.find((t) => t.id === childThread.parentThreadId);
+    const destId = targetThreadId ?? childThread.parentThreadId;
+    if (!destId || destId === childThread.id) return;
+
+    const parentThread = state.threads.find((t) => t.id === destId);
     if (!parentThread) return;
 
     const childTurns = mergeInputs(state.buildContextReport(childThreadId));
@@ -1678,6 +2090,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const childBranchName = childIdent?.name ?? 'branch';
     const childBranchColor = childIdent?.color ?? '#9b7bf7';
 
+    const wsObj = state.workspaces.find((w) => w.id === parentThread.workspaceId);
+    const sourceTarget = resolveThreadTarget(childThread, wsObj, state.turns, state.settings);
+    const destTarget = resolveThreadTarget(parentThread, wsObj, state.turns, state.settings);
+    const isSameZoneDirectParent = childThread.parentThreadId === parentThread.id;
+
     const now = Date.now();
     const mergeTurn: Turn = {
       id: uid('turn'),
@@ -1691,44 +2108,47 @@ export const useAppStore = create<AppState>((set, get) => ({
       mergedFromTitle: childThread.title,
       mergedFromBranchName: childBranchName,
       mergedFromBranchColor: childBranchColor,
-      userPrompt: `[Squash Merge] Key conclusions from "${childThread.title}"`,
+      mergedFromAgentLabel: sourceTarget.agentLabel,
+      userPrompt: `[Squash Merge] Key conclusions from "${childBranchName}" (${sourceTarget.agentLabel})`,
       assistantResponse: trimmed,
       status: 'done',
-      provider:
-        state.workspaces.find((w) => w.id === parentThread.workspaceId)?.defaultProvider ??
-        state.settings.activeProvider,
-      modelId:
-        state.workspaces.find((w) => w.id === parentThread.workspaceId)?.defaultModelId ??
-        state.getActiveModelId(),
+      provider: destTarget.provider,
+      modelId: destTarget.modelId,
       createdAt: now,
     };
 
     if (!await persistedContext(parent, mergeTurn)) return contextChanged();
     await db.threads.update(parentThread.id, { updatedAt: now });
-    // 결론 병합이 끝난 하위 브랜치는 캔버스 가로 폭 절약을 위해 자동으로 접어둠 (언제든 배지 클릭으로 다시 펼칠 수 있음)
-    await db.threads.update(childThread.id, { collapsedOnCanvas: true });
+    if (isSameZoneDirectParent) {
+      await db.threads.update(childThread.id, { collapsedOnCanvas: true });
+    }
     await db.workspaces.update(parentThread.workspaceId, { updatedAt: now });
 
     if (get().activeWorkspaceId !== parentThread.workspaceId) return;
+    const nextMode: ViewMode =
+      followUpPrompt !== undefined ? 'focus' : get().viewMode;
+
     set((prev) => ({
       turns: [...prev.turns, mergeTurn],
       threads: prev.threads.map((t) =>
         t.id === parentThread.id
           ? { ...t, updatedAt: now }
-          : t.id === childThread.id
+          : isSameZoneDirectParent && t.id === childThread.id
           ? { ...t, collapsedOnCanvas: true }
           : t
       ),
       mergeModalThreadId: null,
+      mergeModalTargetThreadId: null,
       ...(navigateToParent
         ? {
+            viewMode: nextMode,
             activeThreadId: parentThread.id,
             focusedTurnId: mergeTurn.id,
             splitThreadId:
               prev.splitThreadId === childThread.id ? null : prev.splitThreadId,
             ...pushNavSnapshot(prev, {
               workspaceId: parentThread.workspaceId,
-              viewMode: prev.viewMode,
+              viewMode: nextMode,
               activeThreadId: parentThread.id,
               focusedTurnId: mergeTurn.id,
             }),
@@ -1737,6 +2157,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
 
     void get().refreshWorkspaceMeta();
+
+    if (followUpPrompt !== undefined) {
+      const dispatchText =
+        followUpPrompt.trim() ||
+        `Review the merged conclusions from ${childBranchName} (${sourceTarget.agentLabel}) and continue based on them.`;
+      await get().sendPromptInThread(parentThread.id, dispatchText);
+    }
   },
 
   stopStreamingTurn: (turnId) => {
@@ -1810,7 +2237,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       ),
     }));
     if (thread && thread.parentThreadId === null) {
-      await get().renameWorkspace(thread.workspaceId, trimmed);
+      const rootCount = get().threads.filter((t) => t.parentThreadId === null).length;
+      if (rootCount <= 1) {
+        await get().renameWorkspace(thread.workspaceId, trimmed);
+      }
     }
   },
 
@@ -1866,8 +2296,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     const target = get().threads.find((t) => t.id === threadId);
     if (!target) return;
 
-    // Root 스레드를 삭제하려는 경우 워크스페이스 자체 삭제와 동일하게 처리
+    // Root 스레드를 삭제하려는 경우: 멀티 에이전트 Project 캔버스라면 개별 에이전트 레인 삭제 대신 전체 워크스페이스 삭제 방지
     if (target.parentThreadId === null) {
+      const rootCount = get().threads.filter((t) => t.parentThreadId === null).length;
+      if (rootCount > 1) return;
       await get().deleteWorkspace(target.workspaceId);
       return;
     }
@@ -1982,9 +2414,12 @@ export function summarizeTitle(text: string): string {
 async function migrateMultiRootWorkspaces(): Promise<void> {
   const workspaces = await db.workspaces.toArray();
   for (const ws of workspaces) {
+    if (ws.projectId) continue;
     const wsThreads = await db.threads.where('workspaceId').equals(ws.id).sortBy('createdAt');
     const roots = wsThreads.filter((t) => t.parentThreadId === null);
     if (roots.length <= 1) continue;
+    // Also skip if roots represent distinct multi-agent zones
+    if (roots.some((r) => Boolean(r.agentProvider))) continue;
 
     // 첫 번째 Root는 기존 워크스페이스에 유지
     const primaryRoot = roots[0];

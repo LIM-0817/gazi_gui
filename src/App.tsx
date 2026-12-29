@@ -8,6 +8,7 @@ import { SquashMergeModal } from './components/SquashMergeModal';
 import { RenameBranchModal } from './components/RenameBranchModal';
 import { SearchModal } from './components/SearchModal';
 import { NewChatModal } from './components/NewChatModal';
+import { ProjectModal } from './components/ProjectModal';
 import { AddSpaceModal } from './components/AddSpaceModal';
 import { CLILoginModal } from './components/CLILoginModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
@@ -22,6 +23,7 @@ export const App: React.FC = () => {
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
   const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
   const isNewChatModalOpen = useAppStore((s) => s.isNewChatModalOpen);
+  const projectModalState = useAppStore((s) => s.projectModalState);
   const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
   const cliLoginModalTarget = useAppStore((s) => s.cliLoginModalTarget);
   const themeMode = useAppStore((s) => s.settings.theme);
@@ -95,6 +97,7 @@ export const App: React.FC = () => {
         !mergeModalThreadId &&
         !renameBranchModalThreadId &&
         !isNewChatModalOpen &&
+        !projectModalState &&
         !isAddSpaceModalOpen &&
         !cliLoginModalTarget
       ) {
@@ -115,6 +118,7 @@ export const App: React.FC = () => {
     mergeModalThreadId,
     renameBranchModalThreadId,
     isNewChatModalOpen,
+    projectModalState,
     isAddSpaceModalOpen,
     cliLoginModalTarget,
     setViewMode,
@@ -147,6 +151,7 @@ export const App: React.FC = () => {
       <SearchModal />
       <SettingsModal />
       <NewChatModal />
+      <ProjectModal />
       <AddSpaceModal />
       <CLILoginModal />
       <SquashMergeModal key={mergeModalThreadId} />

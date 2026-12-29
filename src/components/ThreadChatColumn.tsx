@@ -19,7 +19,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import { isCLIProvider, PROVIDER_MODELS } from '../llm/streaming';
 import type { ThreadNode, Turn } from '../types';
 import { ChatComposer, type ComposerBranchOption } from './ChatComposer';
@@ -43,6 +43,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const threads = useAppStore((s) => s.threads);
   const turns = useAppStore((s) => s.turns);
   const workspaces = useAppStore((s) => s.workspaces);
+  const settings = useAppStore((s) => s.settings);
   const focusedTurnId = useAppStore((s) => s.focusedTurnId);
   const isContextInspectorOpen = useAppStore(
     (s) => s.isContextInspectorOpen && Boolean(s.inspectSplit && s.splitThreadId) === isSplitPane
@@ -94,7 +95,12 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const { currentBranchName, currentBranchColor, branchMetaById, branchOptions } = useMemo(() => {
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
     const cur = identityMap.get(threadId);
-    const options: ComposerBranchOption[] = orderedThreads.map((t) => {
+    const currentZoneRootId = getRootAncestorId(threadId, threads);
+    // Keep branch dropdown strictly scoped to the current Agent's vertical zone
+    const sameZoneThreads = orderedThreads.filter(
+      (t) => getRootAncestorId(t.id, threads) === currentZoneRootId
+    );
+    const options: ComposerBranchOption[] = sameZoneThreads.map((t) => {
       const ident = identityMap.get(t.id);
       return {
         threadId: t.id,
@@ -192,7 +198,15 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     : null;
 
   const activeStreamingTurn = report.ownTurns.find((t) => t.status === 'streaming') ?? null;
-  const canMergeCurrentThread = parentThread !== null && report.ownTurns.length > 0;
+  const currentZoneRootId = getRootAncestorId(thread.id, threads);
+  const hasOtherAgentZones = threads.some(
+    (t) => t.parentThreadId === null && t.id !== currentZoneRootId
+  );
+  const hasCompletedOwnTurns = report.ownTurns.some(
+    (t) => t.status === 'done' && !t.excludedFromContext && Boolean(t.assistantResponse.trim())
+  );
+  const canMergeCurrentThread =
+    hasCompletedOwnTurns && (parentThread !== null || hasOtherAgentZones);
 
   const handleTurnRightClick = (e: React.MouseEvent, turn: Turn) => {
     e.preventDefault();
@@ -330,6 +344,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           <span className="inline-flex items-center gap-1.5 flex-wrap">
             <span>Merged:</span>
             {renderBranchLink(sourceBranchName, turn.mergedFromThreadId)}
+            {turn.mergedFromAgentLabel && (
+              <span className="text-[11px] font-normal text-muted">
+                ({turn.mergedFromAgentLabel})
+              </span>
+            )}
             <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             {renderBranchLink(targetBranchName, turn.threadId)}
           </span>
@@ -489,7 +508,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                         type="button"
                         onClick={() => {
                           const ws = workspaces.find((w) => w.id === thread.workspaceId);
-                          openCLILoginModal(turn.provider as 'codex-cli' | 'agy-cli' | 'claude-cli', ws?.sshHost ?? null);
+                          const target = resolveThreadTarget(thread, ws, turns, settings);
+                          openCLILoginModal(
+                            turn.provider as 'codex-cli' | 'agy-cli' | 'claude-cli',
+                            target.sshHost
+                          );
                         }}
                         className="px-3 py-1.5 rounded-pill bg-surface hover:bg-sage-surface border border-danger/35 text-xs font-semibold text-ink inline-flex items-center gap-1.5 shrink-0 transition-colors"
                       >
@@ -681,6 +704,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       <div className="px-4 sm:px-8 pb-6 pt-5 bg-surface shrink-0">
         <div className="max-w-2xl mx-auto">
           <ChatComposer
+            threadId={thread.id}
             placeholder="Ask anything"
             branchBadge={{
               name: currentBranchName,
@@ -768,7 +792,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             },
             {
               id: 'merge',
-              label: 'Squash merge to parent',
+              label: hasOtherAgentZones && !parentThread ? 'Squash merge to another agent' : 'Squash merge',
               disabled: !canMergeCurrentThread,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(thread.id),

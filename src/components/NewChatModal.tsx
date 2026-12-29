@@ -14,7 +14,7 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { useAppStore, normalizeSubModelId } from '../store/useAppStore';
 import {
   CLI_PROVIDERS,
   isCLIProvider,
@@ -76,13 +76,25 @@ export const NewChatModal: React.FC = () => {
   };
 
   const getSavedModelForProvider = (provider: LLMProvider): string => {
-    if (provider === 'codex-cli') return settings.codexCliModel || 'default';
-    if (provider === 'agy-cli') return settings.agyCliModel || 'default';
-    if (provider === 'claude-cli') return settings.claudeCliModel || 'default';
-    if (provider === 'openai') return settings.openaiModel || 'gpt-4.1-mini';
-    if (provider === 'anthropic') return settings.anthropicModel || 'claude-sonnet-4-20250514';
-    if (provider === 'gemini') return settings.geminiModel || 'gemini-2.5-flash';
-    return 'context-isolation-simulator';
+    const hostClis = selectedSshHost ? remoteCliStatus[selectedSshHost]?.clis : cliStatus;
+    const avail = isCLIProvider(provider)
+      ? hostClis?.[provider]?.models
+      : providerModels[provider];
+    const raw =
+      provider === 'codex-cli'
+        ? settings.codexCliModel
+        : provider === 'agy-cli'
+        ? settings.agyCliModel
+        : provider === 'claude-cli'
+        ? settings.claudeCliModel
+        : provider === 'openai'
+        ? settings.openaiModel
+        : provider === 'anthropic'
+        ? settings.anthropicModel
+        : provider === 'gemini'
+        ? settings.geminiModel
+        : 'context-isolation-simulator';
+    return normalizeSubModelId(provider, raw, avail);
   };
 
   useEffect(() => {
@@ -611,7 +623,7 @@ export const NewChatModal: React.FC = () => {
                 >
                   {availableModelsForSelected.map((m) => (
                     <option key={m} value={m}>
-                      {m === 'default' ? `${PROVIDER_MODELS[selectedProvider].label} (Default)` : m}
+                      {m}
                     </option>
                   ))}
                 </select>
