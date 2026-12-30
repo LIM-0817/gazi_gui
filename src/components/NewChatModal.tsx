@@ -26,6 +26,8 @@ export const NewChatModal: React.FC = () => {
   const isOpen = useAppStore((s) => s.isNewChatModalOpen);
   const presetSshHost = useAppStore((s) => s.newChatPresetSshHost);
   const isSpaceLocked = useAppStore((s) => s.newChatLockSpace);
+  const presetProjectId = useAppStore((s) => s.newChatPresetProjectId);
+  const projects = useAppStore((s) => s.projects);
   const workspaces = useAppStore((s) => s.workspaces);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const settings = useAppStore((s) => s.settings);
@@ -216,6 +218,7 @@ export const NewChatModal: React.FC = () => {
     const modelId = getSavedModelForProvider(provider, selectedSshHost);
 
     await createWorkspace(undefined, undefined, {
+      projectId: presetProjectId ?? undefined,
       sshHost: selectedSshHost,
       workingDir: workingDir.trim() || undefined,
       provider,
@@ -223,6 +226,9 @@ export const NewChatModal: React.FC = () => {
     });
   };
 
+  const targetProject = presetProjectId
+    ? projects.find((p) => p.id === presetProjectId) ?? null
+    : null;
   const lockedServerLabel = selectedSshHost || 'This computer';
 
   return (
@@ -238,7 +244,11 @@ export const NewChatModal: React.FC = () => {
           <div className="flex items-center gap-2 min-w-0">
             <Plus className="w-4 h-4 text-ink shrink-0" />
             <h2 className="text-sm font-semibold text-ink truncate">
-              {isSpaceLocked ? `New Chat @ ${lockedServerLabel}` : 'New Chat'}
+              {targetProject
+                ? `New Chat · ${targetProject.name}`
+                : isSpaceLocked
+                ? `New Chat @ ${lockedServerLabel}`
+                : 'New Chat'}
             </h2>
           </div>
           <button

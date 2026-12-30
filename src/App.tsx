@@ -9,6 +9,7 @@ import { RenameBranchModal } from './components/RenameBranchModal';
 import { SearchModal } from './components/SearchModal';
 import { NewChatModal } from './components/NewChatModal';
 import { ProjectModal } from './components/ProjectModal';
+import { SquadModal } from './components/SquadModal';
 import { AddSpaceModal } from './components/AddSpaceModal';
 import { CLILoginModal } from './components/CLILoginModal';
 import { ResumeSessionModal } from './components/ResumeSessionModal';
@@ -28,6 +29,7 @@ export const App: React.FC = () => {
   const renameBranchModalThreadId = useAppStore((s) => s.renameBranchModalThreadId);
   const isNewChatModalOpen = useAppStore((s) => s.isNewChatModalOpen);
   const projectModalState = useAppStore((s) => s.projectModalState);
+  const squadModalState = useAppStore((s) => s.squadModalState);
   const isAddSpaceModalOpen = useAppStore((s) => s.isAddSpaceModalOpen);
   const cliLoginModalTarget = useAppStore((s) => s.cliLoginModalTarget);
   const resumeModalTarget = useAppStore((s) => s.resumeModalTarget);
@@ -75,7 +77,7 @@ export const App: React.FC = () => {
 
       // Never switch the underlying agent while previewing, resuming or signing in.
       if (mergeModalThreadId || renameBranchModalThreadId || isNewChatModalOpen ||
-          projectModalState || isAddSpaceModalOpen || cliLoginModalTarget ||
+          projectModalState || squadModalState || isAddSpaceModalOpen || cliLoginModalTarget ||
           resumeModalTarget || deleteConfirmTarget) return;
 
       // ⌘K / Ctrl+K: Global Search
@@ -125,6 +127,7 @@ export const App: React.FC = () => {
     renameBranchModalThreadId,
     isNewChatModalOpen,
     projectModalState,
+    squadModalState,
     isAddSpaceModalOpen,
     cliLoginModalTarget,
     resumeModalTarget,
@@ -161,6 +164,7 @@ export const App: React.FC = () => {
       <SettingsModal />
       <NewChatModal />
       <ProjectModal />
+      <SquadModal />
       <AddSpaceModal />
       {cliLoginModalTarget && <CLILoginModal key={JSON.stringify(cliLoginModalTarget)} />}
       {resumeModalTarget && <ResumeSessionModal key={workspaceId} />}

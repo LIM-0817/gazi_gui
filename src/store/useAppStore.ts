@@ -560,6 +560,10 @@ interface AppState {
   newChatLockSpace: boolean;
   newChatPresetProjectId: string | null;
   projectModalState: { mode: 'create' } | { mode: 'edit'; projectId: string } | null;
+  squadModalState:
+    | { mode: 'create'; projectId: string | null }
+    | { mode: 'add-agent'; workspaceId: string }
+    | null;
   isAddSpaceModalOpen: boolean;
   cliLoginModalTarget: { provider: CLIProvider; sshHost: string | null } | null;
   resumeModalTarget: { threadId: string | null; initialQuery?: string } | null;
@@ -625,11 +629,24 @@ interface AppState {
   openCreateProjectModal: () => void;
   openEditProjectModal: (projectId: string) => void;
   closeProjectModal: () => void;
-  createProject: (name: string, agents: Omit<ProjectAgentMember, 'id'>[]) => Promise<string>;
+  openCreateSquadModal: (projectId?: string | null) => void;
+  openAddAgentToSquadModal: (workspaceId: string) => void;
+  closeSquadModal: () => void;
+  createProject: (name: string) => Promise<string>;
   updateProject: (
     projectId: string,
     patch: { name?: string; agents?: ProjectAgentMember[] }
   ) => Promise<void>;
+  createSquadWorkspace: (opts: {
+    title?: string;
+    projectId?: string | null;
+    agents: Omit<ProjectAgentMember, 'id'>[];
+  }) => Promise<string>;
+  addAgentToSquad: (
+    workspaceId: string,
+    member: Omit<ProjectAgentMember, 'id'>
+  ) => Promise<string | null>;
+  moveWorkspaceToProject: (workspaceId: string, projectId: string | null) => Promise<void>;
   toggleProjectCollapsed: (projectId: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
   setAddSpaceModalOpen: (open: boolean) => void;
@@ -761,6 +778,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   newChatLockSpace: false,
   newChatPresetProjectId: null,
   projectModalState: null,
+  squadModalState: null,
   isAddSpaceModalOpen: false,
   cliLoginModalTarget: null,
   resumeModalTarget: null,
@@ -879,12 +897,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
       const rawProjects = await db.projects.orderBy('updatedAt').reverse().toArray();
-      const projects = rawProjects
-        .map((p) => ({
-          ...p,
-          agents: Array.isArray(p.agents) ? p.agents : [],
-        }))
-        .filter((p) => p.agents.length > 0);
+      const projects = rawProjects.map((p) => ({
+        ...p,
+        agents: Array.isArray(p.agents) ? p.agents : [],
+      }));
       await get().refreshWorkspaceMeta();
 
       const firstId = workspaces[0]?.id ?? null;
@@ -959,36 +975,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       title?.trim() ||
       (trimmedPrompt
         ? summarizeTitle(trimmedPrompt)
-        : linkedProject
-        ? `${linkedProject.name} ${
-            get().workspaces.filter((w) => w.projectId === linkedProject.id).length + 1
-          }`
         : `New Chat ${get().workspaces.length + 1}`);
 
-    const primaryProjectAgent = linkedProject?.agents[0];
     const resolvedSshHost =
-      opts?.sshHost !== undefined
-        ? opts.sshHost?.trim() || null
-        : primaryProjectAgent?.sshHost ?? null;
+      opts?.sshHost !== undefined ? opts.sshHost?.trim() || null : null;
     const resolvedWorkingDir =
       opts?.workingDir !== undefined
         ? opts.workingDir.trim() || undefined
-        : primaryProjectAgent?.workingDir?.trim() ||
-          (!resolvedSshHost && get().settings.cliWorkingDir.trim()
-            ? get().settings.cliWorkingDir.trim()
-            : undefined);
+        : !resolvedSshHost && get().settings.cliWorkingDir.trim()
+        ? get().settings.cliWorkingDir.trim()
+        : undefined;
 
-    const chosenProvider =
-      opts?.provider ?? primaryProjectAgent?.provider ?? get().settings.activeProvider;
+    const chosenProvider = opts?.provider ?? get().settings.activeProvider;
     const chosenModelId = normalizeSubModelId(
       chosenProvider,
-      opts?.modelId ?? primaryProjectAgent?.modelId ?? get().getActiveModelId(chosenProvider)
+      opts?.modelId ?? get().getActiveModelId(chosenProvider)
     );
     const chosenEffort =
-      opts?.effort ??
-      primaryProjectAgent?.effort ??
-      get().settings.reasoningEffort ??
-      'default';
+      opts?.effort ?? get().settings.reasoningEffort ?? 'default';
 
     const spaceKey = resolvedSshHost || '__local__';
     const nextCollapsed = {
@@ -1000,7 +1004,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       collapsedSpaces: nextCollapsed,
       reasoningEffort: chosenEffort,
     };
-    if (!linkedProject && !resolvedSshHost && resolvedWorkingDir) {
+    if (!resolvedSshHost && resolvedWorkingDir) {
       settingsPatch.cliWorkingDir = resolvedWorkingDir;
     }
     if (opts?.provider) {
@@ -1019,6 +1023,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const ws: Workspace = {
       id: uid('ws'),
       title: finalTitle,
+      kind: 'chat',
       projectId: linkedProject?.id ?? null,
       sshHost: resolvedSshHost,
       workingDir: resolvedWorkingDir,
@@ -1029,46 +1034,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       updatedAt: now,
     };
 
-    const initialThreads: ThreadNode[] =
-      linkedProject && linkedProject.agents.length > 0
-        ? linkedProject.agents.map((member, idx) => ({
-            id: uid('th'),
-            workspaceId: ws.id,
-            title: `${PROVIDER_MODELS[member.provider].label} (${
-              member.sshHost || 'This computer'
-            })`,
-            parentThreadId: null,
-            forkFromTurnId: null,
-            colorAccent: ACCENTS[idx % ACCENTS.length],
-            position: { x: 100 + idx * 420, y: 56 },
-            hasManualPosition: false,
-            sshHost: member.sshHost,
-            workingDir: member.workingDir,
-            agentProvider: member.provider,
-            agentModelId: normalizeSubModelId(member.provider, member.modelId),
-            agentEffort: member.effort || 'default',
-            createdAt: now + idx,
-            updatedAt: now + idx,
-          }))
-        : [
-            {
-              id: uid('th'),
-              workspaceId: ws.id,
-              title: finalTitle,
-              parentThreadId: null,
-              forkFromTurnId: null,
-              colorAccent: 'emerald',
-              position: { x: 310, y: 56 },
-              hasManualPosition: false,
-              sshHost: resolvedSshHost,
-              workingDir: resolvedWorkingDir,
-              agentProvider: chosenProvider,
-              agentModelId: chosenModelId,
-              agentEffort: chosenEffort,
-              createdAt: now,
-              updatedAt: now,
-            },
-          ];
+    const initialThreads: ThreadNode[] = [
+      {
+        id: uid('th'),
+        workspaceId: ws.id,
+        title: finalTitle,
+        parentThreadId: null,
+        forkFromTurnId: null,
+        colorAccent: 'emerald',
+        position: { x: 310, y: 56 },
+        hasManualPosition: false,
+        sshHost: resolvedSshHost,
+        workingDir: resolvedWorkingDir,
+        agentProvider: chosenProvider,
+        agentModelId: chosenModelId,
+        agentEffort: chosenEffort,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
 
     await db.transaction('rw', db.projects, db.workspaces, db.threads, async () => {
       await db.workspaces.add(ws);
@@ -1694,22 +1678,19 @@ export const useAppStore = create<AppState>((set, get) => ({
   openCreateProjectModal: () => set({ projectModalState: { mode: 'create' } }),
   openEditProjectModal: (projectId) => set({ projectModalState: { mode: 'edit', projectId } }),
   closeProjectModal: () => set({ projectModalState: null }),
+  openCreateSquadModal: (projectId = null) =>
+    set({ squadModalState: { mode: 'create', projectId } }),
+  openAddAgentToSquadModal: (workspaceId) =>
+    set({ squadModalState: { mode: 'add-agent', workspaceId } }),
+  closeSquadModal: () => set({ squadModalState: null }),
 
-  createProject: async (name, agents) => {
+  createProject: async (name) => {
     const cleanName = name.trim() || 'Untitled Project';
     const now = Date.now();
-    const members: ProjectAgentMember[] = agents.map((a) => ({
-      id: uid('pagent'),
-      sshHost: a.sshHost?.trim() || null,
-      workingDir: a.workingDir?.trim() || undefined,
-      provider: a.provider,
-      modelId: normalizeSubModelId(a.provider, a.modelId),
-      effort: a.effort || 'default',
-    }));
     const project: Project = {
       id: uid('proj'),
       name: cleanName,
-      agents: members,
+      agents: [],
       collapsed: false,
       createdAt: now,
       updatedAt: now,
@@ -1719,7 +1700,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       projects: [project, ...state.projects],
       projectModalState: null,
     }));
-    await get().createWorkspace(`${cleanName} 1`, undefined, { projectId: project.id });
     return project.id;
   },
 
@@ -1730,7 +1710,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       const trimmed = patch.name.trim();
       if (trimmed) cleanPatch.name = trimmed;
     }
-    if (patch.agents !== undefined && patch.agents.length > 0) {
+    if (patch.agents !== undefined) {
       cleanPatch.agents = patch.agents.map((a) => ({
         ...a,
         id: a.id || uid('pagent'),
@@ -1744,6 +1724,229 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       projects: state.projects.map((p) => (p.id === projectId ? { ...p, ...cleanPatch } : p)),
       projectModalState: null,
+    }));
+  },
+
+  createSquadWorkspace: async ({ title, projectId = null, agents }) => {
+    const now = Date.now();
+    const linkedProject = projectId
+      ? get().projects.find((p) => p.id === projectId)
+      : undefined;
+    const normalizedAgents: ProjectAgentMember[] = agents.map((a) => ({
+      id: uid('pagent'),
+      sshHost: a.sshHost?.trim() || null,
+      workingDir: a.workingDir?.trim() || undefined,
+      provider: a.provider,
+      modelId: normalizeSubModelId(a.provider, a.modelId),
+      effort: a.effort || 'default',
+    }));
+    const primary = normalizedAgents[0];
+    const finalTitle =
+      title?.trim() ||
+      `New Squad ${get().workspaces.filter((w) => w.kind === 'squad').length + 1}`;
+
+    const ws: Workspace = {
+      id: uid('ws'),
+      title: finalTitle,
+      kind: 'squad',
+      projectId: linkedProject?.id ?? null,
+      sshHost: primary?.sshHost ?? null,
+      workingDir: primary?.workingDir,
+      defaultProvider: primary?.provider ?? get().settings.activeProvider,
+      defaultModelId: primary?.modelId ?? get().getActiveModelId(primary?.provider),
+      defaultEffort: primary?.effort ?? 'default',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const initialThreads: ThreadNode[] = normalizedAgents.map((member, idx) => ({
+      id: uid('th'),
+      workspaceId: ws.id,
+      title: `${PROVIDER_MODELS[member.provider].label} (${
+        member.sshHost || 'This computer'
+      })`,
+      parentThreadId: null,
+      forkFromTurnId: null,
+      colorAccent: ACCENTS[idx % ACCENTS.length],
+      position: { x: 100 + idx * 420, y: 56 },
+      hasManualPosition: false,
+      sshHost: member.sshHost,
+      workingDir: member.workingDir,
+      agentProvider: member.provider,
+      agentModelId: member.modelId,
+      agentEffort: member.effort || 'default',
+      createdAt: now + idx,
+      updatedAt: now + idx,
+    }));
+
+    await db.transaction('rw', db.projects, db.workspaces, db.threads, async () => {
+      await db.workspaces.add(ws);
+      await db.threads.bulkAdd(initialThreads);
+      if (linkedProject) {
+        await db.projects.update(linkedProject.id, { collapsed: false, updatedAt: now });
+      }
+    });
+
+    if (!linkedProject) {
+      const spaceKey = ws.sshHost || '__local__';
+      const nextCollapsed = {
+        ...(get().settings.collapsedSpaces ?? {}),
+        [spaceKey]: false,
+      };
+      get().updateSettings({ collapsedSpaces: nextCollapsed });
+    }
+
+    navigationRequest++;
+    const primaryRoot = initialThreads[0];
+    set((state) => {
+      const savedOutgoing = state.activeWorkspaceId
+        ? recordWorkspaceViewState(state.workspaceViewStates, {
+            workspaceId: state.activeWorkspaceId,
+            threads: state.threads,
+            viewMode: state.viewMode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+            splitThreadId: state.splitThreadId,
+          })
+        : state.workspaceViewStates;
+      const nextViewStates = recordWorkspaceViewState(savedOutgoing, {
+        workspaceId: ws.id,
+        threads: initialThreads,
+        viewMode: 'canvas',
+        activeThreadId: primaryRoot?.id ?? null,
+        focusedTurnId: null,
+        splitThreadId: null,
+      });
+      return {
+        workspaces: [ws, ...state.workspaces],
+        projects: linkedProject
+          ? state.projects.map((p) =>
+              p.id === linkedProject.id ? { ...p, collapsed: false, updatedAt: now } : p
+            )
+          : state.projects,
+        activeWorkspaceId: ws.id,
+        threads: initialThreads,
+        turns: [],
+        activeThreadId: primaryRoot?.id ?? null,
+        focusedTurnId: null,
+        splitThreadId: null,
+        viewMode: 'canvas',
+        workspaceViewStates: nextViewStates,
+        squadModalState: null,
+        canvasFocusZoneRequest: {
+          workspaceId: ws.id,
+          rootThreadId: '__ALL__',
+          nonce: Date.now(),
+        },
+        ...pushNavSnapshot(state, {
+          workspaceId: ws.id,
+          viewMode: 'canvas',
+          activeThreadId: primaryRoot?.id ?? null,
+          focusedTurnId: null,
+        }),
+      };
+    });
+    await get().refreshWorkspaceMeta();
+    return ws.id;
+  },
+
+  addAgentToSquad: async (workspaceId, member) => {
+    const ws = get().workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return null;
+    const now = Date.now();
+    const existingThreads = await db.threads.where('workspaceId').equals(workspaceId).toArray();
+    const existingRoots = existingThreads.filter((t) => t.parentThreadId === null);
+    const idx = existingRoots.length;
+    const cleanHost = member.sshHost?.trim() || null;
+    const cleanDir = member.workingDir?.trim() || undefined;
+    const cleanModel = normalizeSubModelId(member.provider, member.modelId);
+    const cleanEffort = member.effort || 'default';
+
+    const newRoot: ThreadNode = {
+      id: uid('th'),
+      workspaceId,
+      title: `${PROVIDER_MODELS[member.provider].label} (${cleanHost || 'This computer'})`,
+      parentThreadId: null,
+      forkFromTurnId: null,
+      colorAccent: ACCENTS[idx % ACCENTS.length],
+      position: { x: 100 + idx * 420, y: 56 },
+      hasManualPosition: false,
+      sshHost: cleanHost,
+      workingDir: cleanDir,
+      agentProvider: member.provider,
+      agentModelId: cleanModel,
+      agentEffort: cleanEffort,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    await db.transaction('rw', db.workspaces, db.threads, async () => {
+      await db.threads.add(newRoot);
+      await db.workspaces.update(workspaceId, { kind: 'squad', updatedAt: now });
+    });
+
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === workspaceId ? { ...w, kind: 'squad', updatedAt: now } : w
+      ),
+      threads:
+        state.activeWorkspaceId === workspaceId
+          ? [...state.threads, newRoot]
+          : state.threads,
+      activeThreadId:
+        state.activeWorkspaceId === workspaceId ? newRoot.id : state.activeThreadId,
+      squadModalState: null,
+      canvasFocusZoneRequest:
+        state.activeWorkspaceId === workspaceId
+          ? {
+              workspaceId,
+              rootThreadId: newRoot.id,
+              nonce: Date.now(),
+            }
+          : state.canvasFocusZoneRequest,
+    }));
+    await get().refreshWorkspaceMeta();
+    return newRoot.id;
+  },
+
+  moveWorkspaceToProject: async (workspaceId, projectId) => {
+    const ws = get().workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+    const targetProject = projectId
+      ? get().projects.find((p) => p.id === projectId) ?? null
+      : null;
+    const nextProjectId = targetProject ? targetProject.id : null;
+    if ((ws.projectId ?? null) === nextProjectId) return;
+
+    const now = Date.now();
+    await db.transaction('rw', db.projects, db.workspaces, async () => {
+      await db.workspaces.update(workspaceId, {
+        projectId: nextProjectId,
+        updatedAt: now,
+      });
+      if (targetProject) {
+        await db.projects.update(targetProject.id, { collapsed: false, updatedAt: now });
+      }
+    });
+
+    if (!targetProject) {
+      const spaceKey = ws.sshHost?.trim() || '__local__';
+      const nextCollapsed = {
+        ...(get().settings.collapsedSpaces ?? {}),
+        [spaceKey]: false,
+      };
+      get().updateSettings({ collapsedSpaces: nextCollapsed });
+    }
+
+    set((state) => ({
+      workspaces: state.workspaces.map((w) =>
+        w.id === workspaceId ? { ...w, projectId: nextProjectId, updatedAt: now } : w
+      ),
+      projects: targetProject
+        ? state.projects.map((p) =>
+            p.id === targetProject.id ? { ...p, collapsed: false, updatedAt: now } : p
+          )
+        : state.projects,
     }));
   },
 
@@ -3818,6 +4021,7 @@ async function seedStarterWorkspaces(): Promise<void> {
   const projWs: Workspace = {
     id: projWsId,
     title: 'DNA & Protein Study',
+    kind: 'squad',
     projectId: projId,
     sshHost: null,
     workingDir: '~/lab-notes',
@@ -3843,6 +4047,7 @@ async function seedStarterWorkspaces(): Promise<void> {
   const chatWs: Workspace = {
     id: chatWsId,
     title: 'Example: DNA Base Counter',
+    kind: 'chat',
     projectId: null,
     sshHost: null,
     workingDir: '~/bio-basics',

@@ -109,6 +109,7 @@ export const CanvasView: React.FC = () => {
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
+  const openAddAgentToSquadModal = useAppStore((s) => s.openAddAgentToSquadModal);
   const sendPromptInThread = useAppStore((s) => s.sendPromptInThread);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
@@ -1100,6 +1101,20 @@ export const CanvasView: React.FC = () => {
           size={1.1}
           color="var(--color-sage-hairline)"
         />
+        {(activeWs?.kind === 'squad' || isMultiAgentCanvas) && activeWorkspaceId && (
+          <Panel position="top-left" style={{ marginTop: 14, marginLeft: 14 }}>
+            <button
+              type="button"
+              onClick={() => openAddAgentToSquadModal(activeWorkspaceId)}
+              title="Add another server agent to this Squad"
+              aria-label="Add agent to squad"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-sage-hairline bg-surface/95 hover:bg-sage-surface text-xs font-medium text-ink shadow-xs transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5 text-ink-secondary" />
+              <span>Add Agent</span>
+            </button>
+          </Panel>
+        )}
         <Panel
           position="bottom-left"
           style={{ marginBottom: 103, marginLeft: 15 }}

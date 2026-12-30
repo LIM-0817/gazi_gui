@@ -36,6 +36,7 @@ export interface Project {
 export interface Workspace {
   id: string;
   title: string;
+  kind?: 'chat' | 'squad';
   projectId?: string | null;
   sshHost?: string | null;
   workingDir?: string;

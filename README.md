@@ -39,7 +39,7 @@ Terminal coding agents (**Codex CLI**, **Claude Code**, **Antigravity CLI**) and
 | :--- | :--- | :--- |
 | **Coding Agents** | Isolated terminal tabs per machine | **Unified GUI for `codex`, `claude`, and `agy`** across local & SSH |
 | **Remote Servers** | Manual `ssh` + separate session tracking | **SSH Spaces** from `~/.ssh/config` with `@ <workspace>` badges & remote **File Explorer** |
-| **Multi-Server Collaboration** | Copy-pasting outputs between terminals | **Multi-Agent Projects** — isolated agent zones on one 2D canvas with **Cross-Agent Squash-Merge** |
+| **Multi-Server Collaboration** | Copy-pasting outputs between terminals | **Multi-Agent Squads & Project Folders** — isolated agent zones on one 2D canvas with **Cross-Agent Squash-Merge** |
 | **Side Investigations** | Tangents pollute the active agent session | **Fork from any turn or option card** into an isolated child branch (native CLI fork/resume) |
 | **Reasoning & Tool Visibility** | Raw stdout logs or hidden internal state | **Collapsible `Thought for X seconds` box**, live **Work Steps with IDE Diffs**, and clickable **Option Cards** |
 | **Rich Scientific & Code Output** | Raw LaTeX/Mermaid strings & uncolored patches | **KaTeX + `mhchem` math**, live **Mermaid SVG diagrams**, **VS Code-style `+`/`-` IDE Diffs**, and **50+ line folding** |
@@ -96,9 +96,10 @@ flowchart TD
 - **Same-Workspace `/resume`**: Type `/resume` in any CLI agent chat to list saved `Codex CLI`, `Claude Code`, or `Antigravity CLI` conversations from that exact server and `@ <workspace>`. Selecting a same-workspace session imports its prior turns and binds the session ID. Sessions from other folders are browse-only. Older GUI bindings without a verifiable history are replayed from the eligible transcript.
 - **Safe Local-Only Delete**: Deleting a chat or branch in GaziGUI shows a clear confirmation notice and **only removes the view from GaziGUI's local database**—your underlying CLI session files on disk (`~/.codex`, `~/.claude`, `~/.gemini/antigravity-cli`) remain untouched and resumable anytime.
 
-### 4. Multi-Server `PROJECTS`
-- Group multiple `(Server + Workspace Folder + Coding Agent)` pairs into a reusable **Project**.
-- Launching a Project opens a partitioned multi-agent 2D Canvas with vertical zone dividers—keeping each agent locked to its own server and repository while enabling one-click **Cross-Agent Squash-Merge** (`Merge Only` or `Merge & Send to Agent`).
+### 4. `PROJECTS` Folders & Multi-Server `SQUADS`
+- Organize any mix of single-agent **Chats** and multi-agent **Squads** inside **`PROJECTS`** folders via drag-and-drop or each Project's `+` popover (**`Add Squad`** / **`Add Chat`**).
+- Bundle multiple `(Server + Workspace Folder + Coding Agent)` pairs into a **Squad** (under **`SQUADS`** or inside any Project), and add more agents anytime via the Squad `+` button.
+- Opening a Squad displays a partitioned multi-agent 2D Canvas with vertical zone dividers—keeping each agent locked to its own server and repository while enabling one-click **Cross-Agent Squash-Merge** (`Merge Only` or `Merge & Send to Agent`).
 
 ---
 
@@ -222,7 +223,7 @@ Added interactive choice cards with one-click branch forking, collapsible agent 
 - **LaTeX / KaTeX (`mhchem`), Mermaid Diagrams, Folding & Full-Response Copy**: Supports `$...$`, `$$...$$`, `\(...\)`, `\[...\]`, bare `\begin{...}`, and `\ce{...}` chemistry equations via KaTeX; renders ` ```mermaid ` blocks as frameless SVG diagrams styled with `Pretendard` and GaziGUI's pastel green & lavender palette; adds code syntax highlighting, GitHub callout alerts, **50+ line code/diff auto-folding**, **long user prompt folding** (`Show more` / `Show less`), **one-click full Markdown response copy**, and spring-damped scroll suspension.
 - **Interactive Agent Option Cards & Multi-Option Branch Forking**: Automatically turns CLI question tools (`AskUserQuestion`, `ask_question`, `request_user_input`), structured Markdown choices, and Yes/No confirmation prompts into clickable option cards (with a custom `Other response` input) while deduplicating raw option lists in prose—letting you either reply in place or click the **branch icon** on multiple choices to fork isolated branches for side-by-side comparison.
 - **Live Session Status Indicators & Ephemeral CLI Title Summarization**: Active sessions display a spinning indicator while working, a **red dot** when awaiting user selection/confirmation, and an **emerald green dot** upon completion—while distilling concise topic titles for new CLI and API chats without polluting CLI `/resume` history.
-- **Resizable Left Sidebar, Expandable Project Agents & Canvas Jump-to-Latest**: Drag the sidebar border to resize width freely (double-click to reset), align rows flush left with right-aligned collapse chevrons and our frameless gradient **GaziGUI fork icon**, expand multi-agent **Project** sessions to focus individual coding agents on the 2D Canvas, remember active **Chat** views across session switches, and jump straight to the latest question via the Canvas `LocateFixed` control.
+- **Projects Folders, Dedicated `SQUADS` Section & Drag-and-Drop Sidebar**: Separated **`PROJECTS`** (folders organizing any mix of Chats and Squads via drag-and-drop or `+` → `Add Squad` / `Add Chat`), **`SQUADS`** (multi-agent sessions with a custom 3-robot-head icon and `+` button to add more server agents anytime), and **`SPACES`** (local & SSH Chats) in a resizable left sidebar with live working/waiting/completed indicators, expandable Squad sub-agents, active Chat view memory, and Canvas `Jump to latest question`.
 
 ### [`v0.2.1`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.1) — Security & UI Refinement Patch
 Hardened desktop security boundaries, credential handling, and UI polish across the coding-agent workspace:
@@ -284,10 +285,11 @@ gazi_gui/
     │   ├── FocusChatView.tsx          # Focus chat layout + split branch pane
     │   ├── GitBranchTreeSidebar.tsx   # Collapsible commit-style branch graph
     │   ├── ChatComposer.tsx           # Sub-model, effort, '/' commands & file attachments
-    │   ├── RootSidebar.tsx            # PROJECTS & SPACES navigation sidebar
+    │   ├── RootSidebar.tsx            # PROJECTS, SQUADS & SPACES drag-and-drop sidebar
     │   ├── WorkspaceFileExplorer.tsx  # Collapsible local & SSH folder/file tree explorer
     │   ├── NewChatModal.tsx           # Space, workspace folder & coding agent launcher
-    │   ├── ProjectModal.tsx           # Multi-server agent bundle configurator
+    │   ├── ProjectModal.tsx           # Project folder create & rename modal
+    │   ├── SquadModal.tsx             # Multi-server Squad & Add Agent configurator
     │   ├── AddSpaceModal.tsx          # ~/.ssh/config SSH Space manager
     │   ├── ResumeSessionModal.tsx     # Same-workspace CLI session /resume picker
     │   ├── CLILoginModal.tsx          # Local & remote CLI sign-in assistant

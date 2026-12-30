@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
+  Folder,
   FolderOpen,
+  FolderOutput,
   Laptop,
-  Layers,
   Loader2,
+  MessageSquarePlus,
   Pencil,
   Plus,
   RefreshCw,
@@ -16,7 +18,7 @@ import {
 import { getRootAncestorId, useAppStore, type WorkspaceRootAgentMeta } from '../store/useAppStore';
 import { PROVIDER_MODELS } from '../llm/streaming';
 import { ContextMenu } from './ContextMenu';
-import { GaziForkIcon, ModelBrandIcon } from './ModelBrandIcon';
+import { GaziForkIcon, ModelBrandIcon, SquadRobotsIcon } from './ModelBrandIcon';
 import { isIMEComposing } from '../utils/ime';
 import type { Project, Workspace } from '../types';
 
@@ -66,9 +68,11 @@ export const RootSidebar: React.FC = () => {
   const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
 
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
-  const createWorkspace = useAppStore((s) => s.createWorkspace);
   const openCreateProjectModal = useAppStore((s) => s.openCreateProjectModal);
   const openEditProjectModal = useAppStore((s) => s.openEditProjectModal);
+  const openCreateSquadModal = useAppStore((s) => s.openCreateSquadModal);
+  const openAddAgentToSquadModal = useAppStore((s) => s.openAddAgentToSquadModal);
+  const moveWorkspaceToProject = useAppStore((s) => s.moveWorkspaceToProject);
   const toggleProjectCollapsed = useAppStore((s) => s.toggleProjectCollapsed);
   const requestDeleteProject = useAppStore((s) => s.requestDeleteProject);
   const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
@@ -150,7 +154,40 @@ export const RootSidebar: React.FC = () => {
   const [editDraft, setEditDraft] = useState('');
   const [editingDirWsId, setEditingDirWsId] = useState<string | null>(null);
   const [editDirDraft, setEditDirDraft] = useState('');
-  const [toggledProjectWsIds, setToggledProjectWsIds] = useState<Record<string, boolean>>({});
+  const [toggledSquadWsIds, setToggledSquadWsIds] = useState<Record<string, boolean>>({});
+  const [draggingWorkspaceId, setDraggingWorkspaceId] = useState<string | null>(null);
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+
+  const [projectAddPopover, setProjectAddPopover] = useState<{
+    x: number;
+    y: number;
+    projectId: string;
+  } | null>(null);
+  const projectAddPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!projectAddPopover) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (
+        projectAddPopoverRef.current &&
+        !projectAddPopoverRef.current.contains(e.target as Node)
+      ) {
+        setProjectAddPopover(null);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setProjectAddPopover(null);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [projectAddPopover]);
 
   const [chatMenu, setChatMenu] = useState<{
     x: number;
@@ -208,17 +245,29 @@ export const RootSidebar: React.FC = () => {
     return keys.size > 1;
   }, [activeWorkspaceId, threads, turns]);
 
-  const { spaces, chatsBySpaceKey, chatsByProjectId } = useMemo(() => {
+  const { spaces, chatsBySpaceKey, chatsByProjectId, standaloneSquads } = useMemo(() => {
     const projectIds = new Set(projects.map((p) => p.id));
     const byProject = new Map<string, Workspace[]>();
     for (const p of projects) byProject.set(p.id, []);
 
+    const isSquadWorkspace = (ws: Workspace): boolean => {
+      if (ws.kind === 'squad') return true;
+      const rootCount =
+        ws.id === activeWorkspaceId && activeWsLiveRootAgents.length > 0
+          ? activeWsLiveRootAgents.length
+          : workspaceMeta[ws.id]?.rootAgents?.length ?? 0;
+      return rootCount > 1;
+    };
+
+    const squads: Workspace[] = [];
     const spaceWorkspaces: Workspace[] = [];
     for (const ws of workspaces) {
       if (ws.projectId && projectIds.has(ws.projectId)) {
         const arr = byProject.get(ws.projectId) ?? [];
         arr.push(ws);
         byProject.set(ws.projectId, arr);
+      } else if (isSquadWorkspace(ws)) {
+        squads.push(ws);
       } else {
         spaceWorkspaces.push(ws);
       }
@@ -226,6 +275,7 @@ export const RootSidebar: React.FC = () => {
     for (const arr of byProject.values()) {
       arr.sort((a, b) => b.updatedAt - a.updatedAt);
     }
+    squads.sort((a, b) => b.updatedAt - a.updatedAt);
 
     const sshServers = settings.sshServers ?? [];
     const list: SpaceDescriptor[] = [
@@ -280,8 +330,13 @@ export const RootSidebar: React.FC = () => {
       arr.sort((a, b) => b.updatedAt - a.updatedAt);
     }
 
-    return { spaces: list, chatsBySpaceKey: grouped, chatsByProjectId: byProject };
-  }, [projects, settings.sshServers, workspaces]);
+    return {
+      spaces: list,
+      chatsBySpaceKey: grouped,
+      chatsByProjectId: byProject,
+      standaloneSquads: squads,
+    };
+  }, [projects, settings.sshServers, workspaces, activeWorkspaceId, activeWsLiveRootAgents.length, workspaceMeta]);
 
   if (!isRootSidebarOpen) return null;
 
@@ -334,11 +389,39 @@ export const RootSidebar: React.FC = () => {
     return null;
   };
 
-  const renderWorkspaceRow = (ws: Workspace, parentProject?: Project) => {
+  const openProjectAddPopoverAt = (
+    e: React.MouseEvent<HTMLElement>,
+    projectId: string
+  ) => {
+    e.stopPropagation();
+    setChatMenu(null);
+    setSpaceMenu(null);
+    setProjectMenu(null);
+    const rect = e.currentTarget.getBoundingClientRect();
+    setProjectAddPopover((prev) =>
+      prev && prev.projectId === projectId
+        ? null
+        : {
+            x: rect.right + 6,
+            y: rect.top - 4,
+            projectId,
+          }
+    );
+  };
+
+  const readDraggedWorkspaceId = (e: React.DragEvent): string => {
+    return (
+      e.dataTransfer.getData('application/x-gazi-workspace-id') ||
+      e.dataTransfer.getData('text/plain') ||
+      draggingWorkspaceId ||
+      ''
+    ).trim();
+  };
+
+  const renderWorkspaceRow = (ws: Workspace) => {
     const isActive = ws.id === activeWorkspaceId;
     const isEditingTitle = editingId === ws.id;
     const isEditingDir = editingDirWsId === ws.id;
-    const badgeName = parentProject ? '' : formatWorkspaceBadgeName(ws.workingDir);
     const isRunning = Boolean((runningWorkspaceIds[ws.id] ?? 0) > 0);
     const isAwaiting = !isRunning && Boolean(awaitingWorkspaceIds[ws.id]);
     const isCompleted = !isRunning && !isAwaiting && Boolean(completedWorkspaceIds[ws.id]);
@@ -348,20 +431,20 @@ export const RootSidebar: React.FC = () => {
         ? activeWsLiveRootAgents
         : workspaceMeta[ws.id]?.rootAgents ?? [];
 
-    const projectHasMultiModels = Boolean(parentProject && parentProject.agents.length > 1);
+    const isSquad = ws.kind === 'squad' || rootAgents.length > 1;
+    const badgeName = isSquad ? '' : formatWorkspaceBadgeName(ws.workingDir);
     const wsHasMultiModels =
-      projectHasMultiModels ||
-      rootAgents.length > 1 ||
+      isSquad ||
       Boolean(workspaceMeta[ws.id]?.hasMultipleModels) ||
       (ws.id === activeWorkspaceId && activeWsHasMultipleModels);
 
-    const hasExpandableProjectAgents = Boolean(parentProject && rootAgents.length > 1);
-    const isProjectAgentsExpanded =
-      hasExpandableProjectAgents && (toggledProjectWsIds[ws.id] ?? isActive);
+    const hasExpandableSquadAgents = isSquad && rootAgents.length >= 1;
+    const isSquadAgentsExpanded =
+      hasExpandableSquadAgents && (toggledSquadWsIds[ws.id] ?? isActive);
 
-    const singleProvider = parentProject?.agents[0]?.provider ?? ws.defaultProvider;
-    const singleModelId =
-      parentProject?.agents[0]?.modelId || ws.defaultModelId || 'default';
+    const singleProvider = ws.defaultProvider ?? rootAgents[0]?.provider;
+    const singleModelId = ws.defaultModelId || rootAgents[0]?.modelId || 'default';
+    const isBeingDragged = draggingWorkspaceId === ws.id;
 
     if (isEditingTitle) {
       return (
@@ -428,20 +511,37 @@ export const RootSidebar: React.FC = () => {
     }
 
     return (
-      <div key={ws.id} className="flex flex-col gap-0.5">
+      <div
+        key={ws.id}
+        data-workspace-row-id={ws.id}
+        data-workspace-kind={isSquad ? 'squad' : 'chat'}
+        className={`flex flex-col gap-0.5 transition-opacity ${isBeingDragged ? 'opacity-45' : ''}`}
+      >
         <div
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/x-gazi-workspace-id', ws.id);
+            e.dataTransfer.setData('text/plain', ws.id);
+            e.dataTransfer.effectAllowed = 'move';
+            setDraggingWorkspaceId(ws.id);
+          }}
+          onDragEnd={() => {
+            setDraggingWorkspaceId(null);
+            setDropTargetKey(null);
+          }}
           onContextMenu={(e) => {
             e.preventDefault();
             e.stopPropagation();
             setSpaceMenu(null);
             setProjectMenu(null);
+            setProjectAddPopover(null);
             setChatMenu({
               x: e.clientX,
               y: e.clientY,
               workspace: ws,
             });
           }}
-          className={`w-full px-2 rounded-pill transition-colors flex items-center gap-1 min-w-0 ${
+          className={`group/ws w-full px-2 rounded-pill transition-colors flex items-center gap-1 min-w-0 ${
             isActive
               ? 'bg-sage-surface text-ink font-medium'
               : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
@@ -450,15 +550,17 @@ export const RootSidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              if (hasExpandableProjectAgents && !isProjectAgentsExpanded) {
-                setToggledProjectWsIds((prev) => ({ ...prev, [ws.id]: true }));
+              if (hasExpandableSquadAgents && !isSquadAgentsExpanded) {
+                setToggledSquadWsIds((prev) => ({ ...prev, [ws.id]: true }));
               }
               void selectWorkspace(ws.id);
               closeDrawerOnMobile();
             }}
             className="flex-1 min-w-0 py-1.5 text-left flex items-center gap-2"
           >
-            {wsHasMultiModels ? (
+            {isSquad ? (
+              <SquadRobotsIcon className="w-[19px] h-[19px] text-ink-secondary shrink-0" />
+            ) : wsHasMultiModels ? (
               <GaziForkIcon className="w-3.5 h-3.5 shrink-0" />
             ) : (
               singleProvider &&
@@ -486,25 +588,41 @@ export const RootSidebar: React.FC = () => {
             )}
           </button>
 
-          {hasExpandableProjectAgents && (
+          {isSquad && (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setToggledProjectWsIds((prev) => ({
+                openAddAgentToSquadModal(ws.id);
+                closeDrawerOnMobile();
+              }}
+              title={`Add agent to ${ws.title}`}
+              aria-label={`Add agent to ${ws.title}`}
+              className="opacity-0 group-hover/ws:opacity-100 focus:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {hasExpandableSquadAgents && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setToggledSquadWsIds((prev) => ({
                   ...prev,
-                  [ws.id]: !isProjectAgentsExpanded,
+                  [ws.id]: !isSquadAgentsExpanded,
                 }));
               }}
-              title={isProjectAgentsExpanded ? 'Collapse agents' : 'Expand agents'}
+              title={isSquadAgentsExpanded ? 'Collapse agents' : 'Expand agents'}
               aria-label={
-                isProjectAgentsExpanded
+                isSquadAgentsExpanded
                   ? `Collapse agents in ${ws.title}`
                   : `Expand agents in ${ws.title}`
               }
               className="p-1 -mr-0.5 rounded-md text-muted hover:text-ink transition-colors shrink-0"
             >
-              {isProjectAgentsExpanded ? (
+              {isSquadAgentsExpanded ? (
                 <ChevronDown className="w-3.5 h-3.5" />
               ) : (
                 <ChevronRight className="w-3.5 h-3.5" />
@@ -513,7 +631,7 @@ export const RootSidebar: React.FC = () => {
           )}
         </div>
 
-        {isProjectAgentsExpanded && (
+        {isSquadAgentsExpanded && (
           <div className="ml-[15px] pl-2 border-l border-sage-hairline flex flex-col gap-0.5">
             {rootAgents.map((agent) => {
               const agentLabel = PROVIDER_MODELS[agent.provider]?.label ?? agent.provider;
@@ -574,6 +692,17 @@ export const RootSidebar: React.FC = () => {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => {
+                openAddAgentToSquadModal(ws.id);
+                closeDrawerOnMobile();
+              }}
+              className="w-full text-left px-2 py-1 rounded-pill text-[12px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-3 h-3 shrink-0" />
+              <span>Add agent</span>
+            </button>
           </div>
         )}
       </div>
@@ -627,11 +756,11 @@ export const RootSidebar: React.FC = () => {
         </button>
 
         <nav
-          aria-label="Projects and Spaces"
+          aria-label="Projects, Squads, and Spaces"
           data-elastic-scroll="true"
           className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-7"
         >
-          {/* PROJECTS Section (Multi-Server Agent Bundles) */}
+          {/* PROJECTS Section (Folders grouping Chats & Squads) */}
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between px-2 pt-0.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
@@ -643,7 +772,7 @@ export const RootSidebar: React.FC = () => {
                   openCreateProjectModal();
                   closeDrawerOnMobile();
                 }}
-                title="New multi-agent project"
+                title="New project folder"
                 aria-label="New project"
                 className="p-1 -mr-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
               >
@@ -660,8 +789,8 @@ export const RootSidebar: React.FC = () => {
                 }}
                 className="text-left px-2 py-1.5 rounded-pill text-[13px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-2 transition-colors"
               >
-                <Layers className="w-4 h-4 shrink-0 opacity-75" />
-                <span>Bundle multi-server agents</span>
+                <Folder className="w-4 h-4 shrink-0 opacity-75" />
+                <span>Create a project folder</span>
               </button>
             ) : (
               <div className="flex flex-col gap-1">
@@ -675,15 +804,45 @@ export const RootSidebar: React.FC = () => {
                     !projRunning &&
                     !projAwaiting &&
                     projChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
+                  const isDropOver = dropTargetKey === `project:${proj.id}`;
 
                   return (
-                    <div key={proj.id} className="flex flex-col gap-0.5">
+                    <div
+                      key={proj.id}
+                      data-project-folder-id={proj.id}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dropTargetKey !== `project:${proj.id}`) {
+                          setDropTargetKey(`project:${proj.id}`);
+                        }
+                      }}
+                      onDragLeave={(e) => {
+                        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                          if (dropTargetKey === `project:${proj.id}`) setDropTargetKey(null);
+                        }
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const wsId = readDraggedWorkspaceId(e);
+                        setDropTargetKey(null);
+                        setDraggingWorkspaceId(null);
+                        if (wsId) {
+                          void moveWorkspaceToProject(wsId, proj.id);
+                        }
+                      }}
+                      className={`flex flex-col gap-0.5 rounded-xl transition-colors ${
+                        isDropOver ? 'bg-accent-tint/70 ring-1 ring-accent/45' : ''
+                      }`}
+                    >
                       <div
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           setChatMenu(null);
                           setSpaceMenu(null);
+                          setProjectAddPopover(null);
                           setProjectMenu({ x: e.clientX, y: e.clientY, project: proj });
                         }}
                         className="group flex items-center justify-between gap-1 px-2 py-1.5 rounded-pill hover:bg-sage-surface/70 transition-colors"
@@ -693,7 +852,11 @@ export const RootSidebar: React.FC = () => {
                           onClick={() => void toggleProjectCollapsed(proj.id)}
                           className="flex-1 min-w-0 flex items-center gap-2 text-left text-ink-secondary hover:text-ink"
                         >
-                          <Layers className="w-4 h-4 text-ink-secondary shrink-0" />
+                          {isCollapsed ? (
+                            <Folder className="w-4 h-4 text-ink-secondary shrink-0" />
+                          ) : (
+                            <FolderOpen className="w-4 h-4 text-ink-secondary shrink-0" />
+                          )}
                           <span className="text-[13.5px] font-medium truncate">{proj.name}</span>
                           {isCollapsed && (projRunning || projAwaiting || projCompleted) && (
                             <span className="ml-auto pl-1 flex items-center shrink-0">
@@ -705,14 +868,14 @@ export const RootSidebar: React.FC = () => {
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
                             type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void createWorkspace(undefined, undefined, { projectId: proj.id });
-                              closeDrawerOnMobile();
-                            }}
-                            title={`New canvas in ${proj.name}`}
-                            aria-label={`New canvas in ${proj.name}`}
-                            className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+                            onClick={(e) => openProjectAddPopoverAt(e, proj.id)}
+                            title={`Add Squad or Chat to ${proj.name}`}
+                            aria-label={`Add to ${proj.name}`}
+                            className={`p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0 ${
+                              projectAddPopover?.projectId === proj.id || projChats.length === 0
+                                ? 'opacity-100'
+                                : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+                            }`}
                           >
                             <Plus className="w-3.5 h-3.5" />
                           </button>
@@ -735,17 +898,14 @@ export const RootSidebar: React.FC = () => {
                       {!isCollapsed && (
                         <div className="flex flex-col gap-0.5">
                           {projChats.length > 0 ? (
-                            projChats.map((ws) => renderWorkspaceRow(ws, proj))
+                            projChats.map((ws) => renderWorkspaceRow(ws))
                           ) : (
                             <button
                               type="button"
-                              onClick={() => {
-                                void createWorkspace(undefined, undefined, { projectId: proj.id });
-                                closeDrawerOnMobile();
-                              }}
+                              onClick={(e) => openProjectAddPopoverAt(e, proj.id)}
                               className="text-left px-2 py-1 text-[12.5px] text-muted-light hover:text-muted transition-colors"
                             >
-                              Start project canvas
+                              Drop items here or click + to add
                             </button>
                           )}
                         </div>
@@ -757,8 +917,101 @@ export const RootSidebar: React.FC = () => {
             )}
           </div>
 
+          {/* SQUADS Section (Standalone Multi-Agent Squads) */}
+          <div
+            data-squads-drop-zone="true"
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dropTargetKey !== 'squads') {
+                setDropTargetKey('squads');
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                if (dropTargetKey === 'squads') setDropTargetKey(null);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const wsId = readDraggedWorkspaceId(e);
+              setDropTargetKey(null);
+              setDraggingWorkspaceId(null);
+              if (wsId) {
+                void moveWorkspaceToProject(wsId, null);
+              }
+            }}
+            className={`flex flex-col gap-1 rounded-xl transition-colors ${
+              dropTargetKey === 'squads' ? 'bg-accent-tint/50 ring-1 ring-accent/35' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between px-2 pt-0.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                SQUADS
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  openCreateSquadModal(null);
+                  closeDrawerOnMobile();
+                }}
+                title="New multi-agent squad"
+                aria-label="New squad"
+                className="p-1 -mr-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+
+            {standaloneSquads.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  openCreateSquadModal(null);
+                  closeDrawerOnMobile();
+                }}
+                className="text-left px-2 py-1.5 rounded-pill text-[13px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-2 transition-colors"
+              >
+                <SquadRobotsIcon className="w-[19px] h-[19px] shrink-0 opacity-80" />
+                <span>Bundle multi-server agents</span>
+              </button>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {standaloneSquads.map((ws) => renderWorkspaceRow(ws))}
+              </div>
+            )}
+          </div>
+
           {/* SPACES Section */}
-          <div className="flex flex-col gap-1.5">
+          <div
+            data-spaces-drop-zone="true"
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.dataTransfer.dropEffect = 'move';
+              if (dropTargetKey !== 'spaces') {
+                setDropTargetKey('spaces');
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                if (dropTargetKey === 'spaces') setDropTargetKey(null);
+              }
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const wsId = readDraggedWorkspaceId(e);
+              setDropTargetKey(null);
+              setDraggingWorkspaceId(null);
+              if (wsId) {
+                void moveWorkspaceToProject(wsId, null);
+              }
+            }}
+            className={`flex flex-col gap-1.5 rounded-xl transition-colors ${
+              dropTargetKey === 'spaces' ? 'bg-accent-tint/50 ring-1 ring-accent/35' : ''
+            }`}
+          >
           <div className="flex items-center justify-between px-2 pt-0.5">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               SPACES
@@ -896,6 +1149,48 @@ export const RootSidebar: React.FC = () => {
           </button>
         </div>
 
+        {projectAddPopover && (
+          <div
+            ref={projectAddPopoverRef}
+            role="menu"
+            data-project-add-popover="true"
+            style={{
+              left: `${Math.max(8, Math.min(projectAddPopover.x, window.innerWidth - 176))}px`,
+              top: `${Math.max(8, Math.min(projectAddPopover.y, window.innerHeight - 104))}px`,
+            }}
+            className="fixed z-[70] w-42 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1.5 flex flex-col select-none"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const pid = projectAddPopover.projectId;
+                setProjectAddPopover(null);
+                openCreateSquadModal(pid);
+                closeDrawerOnMobile();
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 text-left text-[13px] text-ink hover:bg-accent-tint transition-colors cursor-pointer"
+            >
+              <SquadRobotsIcon className="w-[18px] h-[18px] text-muted shrink-0" />
+              <span>Add Squad</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const pid = projectAddPopover.projectId;
+                setProjectAddPopover(null);
+                openNewChatModal(null, { projectId: pid });
+                closeDrawerOnMobile();
+              }}
+              className="w-full px-3 py-2 flex items-center gap-2.5 text-left text-[13px] text-ink hover:bg-accent-tint transition-colors cursor-pointer"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 text-muted shrink-0" />
+              <span>Add Chat</span>
+            </button>
+          </div>
+        )}
+
         {projectMenu && (
           <ContextMenu
             x={projectMenu.x}
@@ -903,17 +1198,22 @@ export const RootSidebar: React.FC = () => {
             onClose={() => setProjectMenu(null)}
             items={[
               {
-                id: 'proj-new-canvas',
-                label: 'New Project Canvas',
-                icon: <Plus className="w-3.5 h-3.5 text-ink" />,
+                id: 'proj-add-squad',
+                label: 'Add Squad',
+                icon: <SquadRobotsIcon className="w-[18px] h-[18px] text-muted" />,
+                onClick: () => openCreateSquadModal(projectMenu.project.id),
+              },
+              {
+                id: 'proj-add-chat',
+                label: 'Add Chat',
+                icon: <MessageSquarePlus className="w-3.5 h-3.5 text-muted" />,
                 onClick: () =>
-                  void createWorkspace(undefined, undefined, {
-                    projectId: projectMenu.project.id,
-                  }),
+                  openNewChatModal(null, { projectId: projectMenu.project.id }),
               },
               {
                 id: 'proj-edit',
-                label: 'Edit project & agents',
+                label: 'Rename project',
+                dividerBefore: true,
                 icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
                 onClick: () => openEditProjectModal(projectMenu.project.id),
               },
@@ -976,6 +1276,12 @@ export const RootSidebar: React.FC = () => {
             onClose={() => setChatMenu(null)}
             items={[
               {
+                id: 'add-agent-to-squad',
+                label: 'Add agent',
+                icon: <Plus className="w-3.5 h-3.5 text-ink" />,
+                onClick: () => openAddAgentToSquadModal(chatMenu.workspace.id),
+              },
+              {
                 id: 'rename',
                 label: 'Rename',
                 icon: <Pencil className="w-3.5 h-3.5 text-muted" />,
@@ -984,12 +1290,28 @@ export const RootSidebar: React.FC = () => {
                   setEditingId(chatMenu.workspace.id);
                 },
               },
-              ...(!chatMenu.workspace.projectId ? [{
-                id: 'workspace-dir',
-                label: 'Set workspace folder',
-                icon: <FolderOpen className="w-3.5 h-3.5 text-muted" />,
-                onClick: () => void handleEditWorkspaceFolder(chatMenu.workspace),
-              }] : []),
+              ...(chatMenu.workspace.projectId
+                ? [
+                    {
+                      id: 'remove-from-project',
+                      label: 'Remove from project',
+                      icon: <FolderOutput className="w-3.5 h-3.5 text-muted" />,
+                      onClick: () =>
+                        void moveWorkspaceToProject(chatMenu.workspace.id, null),
+                    },
+                  ]
+                : []),
+              ...(chatMenu.workspace.kind !== 'squad' &&
+              (workspaceMeta[chatMenu.workspace.id]?.rootAgents?.length ?? 1) <= 1
+                ? [
+                    {
+                      id: 'workspace-dir',
+                      label: 'Set workspace folder',
+                      icon: <FolderOpen className="w-3.5 h-3.5 text-muted" />,
+                      onClick: () => void handleEditWorkspaceFolder(chatMenu.workspace),
+                    },
+                  ]
+                : []),
               {
                 id: 'delete',
                 label: 'Delete',

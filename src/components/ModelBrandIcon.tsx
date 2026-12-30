@@ -59,6 +59,39 @@ function detectBrandFamily(provider: LLMProvider, modelId: string): BrandFamily 
   return 'generic';
 }
 
+export const SquadRobotsIcon: React.FC<{ className?: string }> = ({
+  className = 'w-[19px] h-[19px] shrink-0',
+}) => (
+  <svg
+    viewBox="0.8 3.6 22.4 17.6"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+    data-squad-robots-icon="true"
+  >
+    {/* Left robot head (peeking behind center) */}
+    <path d="M7 11.2V9.8A1.8 1.8 0 0 0 5.2 8H3.8A1.8 1.8 0 0 0 2 9.8v4.1a1.8 1.8 0 0 0 1.8 1.8H7" />
+    <path d="M4.5 8V6.1" />
+    <circle cx="4.5" cy="11.9" r="0.85" fill="currentColor" stroke="none" />
+
+    {/* Right robot head (peeking behind center) */}
+    <path d="M17 11.2V9.8A1.8 1.8 0 0 1 18.8 8h1.4A1.8 1.8 0 0 1 22 9.8v4.1a1.8 1.8 0 0 1-1.8 1.8H17" />
+    <path d="M19.5 8V6.1" />
+    <circle cx="19.5" cy="11.9" r="0.85" fill="currentColor" stroke="none" />
+
+    {/* Center foreground robot head */}
+    <rect x="7" y="10.2" width="10" height="8.8" rx="2.5" />
+    <path d="M12 10.2V7.2" />
+    <circle cx="12" cy="6.2" r="0.95" fill="currentColor" stroke="none" />
+    <circle cx="10.2" cy="14.6" r="0.95" fill="currentColor" stroke="none" />
+    <circle cx="13.8" cy="14.6" r="0.95" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 export const GaziForkIcon: React.FC<{ className?: string }> = ({
   className = 'w-3.5 h-3.5 shrink-0',
 }) => {
