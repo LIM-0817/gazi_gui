@@ -2,6 +2,17 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 const cliListeners = new Map();
 const loginListeners = new Map();
+const updateProgressListeners = new Set();
+
+ipcRenderer.on('gazi:update-progress', (_event, payload) => {
+  for (const cb of updateProgressListeners) {
+    try {
+      cb(payload);
+    } catch {
+      // ignore listener error
+    }
+  }
+});
 
 ipcRenderer.on('gazi:cli-event', (_event, payload) => {
   const cb = cliListeners.get(payload?.requestId);
@@ -30,6 +41,19 @@ contextBridge.exposeInMainWorld('gaziDesktop', {
     ipcRenderer.send('gazi:set-theme', mode);
   },
   openExternalUrl: (url) => ipcRenderer.invoke('gazi:open-external', url),
+  getAppVersion: () => ipcRenderer.invoke('gazi:app-get-version'),
+  checkForUpdates: () => ipcRenderer.invoke('gazi:app-check-updates'),
+  downloadAndOpenUpdate: () => ipcRenderer.invoke('gazi:app-download-update'),
+  cancelUpdateDownload: () => {
+    ipcRenderer.send('gazi:app-cancel-update');
+  },
+  onUpdateProgress: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    updateProgressListeners.add(cb);
+    return () => {
+      updateProgressListeners.delete(cb);
+    };
+  },
   detectCLIs: () => ipcRenderer.invoke('gazi:cli-detect'),
   listSSHConfigHosts: () => ipcRenderer.invoke('gazi:ssh-list-config'),
   detectRemoteCLIs: (sshHost) => ipcRenderer.invoke('gazi:ssh-detect-clis', sshHost),

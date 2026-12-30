@@ -21,6 +21,10 @@ const {
   abortAllCLIStreams,
 } = require('./cliRunner.cjs');
 const { listSSHConfigHosts } = require('./sshConfig.cjs');
+const { checkForUpdates, downloadAndVerifyUpdate } = require('./appUpdater.cjs');
+
+let cachedUpdateInfo = null;
+let updateDownloadController = null;
 
 const isMac = process.platform === 'darwin';
 
@@ -237,6 +241,89 @@ app.whenReady().then(() => {
     if (['light', 'dark', 'system'].includes(mode)) nativeTheme.themeSource = mode;
   });
   handle('open-external', openExternal);
+  handle('app-get-version', () => app.getVersion());
+  handle('app-check-updates', async () => {
+    if (process.env.GAZI_DISABLE_UPDATE_CHECK === '1') {
+      return {
+        ok: true,
+        currentVersion: app.getVersion(),
+        latestVersion: app.getVersion(),
+        updateAvailable: false,
+      };
+    }
+    const info = await checkForUpdates({ currentVersion: app.getVersion() });
+    if (info.ok) cachedUpdateInfo = info;
+    return {
+      ok: info.ok,
+      currentVersion: info.currentVersion,
+      latestVersion: info.latestVersion,
+      updateAvailable: info.updateAvailable,
+      releaseName: info.releaseName,
+      releaseUrl: info.releaseUrl,
+      dmgAssetName: info.dmgAssetName,
+      dmgSize: info.dmgSize,
+      error: info.error,
+    };
+  });
+  handle('app-download-update', async () => {
+    if (updateDownloadController) {
+      return { ok: false, error: 'An update download is already in progress.' };
+    }
+    let info = cachedUpdateInfo;
+    if (!info || !info.updateAvailable || !info.dmgDownloadUrl || !info.checksumUrl) {
+      info = await checkForUpdates({ currentVersion: app.getVersion() });
+      if (info.ok) cachedUpdateInfo = info;
+    }
+    if (!info?.ok || !info.updateAvailable || !info.dmgDownloadUrl || !info.checksumUrl || !info.dmgAssetName) {
+      return { ok: false, error: info?.error || 'No verified update installer is available.' };
+    }
+
+    const sendProgress = (payload) => {
+      if (contents && !contents.isDestroyed() && contents.getURL() === entry) {
+        contents.send('gazi:update-progress', payload);
+      }
+    };
+
+    const controller = new AbortController();
+    updateDownloadController = controller;
+    try {
+      let destDir;
+      try {
+        destDir = app.getPath('downloads');
+      } catch {
+        destDir = undefined;
+      }
+      const res = await downloadAndVerifyUpdate({
+        dmgDownloadUrl: info.dmgDownloadUrl,
+        dmgAssetName: info.dmgAssetName,
+        checksumUrl: info.checksumUrl,
+        destDir,
+        signal: controller.signal,
+        onProgress: sendProgress,
+      });
+
+      sendProgress({ phase: 'opening', percent: 100, downloadedBytes: info.dmgSize || 0, totalBytes: info.dmgSize || 0 });
+      const openErr = await shell.openPath(res.filePath);
+      if (openErr) {
+        shell.showItemInFolder(res.filePath);
+      }
+      sendProgress({ phase: 'done', percent: 100, downloadedBytes: info.dmgSize || 0, totalBytes: info.dmgSize || 0 });
+      return { ok: true, filePath: res.filePath };
+    } catch (err) {
+      const message = redactSensitiveText(err instanceof Error ? err.message : 'Update download failed.');
+      sendProgress({ phase: 'error', percent: 0, downloadedBytes: 0, totalBytes: 0, message });
+      return { ok: false, error: message };
+    } finally {
+      if (updateDownloadController === controller) {
+        updateDownloadController = null;
+      }
+    }
+  });
+  listen('app-cancel-update', () => {
+    if (updateDownloadController) {
+      updateDownloadController.abort();
+    }
+  });
   handle('cli-detect', () => detectCLIs());
   handle('ssh-list-config', () => listSSHConfigHosts());
   handle('ssh-detect-clis', host => {

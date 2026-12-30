@@ -33,7 +33,13 @@ import type {
   ViewMode,
   Workspace,
 } from '../types.ts';
-import type { CredentialSaveResult, ImportedCLITurn, LocalCLIInfo } from '../vite-env';
+import type {
+  AppUpdateCheckResult,
+  AppUpdateProgressEvent,
+  CredentialSaveResult,
+  ImportedCLITurn,
+  LocalCLIInfo,
+} from '../vite-env';
 import {
   fetchProviderModels,
   generateChatTitle,
@@ -593,6 +599,17 @@ interface AppState {
   isGitGraphOpen: boolean;
   isFileExplorerOpen: boolean;
 
+  appVersion: string;
+  updateInfo: AppUpdateCheckResult | null;
+  isCheckingUpdates: boolean;
+  updateProgress: AppUpdateProgressEvent | null;
+  updateError: string | null;
+  checkForAppUpdates: (opts?: { silent?: boolean }) => Promise<void>;
+  downloadAndOpenAppUpdate: () => Promise<void>;
+  cancelAppUpdateDownload: () => void;
+  setUpdateProgress: (progress: AppUpdateProgressEvent | null) => void;
+  setAppVersion: (version: string) => void;
+
   init: () => Promise<void>;
   refreshWorkspaceMeta: () => Promise<void>;
   createWorkspace: (
@@ -799,6 +816,92 @@ export const useAppStore = create<AppState>((set, get) => ({
   isRootSidebarOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   isGitGraphOpen: typeof window !== 'undefined' ? window.innerWidth >= 768 : true,
   isFileExplorerOpen: false,
+
+  appVersion: '0.2.2',
+  updateInfo: null,
+  isCheckingUpdates: false,
+  updateProgress: null,
+  updateError: null,
+
+  setAppVersion: (version) => {
+    if (version && version.trim()) set({ appVersion: version.trim() });
+  },
+
+  setUpdateProgress: (progress) => set({ updateProgress: progress }),
+
+  checkForAppUpdates: async (opts) => {
+    if (typeof window === 'undefined' || !window.gaziDesktop?.checkForUpdates) return;
+    if (get().isCheckingUpdates) return;
+    const silent = Boolean(opts?.silent);
+    set({ isCheckingUpdates: true, ...(silent ? {} : { updateError: null }) });
+    try {
+      const res = await window.gaziDesktop.checkForUpdates();
+      if (res.ok) {
+        set({
+          appVersion: res.currentVersion || get().appVersion,
+          updateInfo: res,
+          isCheckingUpdates: false,
+          updateError: null,
+        });
+      } else {
+        set({
+          isCheckingUpdates: false,
+          ...(silent ? {} : { updateError: res.error || 'Unable to check for updates.' }),
+        });
+      }
+    } catch (err) {
+      set({
+        isCheckingUpdates: false,
+        ...(silent
+          ? {}
+          : {
+              updateError:
+                err instanceof Error ? err.message : 'Unable to check for updates.',
+            }),
+      });
+    }
+  },
+
+  downloadAndOpenAppUpdate: async () => {
+    if (typeof window === 'undefined' || !window.gaziDesktop?.downloadAndOpenUpdate) return;
+    const phase = get().updateProgress?.phase;
+    if (
+      phase === 'fetching-checksum' ||
+      phase === 'downloading' ||
+      phase === 'verifying' ||
+      phase === 'opening'
+    ) {
+      return;
+    }
+    set({
+      updateError: null,
+      updateProgress: {
+        phase: 'fetching-checksum',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+      },
+    });
+    try {
+      const res = await window.gaziDesktop.downloadAndOpenUpdate();
+      if (!res.ok) {
+        set({
+          updateError: res.error || 'Update download failed.',
+          updateProgress: null,
+        });
+      }
+    } catch (err) {
+      set({
+        updateError: err instanceof Error ? err.message : 'Update download failed.',
+        updateProgress: null,
+      });
+    }
+  },
+
+  cancelAppUpdateDownload: () => {
+    window.gaziDesktop?.cancelUpdateDownload?.();
+    set({ updateProgress: null });
+  },
 
   getActiveModelId: (providerOverride) => {
     const s = get().settings;

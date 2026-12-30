@@ -176,11 +176,36 @@ export interface WorkspaceFilePreviewResult {
   size: number;
 }
 
+export interface AppUpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+  releaseName?: string;
+  releaseUrl?: string;
+  dmgAssetName?: string | null;
+  dmgSize?: number;
+  error?: string;
+}
+
+export interface AppUpdateProgressEvent {
+  phase: 'fetching-checksum' | 'downloading' | 'verifying' | 'opening' | 'done' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message?: string;
+}
+
 declare global {
   interface Window {
     gaziDesktop?: {
       isElectron?: boolean;
       platform?: string;
+      getAppVersion?: () => Promise<string>;
+      checkForUpdates?: () => Promise<AppUpdateCheckResult>;
+      downloadAndOpenUpdate?: () => Promise<{ ok: boolean; filePath?: string; error?: string }>;
+      cancelUpdateDownload?: () => void;
+      onUpdateProgress?: (cb: (event: AppUpdateProgressEvent) => void) => () => void;
       loadCredentials: () => Promise<CredentialLoadResult>;
       saveCredentials: (
         bundle: StoredCredentialBundle,

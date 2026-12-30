@@ -46,6 +46,26 @@ export const App: React.FC = () => {
   }, [init]);
 
   useEffect(() => {
+    if (!window.gaziDesktop?.isElectron) return;
+    void window.gaziDesktop.getAppVersion?.().then((v) => {
+      if (v) useAppStore.getState().setAppVersion(v);
+    });
+    const unsub = window.gaziDesktop.onUpdateProgress?.((ev) => {
+      useAppStore.getState().setUpdateProgress(ev);
+      if (ev.phase === 'error' && ev.message) {
+        useAppStore.setState({ updateError: ev.message });
+      }
+    });
+    const timer = window.setTimeout(() => {
+      void useAppStore.getState().checkForAppUpdates({ silent: true });
+    }, 3200);
+    return () => {
+      window.clearTimeout(timer);
+      unsub?.();
+    };
+  }, []);
+
+  useEffect(() => {
     return installElasticOverscroll();
   }, []);
 

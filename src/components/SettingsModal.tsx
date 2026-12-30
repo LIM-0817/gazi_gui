@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowDownToLine,
   Check,
   FolderOpen,
   Loader2,
@@ -28,9 +29,16 @@ export const SettingsModal: React.FC = () => {
   const cliStatus = useAppStore((s) => s.cliStatus);
   const isDetectingCLIs = useAppStore((s) => s.isDetectingCLIs);
   const remoteCliStatus = useAppStore((s) => s.remoteCliStatus);
+  const appVersion = useAppStore((s) => s.appVersion);
+  const updateInfo = useAppStore((s) => s.updateInfo);
+  const isCheckingUpdates = useAppStore((s) => s.isCheckingUpdates);
+  const updateProgress = useAppStore((s) => s.updateProgress);
+  const updateError = useAppStore((s) => s.updateError);
   const setSettingsOpen = useAppStore((s) => s.setSettingsOpen);
   const updateSettings = useAppStore((s) => s.updateSettings);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
+  const checkForAppUpdates = useAppStore((s) => s.checkForAppUpdates);
+  const downloadAndOpenAppUpdate = useAppStore((s) => s.downloadAndOpenAppUpdate);
   const addSSHServer = useAppStore((s) => s.addSSHServer);
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
@@ -425,6 +433,60 @@ export const SettingsModal: React.FC = () => {
                   </button>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* App Updates (Desktop only) */}
+          {isDesktopApp && (
+            <div className="space-y-2.5 pt-2 border-t border-sage-hairline-light">
+              <div className="flex items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-[13.5px] font-semibold text-ink">App Updates</div>
+                  <div className="text-xs text-muted">
+                    GaziGUI v{appVersion}
+                    {updateInfo
+                      ? updateInfo.updateAvailable
+                        ? ` · v${updateInfo.latestVersion} available`
+                        : ' · Up to date'
+                      : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {updateInfo?.updateAvailable && (
+                    <button
+                      type="button"
+                      disabled={
+                        updateProgress?.phase === 'downloading' ||
+                        updateProgress?.phase === 'verifying' ||
+                        updateProgress?.phase === 'opening'
+                      }
+                      onClick={() => void downloadAndOpenAppUpdate()}
+                      className="px-3.5 py-1.5 rounded-pill bg-accent hover:bg-accent-hover text-xs font-semibold text-on-accent inline-flex items-center gap-1.5 disabled:opacity-40 transition-colors cursor-pointer"
+                    >
+                      <ArrowDownToLine className="w-3.5 h-3.5" />
+                      <span>
+                        {updateProgress?.phase === 'downloading'
+                          ? `${updateProgress.percent}%`
+                          : 'Download & Open'}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isCheckingUpdates}
+                    onClick={() => void checkForAppUpdates({ silent: false })}
+                    className="px-3.5 py-1.5 rounded-pill border border-sage-hairline bg-surface hover:bg-sage-surface text-xs font-medium text-ink inline-flex items-center gap-1.5 disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingUpdates ? 'animate-spin' : ''}`} />
+                    <span>Check for Updates</span>
+                  </button>
+                </div>
+              </div>
+              {updateError && (
+                <div className="px-3 py-2 rounded-lg bg-danger-surface border border-danger/25 text-xs text-danger">
+                  {updateError}
+                </div>
+              )}
             </div>
           )}
 
