@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.3-10B981?style=flat-square" alt="v0.2.3" />
+  <img src="https://img.shields.io/badge/Version-v0.2.2-10B981?style=flat-square" alt="v0.2.2" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -204,7 +204,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.3-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.2-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -213,19 +213,12 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.3`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.3) — Interactive Option Cards, Branch Forking & Collapsible Agent Thinking *(Latest)*
-Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, and sidebar navigation polish:
-- **Collapsible Agent Thinking (`Thought for X seconds`)**: Streams live reasoning deltas across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` / reasoning API models with a live `Thinking · Xs` timer that collapses cleanly into an expandable **`Thought for X seconds`** box once the answer arrives.
+### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Collapsible Thinking, Interactive Option Cards, Work Steps & Sidebar Navigation *(Latest)*
+Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, live tool work steps, and sidebar/canvas ergonomics:
+- **Collapsible Agent Thinking (`Thought for X seconds`) & Live Work Steps**: Streams live reasoning deltas (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and real-time redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` / reasoning API models.
 - **Interactive Agent Option Cards & Multi-Option Branch Forking**: Automatically turns CLI question tools (`AskUserQuestion`, `ask_question`, `request_user_input`), structured Markdown choices, and Yes/No confirmation prompts into clickable option cards (with a custom `Other response` input) while deduplicating raw option lists in prose—letting you either reply in place or click the **branch icon** on multiple choices to fork isolated branches for side-by-side comparison.
-- **Waiting-for-Response Status & Ephemeral CLI Title Summarization**: Displays a **red status dot** in the sidebar whenever a session awaits user selection/confirmation (transitioning to emerald green on completion) and distills concise topic titles for new CLI and API chats without polluting CLI `/resume` history.
-- **Expandable Project Agent Sub-Rows & View Memory**: Multi-agent **Project** sessions expand to list each bundled coding agent (`Codex CLI`, `Claude Code`, `Antigravity CLI`) for one-click canvas tree focusing, remember active **Chat** views across session switches, align sidebar rows flush left with right-aligned collapse chevrons, and improve typography legibility across **Sidebar**, **Explorer**, and **Settings**.
-
-### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Live Agent Work Steps, Sidebar & Canvas Navigation
-Refined sidebar navigation, live coding-agent feedback, and canvas ergonomics:
-- **Live Agent Work Steps**: Streams real-time tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) above assistant responses for **Codex CLI**, **Claude Code**, and **Antigravity CLI**—automatically redacting sensitive tokens and collapsing cleanly once the response finishes.
-- **Resizable & Unified Left Sidebar**: Drag the sidebar border to resize width freely (double-click to reset), unified **Project** and **Chat** session rows, and added our frameless gradient **GaziGUI fork icon** for multi-model/multi-agent sessions.
-- **Live Session Status Indicators**: Active chats and project sessions display a spinning activity indicator while an agent is working and transition to an emerald completion dot when finished.
-- **Canvas "Jump to Latest Question" Control**: Added a standalone map-location (`LocateFixed`) button directly above the `+/-` zoom controls on the 2D Canvas to pan and focus straight to the most recent question.
+- **Live Session Status Indicators & Ephemeral CLI Title Summarization**: Active sessions display a spinning indicator while working, a **red dot** when awaiting user selection/confirmation, and an **emerald green dot** upon completion—while distilling concise topic titles for new CLI and API chats without polluting CLI `/resume` history.
+- **Resizable Left Sidebar, Expandable Project Agents & Canvas Jump-to-Latest**: Drag the sidebar border to resize width freely (double-click to reset), align rows flush left with right-aligned collapse chevrons and our frameless gradient **GaziGUI fork icon**, expand multi-agent **Project** sessions to focus individual coding agents on the 2D Canvas, remember active **Chat** views across session switches, and jump straight to the latest question via the Canvas `LocateFixed` control.
 
 ### [`v0.2.1`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.1) — Security & UI Refinement Patch
 Hardened desktop security boundaries, credential handling, and UI polish across the coding-agent workspace:
