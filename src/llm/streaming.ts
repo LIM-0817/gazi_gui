@@ -386,6 +386,7 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
         modelId: modelId || 'default',
         effort: opts.effort || settings.reasoningEffort || 'default',
         prompt,
+        enableOptionCards: true,
         cwd: cliSession ? cliSession.cwd : settings.cliWorkingDir.trim() || undefined,
         sshHost: cliSession?.sshHost,
         resumeSessionId: cliSession?.resumeSessionId,

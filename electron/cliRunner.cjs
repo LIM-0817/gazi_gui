@@ -808,10 +808,34 @@ async function listRemoteDirs(sshHost, dirPath = '~') {
   return { ok: true, error: null, currentDir, dirs };
 }
 
+const GAZIGUI_OPTION_CARDS_NOTE = [
+  '<GAZIGUI_CLIENT_NOTE>',
+  'UI capability: This chat runs inside GaziGUI, which automatically replaces a trailing question + option list with an interactive clickable option card.',
+  '- Do NOT call TUI-only question tools (`ask_question`, `AskUserQuestion`, `request_user_input`), as headless stream mode auto-skips or disables them, and do NOT say you cannot display a selection UI.',
+  '- Whenever you want the user to choose among options, end your response with one concise question line ending in `?` immediately followed by 2-6 numbered choices (`1. **Choice** — Brief note`). GaziGUI will render them as clickable buttons (without duplicating the list).',
+  '</GAZIGUI_CLIENT_NOTE>',
+].join('\n');
+
+function attachOptionCardsNote(rawPrompt, enabled) {
+  if (!enabled) return rawPrompt;
+  const trimmed = String(rawPrompt || '').trim();
+  if (!trimmed) return rawPrompt;
+  // Preserve native CLI slash commands (/init, /compact, /diff, /doctor, etc.) verbatim
+  const userPortionIdx = trimmed.lastIndexOf('\n[Current User Request]\n');
+  const effectiveUserText =
+    userPortionIdx !== -1
+      ? trimmed.slice(userPortionIdx + '\n[Current User Request]\n'.length).trim()
+      : trimmed;
+  if (/^\/(?!plan\b|grill-me\b)/i.test(effectiveUserText)) {
+    return rawPrompt;
+  }
+  return `${rawPrompt}\n\n${GAZIGUI_OPTION_CARDS_NOTE}`;
+}
+
 // Keep prompts out of argv and the SSH command, including attached source files.
 // Sending a single turn on stdin also prevents leading '-' from becoming flags.
 function buildCliCommand(opts) {
-  const { provider, modelId, effort, prompt, resumeSessionId, forkSessionId } = opts;
+  const { provider, modelId, effort, prompt, enableOptionCards, resumeSessionId, forkSessionId } = opts;
   if (!validProvider(provider)) throw new Error('Unsupported CLI provider.');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16 * 1024 * 1024) {
     throw new Error('Missing or oversized agent prompt.');
@@ -837,6 +861,7 @@ function buildCliCommand(opts) {
       content = prompt.trim().replace(/^\/plan\s*/i, '') ||
         'Inspect the workspace and propose a step-by-step plan before editing.';
     }
+    content = attachOptionCardsNote(content, Boolean(enableOptionCards));
     if (model) parts.push('--model', useEffort ? model.replace(AGY_EFFORT_SUFFIX_RE, '') : model);
     if (useEffort) parts.push('--effort', useEffort);
     if (sessionId) parts.push('--conversation', sessionId);
@@ -848,7 +873,7 @@ function buildCliCommand(opts) {
     if (useEffort) parts.push('--effort', useEffort);
     if (sessionId) parts.push('--resume', sessionId);
     if (forkSessionId) parts.push('--fork-session');
-    return { parts, stdin: prompt };
+    return { parts, stdin: attachOptionCardsNote(prompt, Boolean(enableOptionCards)) };
   }
   const parts = ['codex', 'exec'];
   const review = !sessionId && /^\/review(\s|$)/i.test(prompt.trim());
@@ -858,7 +883,8 @@ function buildCliCommand(opts) {
   if (model) parts.push('-m', model);
   if (useEffort) parts.push('--effort', useEffort);
   if (sessionId) parts.push(sessionId);
-  const stdin = review ? prompt.trim().replace(/^\/review\s*/i, '') : prompt;
+  const rawStdin = review ? prompt.trim().replace(/^\/review\s*/i, '') : prompt;
+  const stdin = rawStdin ? attachOptionCardsNote(rawStdin, !review && Boolean(enableOptionCards)) : '';
   parts.push(stdin ? '-' : '--uncommitted');
   return { parts, stdin };
 }
@@ -1136,18 +1162,77 @@ function isQuestionToolName(rawName) {
   );
 }
 
-function normalizeCliOptionQuestions(rawArgs, baseId = 'q') {
+function recoverLocalAgyAskQuestionArgs(sessionId) {
+  if (!isSessionId(sessionId)) return [];
+  const compactPath = path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'brain',
+    sessionId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl'
+  );
+  if (!fs.existsSync(compactPath)) return [];
+  let lines;
+  try {
+    lines = readTranscript(compactPath).split(/\r?\n/);
+  } catch {
+    return [];
+  }
+  const collected = [];
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const t = lines[i].trim();
+    if (!t.startsWith('{')) continue;
+    let obj;
+    try {
+      obj = JSON.parse(t);
+    } catch {
+      continue;
+    }
+    if (obj.type === 'USER_INPUT') break;
+    if (Array.isArray(obj.tool_calls)) {
+      for (const tc of obj.tool_calls) {
+        if (tc && isQuestionToolName(tc.name) && tc.args) {
+          collected.unshift(tc.args);
+        }
+      }
+    }
+  }
+  return collected;
+}
+
+function tryParseJsonValue(val) {
+  if (typeof val !== 'string') return val;
+  const t = val.trim();
+  if ((t.startsWith('[') && t.endsWith(']')) || (t.startsWith('{') && t.endsWith('}'))) {
+    try {
+      return JSON.parse(t);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}
+
+function normalizeCliOptionQuestions(inputRawArgs, baseId = 'q') {
+  const rawArgs = tryParseJsonValue(inputRawArgs);
   if (!rawArgs || typeof rawArgs !== 'object') return [];
-  const rawQuestions = Array.isArray(rawArgs.questions)
-    ? rawArgs.questions
-    : Array.isArray(rawArgs.options) && typeof rawArgs.question === 'string'
-    ? [rawArgs]
+  const parsedQuestionsField = tryParseJsonValue(rawArgs.questions);
+  const parsedOptionsField = tryParseJsonValue(rawArgs.options);
+  const rawQuestions = Array.isArray(parsedQuestionsField)
+    ? parsedQuestionsField
+    : Array.isArray(parsedOptionsField) && typeof rawArgs.question === 'string'
+    ? [{ ...rawArgs, options: parsedOptionsField }]
     : [];
 
   const result = [];
-  rawQuestions.forEach((rq, qIdx) => {
+  rawQuestions.forEach((rqItem, qIdx) => {
+    const rq = tryParseJsonValue(rqItem);
     if (!rq || typeof rq !== 'object') return;
-    const rawOpts = Array.isArray(rq.options) ? rq.options : [];
+    const rawOptsCandidate = tryParseJsonValue(rq.options);
+    const rawOpts = Array.isArray(rawOptsCandidate) ? rawOptsCandidate : [];
     const options = [];
     rawOpts.forEach((ro, oIdx) => {
       let rawLabel = '';
@@ -1364,8 +1449,15 @@ function runCLIStream(opts, sendEvent) {
             stepType
           )
         ) {
-          const toolName = su.tool_name || su.name || stepType;
-          const toolArgs = su.args || su.input || su.tool_args || su;
+          const toolName = su.tool_name || su.tool_info?.tool_name || su.tool_info?.name || su.name || stepType;
+          const toolArgs =
+            su.args ||
+            su.input ||
+            su.tool_args ||
+            su.tool_info?.args ||
+            su.tool_info?.input ||
+            su.tool_info ||
+            su;
           const stepId = `agy_step_${su.step_index ?? su.id ?? stepType}`;
           if (isQuestionToolName(toolName)) {
             emitOptionQuestions(toolArgs, stepId);
@@ -1654,6 +1746,18 @@ function runCLIStream(opts, sendEvent) {
       finalizeRunningSteps('error');
       sendEvent({ type: 'error', message: redactSensitiveText(errorMessage) });
       return;
+    }
+
+    if (
+      provider === 'agy-cli' &&
+      !opts.sshHost &&
+      sessionId &&
+      latestOptionQuestions.length === 0
+    ) {
+      const recovered = recoverLocalAgyAskQuestionArgs(sessionId);
+      recovered.forEach((rawArgs, idx) => {
+        emitOptionQuestions(rawArgs, `agy_tr_${idx + 1}`);
+      });
     }
 
     if (code === 0 && !signal && completed && !emittedText.trim() && latestOptionQuestions.length > 0) {
@@ -2059,7 +2163,9 @@ function abortAllCLIStreams() {
 }
 
 function unwrapGaziPromptText(rawText) {
-  let text = String(rawText || '').trim();
+  let text = String(rawText || '')
+    .replace(/<GAZIGUI_CLIENT_NOTE>[\s\S]*?<\/GAZIGUI_CLIENT_NOTE>/gi, '')
+    .trim();
   if (!text) return '';
   const userReqMatch = text.match(/<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i);
   if (userReqMatch) {
@@ -2800,7 +2906,7 @@ def uri_to_path(u):
         return unquote(s[7:])
 
 def unwrap_prompt(raw):
-    t = (raw or "").strip()
+    t = re.sub(r"<GAZIGUI_CLIENT_NOTE>[\\s\\S]*?</GAZIGUI_CLIENT_NOTE>", "", (raw or ""), flags=re.I).strip()
     if not t:
         return ""
     m = re.search(r"<USER_REQUEST>\\s*([\\s\\S]*?)\\s*</USER_REQUEST>", t, re.I)

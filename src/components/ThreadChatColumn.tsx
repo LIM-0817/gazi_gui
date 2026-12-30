@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
 import { AgentOptionPicker } from './AgentOptionPicker';
-import { resolveTurnOptionQuestions } from '../utils/agentOptions';
+import { resolveTurnOptionDisplay } from '../utils/agentOptions';
 import {
   AlertCircle,
   ArrowRight,
@@ -164,6 +164,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
+  const [dismissedOptionTurnIds, setDismissedOptionTurnIds] = useState<Record<string, boolean>>(
+    {}
+  );
   const [branchBadgeMenu, setBranchBadgeMenu] = useState<{
     x: number;
     y: number;
@@ -503,10 +506,16 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   const renderTurnWithBranchEvents = (turn: Turn) => {
     const isLatestOwnTurn = turn.id === latestOwnTurnId;
-    const detectedOptionQuestions =
-      isLatestOwnTurn && turn.status === 'done' && !activeStreamingTurn
-        ? resolveTurnOptionQuestions(turn)
-        : [];
+    const isOptionCardDismissed = Boolean(dismissedOptionTurnIds[turn.id]);
+    const optionDisplay =
+      isLatestOwnTurn && turn.status === 'done' && !activeStreamingTurn && !isOptionCardDismissed
+        ? resolveTurnOptionDisplay(turn)
+        : { questions: [], displayMarkdown: turn.assistantResponse };
+    const detectedOptionQuestions = optionDisplay.questions;
+    const effectiveAssistantMarkdown =
+      detectedOptionQuestions.length > 0
+        ? optionDisplay.displayMarkdown
+        : turn.assistantResponse;
     const isBranchingHere = branchComposer?.turnId === turn.id;
     const forkedChildrenHere = childForksByTurnId.byTurn.get(turn.id) ?? [];
     const outgoingMergesHere = outgoingMergesByTurnId.byTurn.get(turn.id) ?? [];
@@ -649,13 +658,18 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               </>
             ) : turn.assistantResponse ? (
               <>
-                <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
-                  <AgentMarkdown text={turn.assistantResponse} />
-                </div>
+                {effectiveAssistantMarkdown.trim().length > 0 && (
+                  <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
+                    <AgentMarkdown text={effectiveAssistantMarkdown} />
+                  </div>
+                )}
                 {detectedOptionQuestions.length > 0 && (
                   <AgentOptionPicker
                     key={turn.id}
                     questions={detectedOptionQuestions}
+                    onDismiss={() =>
+                      setDismissedOptionTurnIds((prev) => ({ ...prev, [turn.id]: true }))
+                    }
                     onSelectReply={(replyText) => {
                       void sendPromptInThread(thread.id, replyText);
                     }}
@@ -664,7 +678,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                         parentThreadId: thread.id,
                         forkFromTurnId: turn.id,
                         prompt: replyText,
-                        openMode: isSplitPane ? 'focus' : 'focus',
+                        openMode: 'focus',
                       });
                     }}
                   />

@@ -80,6 +80,7 @@ export interface LocalCLIStreamRequest {
   modelId: string;
   effort?: string;
   prompt: string;
+  enableOptionCards?: boolean;
   cwd?: string;
   sshHost?: string;
   resumeSessionId?: string;

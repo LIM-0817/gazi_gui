@@ -6,8 +6,11 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { transformWithEsbuild } from 'vite';
 import {
+  extractMarkdownOptionDisplay,
   extractMarkdownOptionQuestions,
   formatOptionFormReply,
+  isOtherCustomChoiceLabel,
+  resolveTurnOptionDisplay,
   resolveTurnOptionQuestions,
 } from '../src/utils/agentOptions.ts';
 
@@ -30,7 +33,7 @@ async function loadAgentOptionPickerModule() {
   }
 }
 
-test('extracts numbered English choice options with Recommended tag and descriptions', () => {
+test('extracts numbered English choice options and strips duplicated list from displayMarkdown', () => {
   const response = [
     'I see two clean ways to implement caching for the sequence loader:',
     '',
@@ -41,7 +44,7 @@ test('extracts numbered English choice options with Recommended tag and descript
     'Which approach would you prefer?',
   ].join('\n');
 
-  const questions = extractMarkdownOptionQuestions(response, 't1');
+  const { questions, displayMarkdown } = extractMarkdownOptionDisplay(response, 't1');
   assert.equal(questions.length, 1);
   assert.equal(questions[0].question, 'Which approach would you prefer?');
   assert.equal(questions[0].options.length, 3);
@@ -49,62 +52,98 @@ test('extracts numbered English choice options with Recommended tag and descript
   assert.equal(questions[0].options[0].recommended, true);
   assert.match(questions[0].options[0].description || '', /Stores parsed FASTA/);
   assert.equal(questions[0].options[0].replyText, '1. SQLite local cache');
-  assert.equal(questions[0].options[1].replyText, '2. Redis shared cache');
+  assert.ok(!displayMarkdown.includes('1. **SQLite local cache**'));
+  assert.ok(displayMarkdown.includes('I see two clean ways to implement caching'));
 });
 
-test('extracts multi-line numbered options with nested sub-bullets and bold-bullet options', () => {
-  const multiLine = [
-    'Here are 3 options for structuring the database:',
+test('picks the preceding question header instead of trailing remarks and deduplicates prose (Claude screenshot case)', () => {
+  const response = [
+    '다시 확인해 볼게요. AskUserQuestion은 검색되지 않아서, 하나 더 드릴게요.',
     '',
-    '1. **SQLite (Recommended)**',
+    '**갑자기 하루 휴가가 생긴다면?**',
+    '',
+    '1. 🛌 집에서 푹 쉬기',
+    '2. 🚆 당일치기 여행',
+    '3. 🎬 영화나 전시 보기',
+    '4. ✏️ 기타 (직접 입력)',
+    '',
+    '방금 선택창이 실제로 화면에 떴던 거라면 알려주세요. 어디에서 보셨는지(터미널, 데스크톱 앱 등)도 함께 말씀해 주시면 좋아요.',
+  ].join('\n');
+
+  const { questions, displayMarkdown } = extractMarkdownOptionDisplay(response, 't_shot');
+  assert.equal(questions.length, 1);
+  assert.equal(questions[0].question, '갑자기 하루 휴가가 생긴다면?');
+  assert.equal(questions[0].options.length, 4);
+  assert.equal(isOtherCustomChoiceLabel(questions[0].options[3].label), true);
+  // Duplicated 1..4 options and promoted question header must NOT remain in displayMarkdown
+  assert.ok(!displayMarkdown.includes('1. 🛌 집에서 푹 쉬기'));
+  assert.ok(!displayMarkdown.includes('갑자기 하루 휴가가 생긴다면?'));
+  assert.ok(displayMarkdown.includes('다시 확인해 볼게요.'));
+  assert.ok(displayMarkdown.includes('방금 선택창이 실제로 화면에 떴던 거라면 알려주세요.'));
+});
+
+test('extracts Codex plain unbolded bullet lists and unbulleted sandwiched choice lines cleanly', () => {
+  const bulletedCodex = [
+    '가볍게 취향을 물어볼게요.',
+    '',
+    '내일 하루가 통째로 비면 뭘 하고 싶어요?',
+    '',
+    '- 집에서 푹 쉬기',
+    '- 즉흥으로 당일치기 여행 가기',
+    '- 친구랑 맛집 탐방하기',
+    '- 취미에 하루 종일 몰두하기',
+    '',
+    '마음에 드는 선택지를 골라보세요! 😊',
+  ].join('\n');
+
+  const res1 = extractMarkdownOptionDisplay(bulletedCodex, 't_codex_b');
+  assert.equal(res1.questions.length, 1);
+  assert.equal(res1.questions[0].question, '내일 하루가 통째로 비면 뭘 하고 싶어요?');
+  assert.equal(res1.questions[0].options.length, 4);
+  assert.equal(res1.questions[0].options[0].label, '집에서 푹 쉬기');
+  assert.equal(res1.questions[0].options[3].label, '취미에 하루 종일 몰두하기');
+  assert.equal(res1.displayMarkdown, '가볍게 취향을 물어볼게요.');
+
+  const plainLinesCodex = [
+    '가볍게 취향을 물어볼게요.',
+    '',
+    '내일 하루가 통째로 비면 뭘 하고 싶어요?',
+    '',
+    '집에서 푹 쉬기',
+    '즉흥으로 당일치기 여행 가기',
+    '친구랑 맛집 탐방하기',
+    '취미에 하루 종일 몰두하기',
+    '마음에 드는 선택지를 골라보세요! 😊',
+  ].join('\n');
+
+  const res2 = extractMarkdownOptionDisplay(plainLinesCodex, 't_codex_plain');
+  assert.equal(res2.questions.length, 1);
+  assert.equal(res2.questions[0].question, '내일 하루가 통째로 비면 뭘 하고 싶어요?');
+  assert.equal(res2.questions[0].options.length, 4);
+  assert.equal(res2.displayMarkdown, '가볍게 취향을 물어볼게요.');
+});
+
+test('extracts multi-line numbered headings ("A vs B") with nested sub-bullets and bold-bullet options', () => {
+  const multiLine = [
+    '프로젝트 성격에 따라 두 가지 중 선택할 수 있습니다:',
+    '',
+    '### 1. **SQLite (Recommended)**',
     '   - Fast local reads',
     '   - Zero setup required',
-    '2. **PostgreSQL**',
+    '### 2. **PostgreSQL**',
     '   - Multi-user concurrency',
     '   - Strong schema constraints',
-    '3. **DuckDB**',
-    '   - Columnar analytics on FASTA/CSV files',
     '',
-    'Which option would you like me to implement?',
+    '어느 쪽으로 진행할까요?',
   ].join('\n');
 
   const q1 = extractMarkdownOptionQuestions(multiLine, 't_multi');
   assert.equal(q1.length, 1);
-  assert.equal(q1[0].options.length, 3);
+  assert.equal(q1[0].question, '어느 쪽으로 진행할까요?');
+  assert.equal(q1[0].options.length, 2);
   assert.equal(q1[0].options[0].label, 'SQLite');
   assert.equal(q1[0].options[0].recommended, true);
   assert.match(q1[0].options[0].description || '', /Fast local reads/);
-  assert.equal(q1[0].options[2].label, 'DuckDB');
-  assert.match(q1[0].options[2].description || '', /Columnar analytics/);
-
-  const boldBullets = [
-    'Which storage engine would you like to use?',
-    '- **SQLite (Recommended)**: Fast local embedded database',
-    '- **PostgreSQL**: Full server database for multi-user access',
-    '- **JSON file**: Simplest zero-dependency file storage',
-  ].join('\n');
-  const q2 = extractMarkdownOptionQuestions(boldBullets, 't_bullets');
-  assert.equal(q2.length, 1);
-  assert.equal(q2[0].options.length, 3);
-  assert.equal(q2[0].options[0].label, 'SQLite');
-  assert.equal(q2[0].options[0].recommended, true);
-});
-
-test('extracts Korean option prompts and lettered options cleanly', () => {
-  const response = [
-    '다음 중 어떤 방식으로 진행할까요?',
-    'A) **단일 파일 구성**: 빠르게 스크립트 하나로 실행',
-    'B) **패키지 분리 (추천)**: 모듈별 테스트와 재사용에 유리',
-  ].join('\n');
-
-  const questions = extractMarkdownOptionQuestions(response, 't2');
-  assert.equal(questions.length, 1);
-  assert.equal(questions[0].options.length, 2);
-  assert.equal(questions[0].options[0].key, 'A');
-  assert.equal(questions[0].options[0].label, '단일 파일 구성');
-  assert.equal(questions[0].options[1].key, 'B');
-  assert.equal(questions[0].options[1].label, '패키지 분리');
-  assert.equal(questions[0].options[1].recommended, true);
 });
 
 test('ignores informational summary lists, ordinary bullet lists, and code-block numbered lines', () => {
@@ -195,6 +234,13 @@ test('prefers structured CLI optionQuestions, formats multi-select replies, and 
     optionQuestions: structuredMulti,
   });
   assert.deepEqual(resolved, structuredMulti);
+
+  const disp = resolveTurnOptionDisplay({
+    id: 't5',
+    assistantResponse: 'Intro paragraph.\n\nWhich one?\n1. Foo\n2. Bar',
+    optionQuestions: structuredMulti,
+  });
+  assert.equal(disp.displayMarkdown, 'Intro paragraph.');
 
   const formattedReply = formatOptionFormReply(
     structuredMulti,

@@ -2,11 +2,17 @@ import type { AgentOptionChoice, AgentOptionQuestion, Turn } from '../types.ts';
 
 const RECOMMENDED_RE = /\s*(?:\((?:recommended|추천|권장)\)|\[(?:recommended|추천|권장)\])\s*/gi;
 
-const CHOICE_CUE_RE =
-  /\?|which\b|what\s+would\s+you|would\s+you\s+(?:like|prefer)|do\s+you\s+(?:want|prefer)|please\s+(?:choose|select|pick)|\b(?:choose|select|pick)\s+(?:one|an?\b|from|between|the)|how\s+(?:should|would)\s+(?:we|i|you)|let\s+me\s+know\s+(?:which|how|what)|options?\s*:|선택|골라|고르|어떤\s*(?:것|방식|방법|방향|옵션|안)|어느\s*(?:쪽|것|방식|옵션)|원하시|진행할까요|할까요|알려\s*주/i;
+const OTHER_OPTION_RE =
+  /^(?:[^\w가-힣]*)(?:기타|직접\s*입력|다른\s*선택지|other|custom|something\s+else)(?:\s*\((?:직접\s*입력|자유\s*입력|custom|type[^)]*|specify[^)]*|write[^)]*)\))?\s*$/i;
 
-const QUESTION_MARK_OR_STRONG_CHOICE_RE =
-  /\?|please\s+(?:choose|select|pick)|\b(?:choose|select|pick)\s+(?:one|an?\b|from|between)|let\s+me\s+know\s+which|선택해|골라|어느\s*(?:쪽|것|방식)|어떤\s*(?:것|방식|방법|방향|옵션).*?(?:원하시|할까요)/i;
+const CHOICE_CUE_RE =
+  /\?|which\b|what\s+would\s+you|would\s+you\s+(?:like|prefer)|do\s+you\s+(?:want|prefer)|please\s+(?:choose|select|pick)|\b(?:choose|select|pick)\s+(?:one|an?\b|from|between|the)|how\s+(?:should|would)\s+(?:we|i|you)|let\s+me\s+know\s+(?:which|how|what)|options?\s*:|선택|골라|고르|어떤\s*(?:것|방식|방법|방향|옵션|안)|어느\s*(?:쪽|것|방식|옵션)|원하시|진행할까요|할까요|알려\s*주|해보세요/i;
+
+const EXPLICIT_PICK_PROMPT_RE =
+  /마음에\s*드는.*?(?:골라|선택)|원하시는.*?(?:골라|선택|알려)|번호.*?(?:골라|선택|입력)|하나를?\s*(?:골라|선택)|please\s+(?:choose|select|pick)\b|\b(?:choose|select|pick)\s+(?:one|an?\s+option|from\s+below|your\s+preference)\b|which\s+(?:one|option|approach)\b/i;
+
+const REDUNDANT_CLOSING_PROMPT_RE =
+  /^(?:[^\w가-힣]*)(?:마음에\s*드는.*?(?:골라|선택)[^.!?]*[.!?]?|원하시는\s*(?:선택지|옵션|번호|방식).*?(?:골라|선택)[^.!?]*[.!?]?|하나를?\s*(?:골라|선택)[^.!?]*[.!?]?|please\s+(?:choose|select|pick)[^.!?]*[.!?]?|(?:choose|select|pick)\s+one[^.!?]*[.!?]?)[\s😊🙂🙌✨]*$/i;
 
 const NON_CHOICE_HEADING_RE =
   /^(?:#+\s*)?(?:summary|changes(?:\s+made)?|what\s+changed|steps\s+(?:completed|taken)|verification|test\s+results|how\s+to\s+(?:run|test|use)|getting\s+started|files\s+(?:changed|updated)|요약|변경\s*사항|수정\s*내역|실행\s*방법|검증\s*결과)\s*:?$/i;
@@ -14,8 +20,11 @@ const NON_CHOICE_HEADING_RE =
 const MULTI_SELECT_CUE_RE =
   /select\s+all\s+that\s+apply|choose\s+(?:one\s+or\s+more|any|multiple)|multiple\s+options|복수\s*선택|모두\s*선택|여러\s*개/i;
 
-function stripFencedCodeBlocks(markdown: string): string {
-  return String(markdown || '').replace(/```[\s\S]*?```/g, '\n[code]\n');
+const CIRCLED_NUMS = '①②③④⑤⑥⑦⑧⑨';
+const KEYCAP_DIGIT_RE = /^([1-9])\uFE0F?\u20E3\s+(.+)$/;
+
+export function isOtherCustomChoiceLabel(label: string): boolean {
+  return OTHER_OPTION_RE.test(String(label || '').trim());
 }
 
 function cleanInlineMarkdown(raw: string): string {
@@ -26,6 +35,11 @@ function cleanInlineMarkdown(raw: string): string {
     .replace(/\*([^*]+)\*/g, '$1')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function endsWithQuestionMark(line: string): boolean {
+  const cleaned = cleanInlineMarkdown(line.replace(/^#+\s*/, ''));
+  return /\?["')\]\s😊🙂🤔✨]*$/.test(cleaned);
 }
 
 function splitOptionLabelAndDescription(
@@ -97,66 +111,140 @@ function splitOptionLabelAndDescription(
   };
 }
 
-interface RawLineInfo {
+interface SourceLine {
+  origLineIdx: number;
   raw: string;
   trimmed: string;
   indented: boolean;
+  inCodeFence: boolean;
 }
 
 interface ParsedRawItem {
-  kind: 'number' | 'letter' | 'named' | 'bold-bullet';
+  kind: 'number' | 'letter' | 'named' | 'bullet' | 'plain-choice';
   key: string;
   seqIndex: number;
   body: string;
-  lineIdx: number;
+  nonEmptyIdx: number;
+  origStartLine: number;
+  origEndLine: number;
   extraLines: string[];
 }
 
-function parseOptionLine(lineInfo: RawLineInfo, lineIdx: number): ParsedRawItem | null {
-  const { trimmed, indented } = lineInfo;
-  if (!trimmed || trimmed === '[code]') return null;
+function buildSourceLines(markdown: string): SourceLine[] {
+  const split = String(markdown || '').split(/\r?\n/);
+  const result: SourceLine[] = [];
+  let inFence = false;
 
-  // Indented sub-bullets belong to the parent option, not top-level option headers
-  if (indented && /^[-*•]\s+/.test(trimmed)) {
-    return null;
+  for (let i = 0; i < split.length; i++) {
+    const raw = split[i];
+    const trimmed = raw.trim();
+    if (/^```/.test(trimmed)) {
+      result.push({
+        origLineIdx: i,
+        raw,
+        trimmed,
+        indented: false,
+        inCodeFence: true,
+      });
+      inFence = !inFence;
+      continue;
+    }
+    result.push({
+      origLineIdx: i,
+      raw,
+      trimmed,
+      indented: /^(?: {2,}|\t)/.test(raw),
+      inCodeFence: inFence,
+    });
+  }
+  return result;
+}
+
+function parseExplicitOptionLine(
+  line: SourceLine,
+  nonEmptyIdx: number
+): ParsedRawItem | null {
+  const { trimmed, indented, inCodeFence, origLineIdx } = line;
+  if (!trimmed || inCodeFence) return null;
+  if (indented && /^[-*•]\s+/.test(trimmed)) return null;
+
+  // Strip optional Markdown heading prefix on numbered/lettered options (e.g. "### 1. SQLite")
+  const unheaded = trimmed.replace(/^#{1,4}\s+/, '');
+
+  // Circled numbers ①..⑨
+  const circledIdx = CIRCLED_NUMS.indexOf(unheaded[0] || '');
+  if (circledIdx >= 0 && unheaded.slice(1).trim().length > 0) {
+    const num = circledIdx + 1;
+    return {
+      kind: 'number',
+      key: String(num),
+      seqIndex: num,
+      body: unheaded.slice(1).trim(),
+      nonEmptyIdx,
+      origStartLine: origLineIdx,
+      origEndLine: origLineIdx,
+      extraLines: [],
+    };
   }
 
-  // 1. / 1) / **1.**
-  const numMatch = trimmed.match(/^(?:\*\*)?(\d{1,2})[.)](?:\*\*)?\s+(.+)$/);
+  // Keycap emoji digits 1️⃣..9️⃣
+  const keycapMatch = unheaded.match(KEYCAP_DIGIT_RE);
+  if (keycapMatch) {
+    const num = Number(keycapMatch[1]);
+    return {
+      kind: 'number',
+      key: String(num),
+      seqIndex: num,
+      body: keycapMatch[2].trim(),
+      nonEmptyIdx,
+      origStartLine: origLineIdx,
+      origEndLine: origLineIdx,
+      extraLines: [],
+    };
+  }
+
+  // 1. / 1) / [1] / (1) / **1.**
+  const numMatch = unheaded.match(
+    /^(?:\*\*)?(?:(\d{1,2})[.)]|\((\d{1,2})\)|\[(\d{1,2})\])(?:\*\*)?\s+(.+)$/
+  );
   if (numMatch) {
-    const num = Number(numMatch[1]);
+    const num = Number(numMatch[1] || numMatch[2] || numMatch[3]);
     if (num >= 1 && num <= 9) {
       return {
         kind: 'number',
         key: String(num),
         seqIndex: num,
-        body: numMatch[2].trim(),
-        lineIdx,
+        body: numMatch[4].trim(),
+        nonEmptyIdx,
+        origStartLine: origLineIdx,
+        origEndLine: origLineIdx,
         extraLines: [],
       };
     }
   }
 
-  // - **Option A**: / Option 1: / 옵션 1:
-  const namedMatch = trimmed.match(
-    /^(?:[-*•]\s+)?(?:\*\*)?(?:option|choice|approach|안|옵션|방법)\s+([1-9]|[A-F])(?:\*\*)?\s*[:.)\-–—]\s*(.+)$/i
+  // Option 1: / Option A: / 옵션 1: / 방법 1: / A안:
+  const namedMatch = unheaded.match(
+    /^(?:[-*•]\s+)?(?:\*\*)?(?:(?:option|choice|approach|안|옵션|방법)\s*([1-9]|[A-F])|([A-F]|[\d])안)(?:\*\*)?\s*[:.)\-–—]\s*(.+)$/i
   );
   if (namedMatch) {
-    const token = namedMatch[1].toUpperCase();
+    const token = (namedMatch[1] || namedMatch[2]).toUpperCase();
     const isDigit = /^\d$/.test(token);
     const seqIndex = isDigit ? Number(token) : token.charCodeAt(0) - 64;
     return {
       kind: 'named',
       key: token,
       seqIndex,
-      body: namedMatch[2].trim(),
-      lineIdx,
+      body: namedMatch[3].trim(),
+      nonEmptyIdx,
+      origStartLine: origLineIdx,
+      origEndLine: origLineIdx,
       extraLines: [],
     };
   }
 
   // A. / A) / **A)**
-  const letterMatch = trimmed.match(/^(?:[-*•]\s+)?(?:\*\*)?([A-F])[.)](?:\*\*)?\s+(.+)$/);
+  const letterMatch = unheaded.match(/^(?:[-*•]\s+)?(?:\*\*)?([A-F])[.)](?:\*\*)?\s+(.+)$/);
   if (letterMatch) {
     const letter = letterMatch[1].toUpperCase();
     return {
@@ -164,23 +252,25 @@ function parseOptionLine(lineInfo: RawLineInfo, lineIdx: number): ParsedRawItem 
       key: letter,
       seqIndex: letter.charCodeAt(0) - 64,
       body: letterMatch[2].trim(),
-      lineIdx,
+      nonEmptyIdx,
+      origStartLine: origLineIdx,
+      origEndLine: origLineIdx,
       extraLines: [],
     };
   }
 
-  // Top-level bold-titled bullet: - **SQLite (Recommended)**: Fast local DB
+  // Top-level Markdown bullet (both bold "- **SQLite**: ..." and plain "- 집에서 푹 쉬기")
   if (!indented) {
-    const boldBullet = trimmed.match(
-      /^[-*•]\s+(\*\*[^*]{2,64}\*\*(?:\s*\((?:recommended|추천|권장)\))?\s*(?:[:\-–—]\s*.+)?)$/i
-    );
-    if (boldBullet) {
+    const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+    if (bulletMatch && bulletMatch[1].trim().length >= 2 && bulletMatch[1].trim().length <= 130) {
       return {
-        kind: 'bold-bullet',
+        kind: 'bullet',
         key: '',
         seqIndex: 0,
-        body: boldBullet[1].trim(),
-        lineIdx,
+        body: bulletMatch[1].trim(),
+        nonEmptyIdx,
+        origStartLine: origLineIdx,
+        origEndLine: origLineIdx,
         extraLines: [],
       };
     }
@@ -190,74 +280,180 @@ function parseOptionLine(lineInfo: RawLineInfo, lineIdx: number): ParsedRawItem 
 }
 
 function isOptionContinuationLine(
-  lineInfo: RawLineInfo,
+  line: SourceLine,
   groupKind: ParsedRawItem['kind']
 ): boolean {
-  const { trimmed, indented } = lineInfo;
-  if (!trimmed || trimmed === '[code]') return false;
+  const { trimmed, indented, inCodeFence } = line;
+  if (!trimmed || inCodeFence) return false;
   if (/^#+\s/.test(trimmed)) return false;
-  // A closing question sentence is NOT an option sub-description
-  if (/\?\s*$/.test(trimmed) || CHOICE_CUE_RE.test(trimmed)) return false;
+  if (endsWithQuestionMark(trimmed) || EXPLICIT_PICK_PROMPT_RE.test(trimmed)) return false;
   if (indented) return true;
-  if (groupKind !== 'bold-bullet' && /^[-*•]\s+/.test(trimmed)) return true;
+  if (groupKind !== 'bullet' && groupKind !== 'plain-choice' && /^[-*•]\s+/.test(trimmed)) {
+    return true;
+  }
   return false;
 }
 
-export function extractMarkdownOptionQuestions(
+function tryExtractSandwichedPlainLines(
+  tail: SourceLine[]
+): ParsedRawItem[] | null {
+  // Detects 2..6 short unbulleted choice lines sandwiched right between a '?' question line
+  // and a closing choice prompt (e.g. Codex's plain-line choices without '-' or '1.').
+  for (let qIdx = tail.length - 3; qIdx >= 0; qIdx--) {
+    const qLine = tail[qIdx];
+    if (qLine.inCodeFence || !endsWithQuestionMark(qLine.trimmed)) continue;
+
+    const candidates: ParsedRawItem[] = [];
+    let endPromptFound = false;
+
+    for (let j = qIdx + 1; j < tail.length; j++) {
+      const cur = tail[j];
+      if (cur.inCodeFence) break;
+      if (EXPLICIT_PICK_PROMPT_RE.test(cur.trimmed) || (j > qIdx + 2 && endsWithQuestionMark(cur.trimmed))) {
+        endPromptFound = true;
+        break;
+      }
+      // Must be a concise choice phrase (not a long multi-sentence paragraph)
+      if (
+        cur.trimmed.length < 2 ||
+        cur.trimmed.length > 64 ||
+        /^#+\s/.test(cur.trimmed) ||
+        /[.!?]\s+.+[.!?]$/.test(cur.trimmed)
+      ) {
+        break;
+      }
+      const seq = candidates.length + 1;
+      candidates.push({
+        kind: 'plain-choice',
+        key: String(seq),
+        seqIndex: seq,
+        body: cur.trimmed,
+        nonEmptyIdx: j,
+        origStartLine: cur.origLineIdx,
+        origEndLine: cur.origLineIdx,
+        extraLines: [],
+      });
+    }
+
+    if (endPromptFound && candidates.length >= 2 && candidates.length <= 6) {
+      return candidates;
+    }
+  }
+  return null;
+}
+
+function selectBestQuestionHeader(
+  leadingLines: SourceLine[],
+  trailingLines: SourceLine[]
+): { text: string; promotedOrigLineIdx: number | null } {
+  // 1. Highest priority: immediate line right above the options if it ends with '?' or ':'
+  //    or is a bold/heading prompt (e.g. "**갑자기 하루 휴가가 생긴다면?**" or "내일 하루가 통째로 비면 뭘 하고 싶어요?")
+  for (let i = leadingLines.length - 1; i >= 0; i--) {
+    const cand = leadingLines[i];
+    if (endsWithQuestionMark(cand.trimmed)) {
+      return {
+        text: cleanInlineMarkdown(cand.trimmed.replace(/^#+\s*/, '')),
+        promotedOrigLineIdx: i === leadingLines.length - 1 ? cand.origLineIdx : null,
+      };
+    }
+  }
+
+  // 2. Trailing line that explicitly asks a question ending with '?'
+  for (let i = 0; i < trailingLines.length; i++) {
+    const cand = trailingLines[i];
+    if (endsWithQuestionMark(cand.trimmed)) {
+      return {
+        text: cleanInlineMarkdown(cand.trimmed.replace(/^#+\s*/, '')),
+        promotedOrigLineIdx: cand.origLineIdx,
+      };
+    }
+  }
+
+  // 3. Immediate leading line if it is a concise prompt/heading (<= 72 chars)
+  const immediateLead = leadingLines[leadingLines.length - 1];
+  if (
+    immediateLead &&
+    immediateLead.trimmed.length <= 72 &&
+    (CHOICE_CUE_RE.test(immediateLead.trimmed) || /[:：]\s*$/.test(immediateLead.trimmed))
+  ) {
+    return {
+      text: cleanInlineMarkdown(immediateLead.trimmed.replace(/^#+\s*/, '')),
+      promotedOrigLineIdx: immediateLead.origLineIdx,
+    };
+  }
+
+  // 4. Short explicit pick prompt in trailing lines (never a long multi-sentence paragraph!)
+  const shortTrailing = trailingLines.find(
+    (l) => l.trimmed.length <= 64 && EXPLICIT_PICK_PROMPT_RE.test(l.trimmed)
+  );
+  if (shortTrailing) {
+    return {
+      text: cleanInlineMarkdown(shortTrailing.trimmed.replace(/^#+\s*/, '')),
+      promotedOrigLineIdx: shortTrailing.origLineIdx,
+    };
+  }
+
+  return {
+    text: 'Choose an option',
+    promotedOrigLineIdx: null,
+  };
+}
+
+export interface ExtractedTurnOptionDisplay {
+  questions: AgentOptionQuestion[];
+  displayMarkdown: string;
+}
+
+export function extractMarkdownOptionDisplay(
   assistantResponse: string,
   turnId = 'turn'
-): AgentOptionQuestion[] {
-  const stripped = stripFencedCodeBlocks(assistantResponse);
-  const rawLines: RawLineInfo[] = stripped
-    .split(/\r?\n/)
-    .map((raw) => ({
-      raw,
-      trimmed: raw.trim(),
-      indented: /^(?: {2,}|\t)/.test(raw),
-    }))
-    .filter((l) => l.trimmed.length > 0);
+): ExtractedTurnOptionDisplay {
+  const rawText = String(assistantResponse || '');
+  const allLines = buildSourceLines(rawText);
+  const nonEmpty = allLines.filter((l) => l.trimmed.length > 0);
 
-  if (rawLines.length < 3) return [];
+  if (nonEmpty.length < 3) {
+    return { questions: [], displayMarkdown: rawText };
+  }
 
-  // Inspect the tail window (last 40 non-empty lines) where interactive choices appear
-  const tail = rawLines.slice(-40);
+  const tailOffset = Math.max(0, nonEmpty.length - 42);
+  const tail = nonEmpty.slice(tailOffset);
 
   const groups: ParsedRawItem[][] = [];
   let currentGroup: ParsedRawItem[] = [];
-  let lastItemLineIdx = -1;
+  let lastItemNonEmptyIdx = -1;
 
   for (let i = 0; i < tail.length; i++) {
-    const parsed = parseOptionLine(tail[i], i);
+    const parsed = parseExplicitOptionLine(tail[i], i);
     if (parsed) {
       if (currentGroup.length === 0) {
-        if (parsed.kind === 'bold-bullet' || parsed.seqIndex === 1) {
-          if (parsed.kind === 'bold-bullet') {
+        if (parsed.kind === 'bullet' || parsed.seqIndex === 1) {
+          if (parsed.kind === 'bullet') {
             parsed.seqIndex = 1;
             parsed.key = '1';
           }
           currentGroup = [parsed];
-          lastItemLineIdx = i;
+          lastItemNonEmptyIdx = i;
         }
       } else {
         const prev = currentGroup[currentGroup.length - 1];
         const sameKind = parsed.kind === prev.kind;
-        const nextSeq =
-          parsed.kind === 'bold-bullet' ? prev.seqIndex + 1 : parsed.seqIndex;
-        if (sameKind && nextSeq === prev.seqIndex + 1 && i - lastItemLineIdx <= 7) {
-          if (parsed.kind === 'bold-bullet') {
+        const nextSeq = parsed.kind === 'bullet' ? prev.seqIndex + 1 : parsed.seqIndex;
+        if (sameKind && nextSeq === prev.seqIndex + 1 && i - lastItemNonEmptyIdx <= 7) {
+          if (parsed.kind === 'bullet') {
             parsed.seqIndex = nextSeq;
             parsed.key = String(nextSeq);
           }
           currentGroup.push(parsed);
-          lastItemLineIdx = i;
-        } else if (parsed.kind === 'bold-bullet' || parsed.seqIndex === 1) {
+          lastItemNonEmptyIdx = i;
+        } else if (parsed.kind === 'bullet' || parsed.seqIndex === 1) {
           if (currentGroup.length >= 2) groups.push(currentGroup);
-          if (parsed.kind === 'bold-bullet') {
+          if (parsed.kind === 'bullet') {
             parsed.seqIndex = 1;
             parsed.key = '1';
           }
           currentGroup = [parsed];
-          lastItemLineIdx = i;
+          lastItemNonEmptyIdx = i;
         } else {
           if (currentGroup.length >= 2) groups.push(currentGroup);
           currentGroup = [];
@@ -266,11 +462,12 @@ export function extractMarkdownOptionQuestions(
     } else if (currentGroup.length > 0) {
       const activeItem = currentGroup[currentGroup.length - 1];
       if (
-        i - activeItem.lineIdx <= 5 &&
+        i - activeItem.nonEmptyIdx <= 5 &&
         isOptionContinuationLine(tail[i], activeItem.kind)
       ) {
         activeItem.extraLines.push(tail[i].trimmed);
-        lastItemLineIdx = i;
+        activeItem.origEndLine = tail[i].origLineIdx;
+        lastItemNonEmptyIdx = i;
       }
     }
   }
@@ -278,63 +475,69 @@ export function extractMarkdownOptionQuestions(
     groups.push(currentGroup);
   }
 
-  if (groups.length === 0) return [];
-  const chosenGroup = groups[groups.length - 1];
-  if (chosenGroup.length < 2 || chosenGroup.length > 6) return [];
+  let chosenGroup: ParsedRawItem[] | null =
+    groups.length > 0 ? groups[groups.length - 1] : null;
 
-  const firstIdx = chosenGroup[0].lineIdx;
-  const lastItem = chosenGroup[chosenGroup.length - 1];
-  const lastConsumedIdx = lastItem.lineIdx + lastItem.extraLines.length;
-
-  // Walk any remaining lines after the last option (skipping lines already consumed into lastItem.extraLines)
-  let afterStartIdx = lastItem.lineIdx + 1;
-  while (
-    afterStartIdx < tail.length &&
-    lastItem.extraLines.includes(tail[afterStartIdx].trimmed) &&
-    afterStartIdx <= lastConsumedIdx
-  ) {
-    afterStartIdx++;
+  if (!chosenGroup || chosenGroup.length < 2 || chosenGroup.length > 6) {
+    chosenGroup = tryExtractSandwichedPlainLines(tail);
   }
-  const trailingLines = tail
-    .slice(afterStartIdx)
-    .map((l) => l.trimmed)
-    .filter((l) => l !== '[code]');
 
-  // Options should live at the end of the turn (at most 3 closing lines after them)
-  if (trailingLines.length > 3) return [];
+  if (!chosenGroup || chosenGroup.length < 2 || chosenGroup.length > 6) {
+    return { questions: [], displayMarkdown: rawText };
+  }
+
+  const firstNonEmptyIdx = chosenGroup[0].nonEmptyIdx;
+  const lastItem = chosenGroup[chosenGroup.length - 1];
+
+  let afterIdx = lastItem.nonEmptyIdx + 1;
+  while (
+    afterIdx < tail.length &&
+    tail[afterIdx].origLineIdx <= lastItem.origEndLine
+  ) {
+    afterIdx++;
+  }
+
+  const trailingLines = tail.slice(afterIdx).filter((l) => !l.inCodeFence);
+  if (trailingLines.length > 3) {
+    return { questions: [], displayMarkdown: rawText };
+  }
 
   const leadingLines = tail
-    .slice(Math.max(0, firstIdx - 3), firstIdx)
-    .map((l) => l.trimmed)
-    .filter((l) => l !== '[code]');
+    .slice(Math.max(0, firstNonEmptyIdx - 3), firstNonEmptyIdx)
+    .filter((l) => !l.inCodeFence);
 
-  const immediateHeading = leadingLines[leadingLines.length - 1] || '';
-  const contextNearOptions = [...leadingLines, ...trailingLines].join(' ');
+  const immediateHeading = leadingLines[leadingLines.length - 1]?.trimmed || '';
+  const contextText = [
+    ...leadingLines.map((l) => l.trimmed),
+    ...trailingLines.map((l) => l.trimmed),
+  ].join(' ');
 
-  // Bold-bullet lists are common in ordinary prose, so require a stricter question/choice cue
-  if (chosenGroup[0].kind === 'bold-bullet') {
-    if (!QUESTION_MARK_OR_STRONG_CHOICE_RE.test(contextNearOptions)) {
-      return [];
+  // Plain bullet lists are very common in ordinary answers, so require an explicit '?' question
+  // or an explicit pick prompt ("골라보세요", "선택해 주세요", "choose one", etc.)
+  if (chosenGroup[0].kind === 'bullet' || chosenGroup[0].kind === 'plain-choice') {
+    const hasQuestionMark =
+      leadingLines.some((l) => endsWithQuestionMark(l.trimmed)) ||
+      trailingLines.some((l) => endsWithQuestionMark(l.trimmed));
+    const hasExplicitPick = EXPLICIT_PICK_PROMPT_RE.test(contextText);
+    if (!hasQuestionMark && !hasExplicitPick) {
+      return { questions: [], displayMarkdown: rawText };
     }
-  } else if (!CHOICE_CUE_RE.test(contextNearOptions)) {
-    return [];
+  } else if (!CHOICE_CUE_RE.test(contextText)) {
+    return { questions: [], displayMarkdown: rawText };
   }
 
   if (
     NON_CHOICE_HEADING_RE.test(immediateHeading) &&
-    !trailingLines.some((l) => CHOICE_CUE_RE.test(l))
+    !trailingLines.some((l) => endsWithQuestionMark(l.trimmed) || EXPLICIT_PICK_PROMPT_RE.test(l.trimmed))
   ) {
-    return [];
+    return { questions: [], displayMarkdown: rawText };
   }
 
-  const questionLine =
-    [...trailingLines].reverse().find((l) => CHOICE_CUE_RE.test(l)) ||
-    [...leadingLines].reverse().find((l) => CHOICE_CUE_RE.test(l)) ||
-    immediateHeading ||
-    'Choose an option to continue';
-
-  const cleanQuestion = cleanInlineMarkdown(questionLine.replace(/^#+\s*/, ''));
-  const multiSelect = MULTI_SELECT_CUE_RE.test(contextNearOptions);
+  const { text: cleanQuestion, promotedOrigLineIdx } = selectBestQuestionHeader(
+    leadingLines,
+    trailingLines
+  );
+  const multiSelect = MULTI_SELECT_CUE_RE.test(contextText);
 
   const options: AgentOptionChoice[] = chosenGroup.map((item, idx) => {
     const { label, description, recommended } = splitOptionLabelAndDescription(
@@ -352,16 +555,53 @@ export function extractMarkdownOptionQuestions(
     };
   });
 
-  if (options.some((o) => !o.label)) return [];
+  if (options.some((o) => !o.label)) {
+    return { questions: [], displayMarkdown: rawText };
+  }
 
-  return [
-    {
-      id: `${turnId}_q_1`,
-      question: cleanQuestion,
-      ...(multiSelect ? { multiSelect: true } : {}),
-      options,
-    },
-  ];
+  // Build deduplicated displayMarkdown by removing the option list lines (and the promoted
+  // question header line + any purely redundant "마음에 드는 선택지를 골라보세요!" footer line)
+  // so options are shown ONLY inside the interactive card, never repeated twice!
+  const removedOrigLines = new Set<number>();
+  const blockStartOrig = chosenGroup[0].origStartLine;
+  const blockEndOrig = lastItem.origEndLine;
+  for (let ln = blockStartOrig; ln <= blockEndOrig; ln++) {
+    removedOrigLines.add(ln);
+  }
+  if (promotedOrigLineIdx !== null) {
+    removedOrigLines.add(promotedOrigLineIdx);
+  }
+  for (const tr of trailingLines) {
+    if (REDUNDANT_CLOSING_PROMPT_RE.test(tr.trimmed)) {
+      removedOrigLines.add(tr.origLineIdx);
+    }
+  }
+
+  const rawSplit = rawText.split(/\r?\n/);
+  const keptLines = rawSplit.filter((_, idx) => !removedOrigLines.has(idx));
+  const displayMarkdown = keptLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return {
+    questions: [
+      {
+        id: `${turnId}_q_1`,
+        question: cleanQuestion,
+        ...(multiSelect ? { multiSelect: true } : {}),
+        options,
+      },
+    ],
+    displayMarkdown,
+  };
+}
+
+export function extractMarkdownOptionQuestions(
+  assistantResponse: string,
+  turnId = 'turn'
+): AgentOptionQuestion[] {
+  return extractMarkdownOptionDisplay(assistantResponse, turnId).questions;
 }
 
 export function formatOptionFormReply(
@@ -387,16 +627,37 @@ export function formatOptionFormReply(
   return lines.join('\n').trim();
 }
 
+export function resolveTurnOptionDisplay(
+  turn: Pick<Turn, 'id' | 'assistantResponse' | 'optionQuestions'>
+): ExtractedTurnOptionDisplay {
+  const rawText = String(turn.assistantResponse || '');
+  if (Array.isArray(turn.optionQuestions) && turn.optionQuestions.length > 0) {
+    const valid = turn.optionQuestions.filter(
+      (q) => q && Array.isArray(q.options) && q.options.length > 0
+    );
+    if (valid.length > 0) {
+      // If the agent ALSO echoed the same list in prose, strip any echoed Markdown option block too!
+      const mdParsed = extractMarkdownOptionDisplay(rawText, turn.id);
+      const onlyEchoedQuestion =
+        valid.length === 1 && rawText.trim() === valid[0].question.trim();
+      return {
+        questions: valid,
+        displayMarkdown: onlyEchoedQuestion
+          ? ''
+          : mdParsed.questions.length > 0
+          ? mdParsed.displayMarkdown
+          : rawText,
+      };
+    }
+  }
+  if (!rawText.trim()) {
+    return { questions: [], displayMarkdown: rawText };
+  }
+  return extractMarkdownOptionDisplay(rawText, turn.id);
+}
+
 export function resolveTurnOptionQuestions(
   turn: Pick<Turn, 'id' | 'assistantResponse' | 'optionQuestions'>
 ): AgentOptionQuestion[] {
-  if (Array.isArray(turn.optionQuestions) && turn.optionQuestions.length > 0) {
-    return turn.optionQuestions.filter(
-      (q) => q && Array.isArray(q.options) && q.options.length > 0
-    );
-  }
-  if (!turn.assistantResponse || !turn.assistantResponse.trim()) {
-    return [];
-  }
-  return extractMarkdownOptionQuestions(turn.assistantResponse, turn.id);
+  return resolveTurnOptionDisplay(turn).questions;
 }
