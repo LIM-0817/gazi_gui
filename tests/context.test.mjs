@@ -87,3 +87,64 @@ test('a streaming fork stays frozen, including after parent completion', () => {
   }
   assert.deepEqual(ctx(frozen, [{...a,status:'error'},b], root).effectiveTurns, []);
 });
+
+test('compact turn supersedes compacted turns and merges while preserving pre-compact child forks', () => {
+  const compactTurn = {
+    ...a,
+    id: 'cmp',
+    kind: 'compact',
+    index: 2,
+    userPrompt: '/compact',
+    assistantResponse: 'Compacted summary covering turn a and merged conclusion',
+    compactedTurnIds: ['a', 'm'],
+    compactedCount: 2,
+    compactedMergeCount: 1,
+    sourceTurnIds: ['a', 'm'],
+    attachments: undefined,
+  };
+  const followUp = {
+    ...a,
+    id: 'd',
+    index: 3,
+    userPrompt: 'next question',
+    assistantResponse: 'next answer',
+    sourceTurnIds: ['cmp'],
+    attachments: undefined,
+  };
+  const postCompactChild = {
+    id: 'postChild',
+    workspaceId: 'ws',
+    parentThreadId: 'root',
+    forkFromTurnId: 'cmp',
+  };
+
+  // Root thread uses compact summary + followUp instead of a & m
+  const rootReport = ctx(root, [a, b, merge, compactTurn, followUp], child);
+  assert.deepEqual(
+    rootReport.effectiveTurns.map((t) => t.turn.id),
+    ['cmp', 'd']
+  );
+  assert.equal(rootReport.effectiveTurns[0].turn.userPrompt, '[Compacted conversation summary]');
+
+  // Pre-compact child forked from 'a' still inherits original 'a' untouched
+  const preForkReport = ctx(child, [a, b, merge, compactTurn, followUp], root);
+  assert.deepEqual(
+    preForkReport.effectiveTurns.map((t) => t.turn.id),
+    ['a', 'b']
+  );
+
+  // Post-compact child forked from 'cmp' inherits only the compact checkpoint
+  const postForkReport = ctx(postCompactChild, [a, b, merge, compactTurn, followUp], root, child);
+  assert.deepEqual(
+    postForkReport.effectiveTurns.map((t) => t.turn.id),
+    ['cmp']
+  );
+
+  // Muting the compact turn restores original turns a & m (and invalidates d derived from cmp)
+  const mutedCompact = {...compactTurn, excludedFromContext: true};
+  const restoredReport = ctx(root, [a, b, merge, mutedCompact, followUp], child);
+  assert.deepEqual(
+    restoredReport.effectiveTurns.map((t) => t.turn.id),
+    ['a', 'm']
+  );
+});

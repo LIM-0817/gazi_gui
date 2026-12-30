@@ -117,6 +117,14 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
     const end = child ? list.findIndex(t => t.id === child.forkFromTurnId) : list.length - 1;
     if (child && end < 0) return null;
     const includedTurns = list.slice(0, end + 1);
+    const supersededIds = new Set<string>();
+    for (const candidate of includedTurns) {
+      if (candidate.kind === 'compact' && valid(candidate) && Array.isArray(candidate.compactedTurnIds)) {
+        for (const cid of candidate.compactedTurnIds) {
+          supersededIds.add(cid);
+        }
+      }
+    }
     if (child) {
       const excludedAfterForkTurns = list.slice(end + 1);
       totalBlockedAfterForkTurns += excludedAfterForkTurns.length;
@@ -125,12 +133,16 @@ export function contextFor(workspaceId: string | null, threads: ThreadNode[], tu
     for (const original of includedTurns) {
       if (original.excludedFromContext) totalMutedTurns++;
       const atFork = child && original.index === end;
+      if (!atFork && supersededIds.has(original.id)) continue;
       const snapshot = atFork ? child.forkSnapshot : undefined;
       // A deliberately frozen streaming prefix is usable only at its own fork.
       const frozen = atFork && original.status === 'streaming' && validSource(original.id, child);
       if (!valid(original) && !frozen) continue;
       let turn = original.kind === 'merge'
-        ? {...original, userPrompt: '[Merged branch conclusion]', attachments: undefined} : original;
+        ? {...original, userPrompt: '[Merged branch conclusion]', attachments: undefined}
+        : original.kind === 'compact'
+        ? {...original, userPrompt: '[Compacted conversation summary]', attachments: undefined}
+        : original;
       if (atFork) {
         const text = snapshot ?? original.assistantResponse;
         if (!text.trim() || !original.assistantResponse.startsWith(text)) continue;

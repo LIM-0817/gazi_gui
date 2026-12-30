@@ -732,6 +732,7 @@ interface AppState {
     prompt: string,
     attachments?: ContextAttachment[]
   ) => Promise<void>;
+  compactThread: (threadId: string, instruction?: string) => Promise<void>;
   generateMergeSummaryDraft: (
     childThreadId: string,
     signal: AbortSignal,
@@ -3593,6 +3594,232 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
     }
   }),
+
+  compactThread: async (threadId, instruction) => {
+    const state = get();
+    const thread = state.threads.find((t) => t.id === threadId);
+    if (!thread || !state.activeWorkspaceId) return;
+
+    const report = state.buildContextReport(threadId);
+    if (!report) return;
+    const ownEffective = report.effectiveTurns
+      .filter((item) => !item.isInherited)
+      .map((item) => item.turn);
+    if (ownEffective.length === 0) return;
+
+    const allPriorOwnTurns = report.ownTurns;
+    let compactedCount = 0;
+    let compactedMergeCount = 0;
+    for (const t of ownEffective) {
+      if (t.kind === 'compact') {
+        compactedCount += t.compactedCount ?? 0;
+        compactedMergeCount += t.compactedMergeCount ?? 0;
+      } else if (t.kind === 'merge') {
+        compactedMergeCount += 1;
+      } else {
+        compactedCount += 1;
+      }
+    }
+
+    const activeWs = state.workspaces.find((w) => w.id === thread.workspaceId);
+    const target = resolveThreadTarget(thread, activeWs, state.turns, state.settings);
+    const provider = target.provider;
+    const modelId = target.modelId;
+    const now = Date.now();
+    const cleanInstruction = instruction?.trim() || '';
+    const nextIndex = allPriorOwnTurns.length;
+    const turnId = uid('turn');
+
+    const compactTurn: Turn = {
+      id: turnId,
+      workspaceId: thread.workspaceId,
+      threadId,
+      index: nextIndex,
+      kind: 'compact',
+      compactedTurnIds: allPriorOwnTurns.map((t) => t.id),
+      compactedCount,
+      compactedMergeCount,
+      sourceTurnIds: ownEffective.map((t) => t.id),
+      userPrompt: cleanInstruction ? `/compact ${cleanInstruction}` : '/compact',
+      assistantResponse: '',
+      status: 'streaming',
+      provider,
+      modelId,
+      createdAt: now,
+    };
+
+    await db.turns.add(compactTurn);
+    const runWsId = thread.workspaceId;
+    const zoneRootId = getRootAncestorId(threadId, state.threads);
+    const knownWsRootIds = state.threads
+      .filter((t) => t.workspaceId === runWsId && t.parentThreadId === null)
+      .map((t) => t.id);
+
+    set((prev) => ({
+      turns: prev.activeWorkspaceId === runWsId ? [...prev.turns, compactTurn] : prev.turns,
+      runningWorkspaceIds: {
+        ...prev.runningWorkspaceIds,
+        [runWsId]: (prev.runningWorkspaceIds[runWsId] ?? 0) + 1,
+      },
+      runningRootThreadIds: {
+        ...prev.runningRootThreadIds,
+        [zoneRootId]: (prev.runningRootThreadIds[zoneRootId] ?? 0) + 1,
+      },
+    }));
+
+    const controller = new AbortController();
+    activeRuns.set(turnId, {
+      controller,
+      workspaceId: runWsId,
+      threadId,
+    });
+
+    const messages: ChatMessagePayload[] = [];
+    for (const t of ownEffective) {
+      messages.push({ role: 'user', content: t.userPrompt });
+      messages.push({ role: 'assistant', content: t.assistantResponse });
+    }
+    const compactPrompt = [
+      'Compact all earlier conversation turns and merged branch conclusions above into a concise, self-contained summary checkpoint.',
+      'Preserve: (1) key goals and decisions, (2) modified files/functions and technical details, (3) merged conclusions from other branches/agents, and (4) any open tasks or next steps.',
+      'Write clean Markdown bullets without preamble.',
+      ...(cleanInstruction ? [`Additional focus from user: ${cleanInstruction}`] : []),
+    ].join('\n');
+    messages.push({ role: 'user', content: compactPrompt });
+
+    let fullAnswer = '';
+    let turnSucceeded = false;
+
+    const pacer = createSmoothStreamPacer({
+      onUpdate: (displayed) => {
+        set((prev) => ({
+          turns:
+            prev.activeWorkspaceId === runWsId
+              ? prev.turns.map((t) =>
+                  t.id === turnId ? { ...t, assistantResponse: displayed } : t
+                )
+              : prev.turns,
+        }));
+      },
+    });
+
+    try {
+      await streamLLMResponse({
+        provider,
+        modelId,
+        effort: target.effort,
+        settings: get().settings,
+        cliSession: {
+          cwd: target.workingDir ?? undefined,
+          sshHost: target.sshHost ?? undefined,
+        },
+        messages,
+        signal: controller.signal,
+        onDelta: (delta) => {
+          fullAnswer += delta;
+          pacer.push(delta);
+        },
+      });
+
+      const finalText = (await pacer.finish()).trim() || fullAnswer.trim();
+      if (!finalText) {
+        throw new Error('Compaction returned an empty summary.');
+      }
+
+      const completedAt = Date.now();
+      await db.transaction('rw', db.turns, db.threads, db.workspaces, async () => {
+        await db.turns.update(turnId, {
+          assistantResponse: finalText,
+          status: 'done',
+        });
+        // Reset native CLI session binding so the next turn starts cleanly from the compacted summary
+        await db.threads.update(threadId, {
+          cliSessions: {},
+          updatedAt: completedAt,
+        });
+        await db.workspaces.update(runWsId, { updatedAt: completedAt });
+      });
+
+      turnSucceeded = true;
+      set((prev) => ({
+        turns:
+          prev.activeWorkspaceId === runWsId
+            ? prev.turns.map((t) =>
+                t.id === turnId ? { ...t, assistantResponse: finalText, status: 'done' } : t
+              )
+            : prev.turns,
+        threads:
+          prev.activeWorkspaceId === runWsId
+            ? prev.threads.map((t) =>
+                t.id === threadId ? { ...t, cliSessions: {}, updatedAt: completedAt } : t
+              )
+            : prev.threads,
+        workspaces: prev.workspaces.map((w) =>
+          w.id === runWsId ? { ...w, updatedAt: completedAt } : w
+        ),
+      }));
+      await get().refreshWorkspaceMeta();
+    } catch (err) {
+      pacer.abort();
+      const isAbort =
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError');
+      const errMsg = isAbort
+        ? 'Compaction cancelled.'
+        : redactSensitiveText(err instanceof Error ? err.message : 'Compaction failed.');
+
+      await db.turns.update(turnId, {
+        status: 'error',
+        errorMessage: errMsg,
+      });
+      set((prev) => ({
+        turns:
+          prev.activeWorkspaceId === runWsId
+            ? prev.turns.map((t) =>
+                t.id === turnId ? { ...t, status: 'error', errorMessage: errMsg } : t
+              )
+            : prev.turns,
+      }));
+    } finally {
+      activeRuns.delete(turnId);
+      set((prev) => {
+        const remainingCount = Math.max(0, (prev.runningWorkspaceIds[runWsId] ?? 1) - 1);
+        const nextRunning = { ...prev.runningWorkspaceIds };
+        if (remainingCount === 0) delete nextRunning[runWsId];
+        else nextRunning[runWsId] = remainingCount;
+
+        const remainingRootCount = Math.max(0, (prev.runningRootThreadIds[zoneRootId] ?? 1) - 1);
+        const nextRunningRoots = { ...prev.runningRootThreadIds };
+        if (remainingRootCount === 0) delete nextRunningRoots[zoneRootId];
+        else nextRunningRoots[zoneRootId] = remainingRootCount;
+
+        const nextCompletedRoots = { ...prev.completedRootThreadIds };
+        const nextCompleted = { ...prev.completedWorkspaceIds };
+        const wsExists = prev.workspaces.some((w) => w.id === runWsId);
+        if (turnSucceeded && wsExists) {
+          if (remainingRootCount === 0) nextCompletedRoots[zoneRootId] = true;
+          const allWsRootIds = Array.from(
+            new Set([
+              ...knownWsRootIds,
+              ...(prev.workspaceMeta[runWsId]?.rootAgents?.map((a) => a.rootThreadId) ?? []),
+            ])
+          );
+          if (
+            remainingCount === 0 &&
+            !allWsRootIds.some((rid) => Boolean(prev.awaitingRootThreadIds[rid]))
+          ) {
+            nextCompleted[runWsId] = true;
+          }
+        }
+        return {
+          runningWorkspaceIds: nextRunning,
+          runningRootThreadIds: nextRunningRoots,
+          completedRootThreadIds: nextCompletedRoots,
+          completedWorkspaceIds: nextCompleted,
+        };
+      });
+    }
+  },
 
   generateMergeSummaryDraft: async (childThreadId, signal, onDelta, useSourceAgent = false) => {
     const state = get();

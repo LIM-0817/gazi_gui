@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.2-10B981?style=flat-square" alt="v0.2.2" />
+  <img src="https://img.shields.io/badge/Version-v0.2.3-10B981?style=flat-square" alt="v0.2.3" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -207,7 +207,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.2-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.3-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -216,7 +216,13 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Collapsible Thinking, Option Cards, IDE Diffs, KaTeX & Mermaid *(Latest)*
+### [`v0.2.3`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.3) — `/compact` Tree Compression & In-App Update Checker *(Latest)*
+Added visual `/compact` branch compaction across Canvas, Branch Graph, and Focus Chat, plus a SHA-256 verified in-app update checker:
+- **`/compact` Summary Checkpoints & Tree Compression**: Run `/compact` (or `/compact <focus>`) from the chat composer, `/` palette, or branch right-click menu to summarize prior turns and merged conclusions (`merge` turns) into a single **Compact checkpoint node** (`Compacted · N turns · M merges`)—shrinking tall trees on the 2D Canvas, Branch Graph sidebar, and Focus Chat while preserving all original turns on disk for one-click expand/collapse and keeping pre-compact child forks intact.
+- **Canvas Long-Branch Tip Banner**: Automatically suggests `/compact` at the top of the 2D Canvas when a branch grows long, with one-click **Compact**, **Don't show again**, and **Close** controls.
+- **In-App Update Checker & SHA-256 Verified DMG Installer**: Checks GitHub Releases for newer versions (surfaced in the TopBar and **Settings → App Updates**), downloads the macOS DMG, verifies its `SHA256SUMS` digest before opening, and preserves all local IndexedDB conversations across upgrades.
+
+### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Collapsible Thinking, Option Cards, IDE Diffs, KaTeX & Mermaid
 Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, VS Code-style IDE diffs, rich scientific/diagram rendering, and sidebar/canvas ergonomics:
 - **Collapsible Agent Thinking (`Thought for X seconds`) & Live Work Steps**: Streams live reasoning deltas (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and real-time redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` / reasoning API models.
 - **VS Code-Style IDE Diff Viewer**: Renders both proposed Markdown diff/patch blocks (including Codex `*** Begin Patch` and unified git diffs shown alongside Yes/No prompts) and CLI file-edit work steps (`Edit`, `MultiEdit`, `Write`, `edit_file`, `file_change`) with green `+` / red `-` row highlights, dual line-number gutters, intra-line character change highlights, and `+N / -M` change stats.

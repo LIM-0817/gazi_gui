@@ -123,7 +123,10 @@ export interface Turn {
   workspaceId: string;
   threadId: string;
   index: number;
-  kind?: 'chat' | 'merge';       // 'merge'면 하위 브랜치에서 요약 병합(Squash Merge)된 결론 커밋
+  kind?: 'chat' | 'merge' | 'compact'; // 'merge' = squash-merged branch conclusion, 'compact' = compacted summary checkpoint
+  compactedTurnIds?: string[];   // Prior turns in this thread folded into this compact summary node
+  compactedCount?: number;       // Number of conversation turns absorbed into this compact node
+  compactedMergeCount?: number;  // Number of merge turns absorbed into this compact node
   mergedFromThreadId?: string;   // 병합 원본 하위 스레드 ID
   mergedFromTurnId?: string;     // 병합 시점 하위 스레드의 마지막 Turn ID (Git Graph 병합선 연결용)
   mergedFromTitle?: string;      // 병합 원본 하위 스레드 제목

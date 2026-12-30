@@ -28,7 +28,7 @@ import {
 import { loadAttachments } from '../utils/attachments';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
-const APP_COMMANDS = new Set(['/resume', '/branch', '/merge', '/new', '/model', '/effort', '/canvas', '/chat']);
+const APP_COMMANDS = new Set(['/resume', '/compact', '/branch', '/merge', '/new', '/model', '/effort', '/canvas', '/chat']);
 
 function formatEffortLabel(level: string): string {
   if (!level || level === 'default') return 'Auto';
@@ -45,8 +45,10 @@ export interface ComposerBranchOption {
 
 export interface ComposerSlashContext {
   canMerge?: boolean;
+  canCompact?: boolean;
   onBranch?: (promptText?: string, attachments?: ContextAttachment[]) => Promise<void> | void;
   onMerge?: () => void;
+  onCompact?: (instruction?: string) => Promise<void> | void;
 }
 
 interface SlashMenuOption {
@@ -311,6 +313,15 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
       });
     }
 
+    if (slashContext?.canCompact && slashContext.onCompact) {
+      pushOption({
+        command: '/compact',
+        description: 'Compact earlier turns and merges into one summary node',
+        sourceLabel: 'GaziGUI',
+        kind: 'gazi',
+        takesArgs: true,
+      });
+    }
     if (slashContext?.onBranch || branchBadge?.onCreateBranch) {
       pushOption({
         command: '/branch',
@@ -489,6 +500,12 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         openNewChatModal(activeSshHost);
         return;
       }
+      if (option.command === '/compact' && slashContext?.canCompact && slashContext.onCompact) {
+        setPrompt('');
+        closeAllDropdowns();
+        void slashContext.onCompact();
+        return;
+      }
       if (option.command === '/merge' && slashContext?.canMerge && slashContext.onMerge) {
         setPrompt('');
         closeAllDropdowns();
@@ -611,6 +628,17 @@ export const ChatComposer: React.FC<ChatComposerProps> = ({
         return;
       }
       setContextError('Open a chat before branching.');
+      return;
+    }
+    if (/^\/compact(\s|$)/i.test(nextPrompt)) {
+      const arg = nextPrompt.replace(/^\/compact\s*/i, '').trim();
+      if (!slashContext?.canCompact || !slashContext.onCompact) {
+        setContextError('There are no completed turns in this branch to compact.');
+        return;
+      }
+      setPrompt('');
+      closeAllDropdowns();
+      await slashContext.onCompact(arg || undefined);
       return;
     }
     if (/^\/merge$/i.test(nextPrompt)) {

@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Laptop, Loader2, Minimize2, Plus, Server } from 'lucide-react';
+import { Laptop, Loader2, Maximize2, Minimize2, Plus, Server } from 'lucide-react';
 import type { LLMProvider } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
@@ -92,10 +92,12 @@ export interface CommitQuestionNodeData extends Record<string, unknown> {
   canCollapseBranch: boolean;    // non-root 브랜치 여부
   isBranchStart: boolean;        // 해당 브랜치의 첫 커밋(상단에 인라인 브랜치 태그 표시)
   isMergedBranch: boolean;
-  questionIndexLabel: string;    // "Q1", "Q2", "merge"
+  questionIndexLabel: string;    // "Q1", "Q2", "merge", "compact"
   questionText: string;
   laneColor: string;
   isMergeCommit: boolean;
+  isCompactCommit?: boolean;
+  isCompactExpanded?: boolean;
   mergedFoldedSource?: FoldedBranchBadgeInfo | null;
   foldedBranches: FoldedBranchBadgeInfo[];
   isDraft: boolean;
@@ -109,6 +111,7 @@ export interface CommitQuestionNodeData extends Record<string, unknown> {
   onSelect: (threadId: string, turnId: string | null) => void;
   onEnterFocus: (threadId: string, turnId: string | null) => void;
   onToggleCollapse: (threadId: string) => void;
+  onToggleCompactExpand?: (turnId: string) => void;
   onContextMenuOpen: (e: React.MouseEvent, threadId: string, turnId: string | null) => void;
   onBranchContextMenuOpen: (e: React.MouseEvent, threadId: string) => void;
   onHoverEnter: (threadId: string) => void;
@@ -146,6 +149,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         e.stopPropagation();
         d.onContextMenuOpen(e, d.threadId, d.turnId);
       }}
+      data-compact-node={d.isCompactCommit ? 'true' : undefined}
       className={`nodrag group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
         d.isDimmed ? 'opacity-30' : d.isMuted ? 'opacity-45' : 'opacity-100'
       }`}
@@ -184,6 +188,18 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
               strokeWidth="2.4"
             />
             <circle cx="16" cy="26" r="3" fill="#9b7bf7" />
+          </>
+        ) : d.isCompactCommit ? (
+          <>
+            <circle
+              cx="16"
+              cy="26"
+              r="7.2"
+              fill="var(--color-surface)"
+              stroke="#38b865"
+              strokeWidth="2.2"
+            />
+            <circle cx="16" cy="26" r="3.2" fill="#38b865" />
           </>
         ) : (
           <>
@@ -292,6 +308,26 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
               className="w-1.5 h-1.5 rounded-full"
             />
             <span>{d.mergedFoldedSource.branchName}</span>
+          </button>
+        )}
+
+        {d.isCompactCommit && d.turnId && d.onToggleCompactExpand && (
+          <button
+            type="button"
+            title={d.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
+            aria-label={d.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
+            onClick={(e) => {
+              e.stopPropagation();
+              d.onToggleCompactExpand?.(d.turnId!);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="shrink-0 p-1 rounded-md border border-sage-hairline bg-sage-subtle hover:bg-sage-surface text-muted hover:text-ink transition-colors"
+          >
+            {d.isCompactExpanded ? (
+              <Minimize2 className="w-3 h-3" />
+            ) : (
+              <Maximize2 className="w-3 h-3" />
+            )}
           </button>
         )}
 

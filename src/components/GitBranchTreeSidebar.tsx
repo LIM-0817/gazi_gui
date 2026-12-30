@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Columns2, GitBranch, GitMerge, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
+import { Columns2, GitBranch, GitMerge, Maximize2, Minimize2, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
 import { getRootAncestorId, useAppStore } from '../store/useAppStore';
 import type { Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
@@ -18,6 +18,8 @@ interface GraphCommitRow {
   isBranchHead: boolean;
   isDraft: boolean;
   isMergeCommit: boolean;
+  isCompactCommit?: boolean;
+  isCompactExpanded?: boolean;
   mergeFromRowId: string | null;
   parentRowId: string | null;
   createdAt: number;
@@ -56,6 +58,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
     y: number;
     threadId: string;
   } | null>(null);
+  const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
 
   const { treeThreads, branchIdentityMap, hasOtherAgentZones } = useMemo(() => {
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
@@ -95,6 +98,44 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
       arr.sort((a, b) => a.index - b.index);
     }
 
+    const hiddenByCompactId = new Map<string, string>();
+    for (const t of treeThreads) {
+      const tTurns = turnsByThread.get(t.id) ?? [];
+      for (const turn of tTurns) {
+        if (
+          turn.kind === 'compact' &&
+          turn.status === 'done' &&
+          !turn.excludedFromContext &&
+          !expandedCompactIds[turn.id] &&
+          Array.isArray(turn.compactedTurnIds)
+        ) {
+          for (const cid of turn.compactedTurnIds) {
+            hiddenByCompactId.set(cid, turn.id);
+          }
+        }
+      }
+    }
+
+    const resolveVisibleId = (id: string | null): string | null => {
+      if (!id) return null;
+      let cur = id;
+      const seen = new Set<string>();
+      while (hiddenByCompactId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = hiddenByCompactId.get(cur)!;
+      }
+      return cur;
+    };
+
+    const formatCompactRowLabel = (turn: Turn): string => {
+      const c = turn.compactedCount ?? turn.compactedTurnIds?.length ?? 0;
+      const m = turn.compactedMergeCount ?? 0;
+      const parts: string[] = [];
+      if (c > 0) parts.push(`${c} ${c === 1 ? 'turn' : 'turns'}`);
+      if (m > 0) parts.push(`${m} ${m === 1 ? 'merge' : 'merges'}`);
+      return parts.length > 0 ? `Compacted · ${parts.join(' · ')}` : 'Compacted summary';
+    };
+
     const rawNodes: GraphCommitRow[] = [];
     for (const t of treeThreads) {
       const lane = laneMap.get(t.id) ?? 0;
@@ -106,9 +147,9 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
       if (t.parentThreadId) {
         const parentTurns = turnsByThread.get(t.parentThreadId) ?? [];
         if (t.forkFromTurnId && parentTurns.some((pt) => pt.id === t.forkFromTurnId)) {
-          forkParentRowId = t.forkFromTurnId;
+          forkParentRowId = resolveVisibleId(t.forkFromTurnId);
         } else if (parentTurns.length > 0) {
-          forkParentRowId = parentTurns[parentTurns.length - 1].id;
+          forkParentRowId = resolveVisibleId(parentTurns[parentTurns.length - 1].id);
         } else {
           forkParentRowId = `draft_${t.parentThreadId}`;
         }
@@ -131,7 +172,9 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
           createdAt: t.createdAt,
         });
       } else {
-        tTurns.forEach((turn, idx) => {
+        const visibleTurns = tTurns.filter((turn) => !hiddenByCompactId.has(turn.id));
+        visibleTurns.forEach((turn, vIdx) => {
+          const isCompact = turn.kind === 'compact';
           rawNodes.push({
             id: turn.id,
             threadId: t.id,
@@ -141,13 +184,18 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
             label:
               turn.kind === 'merge'
                 ? `Merged: ${turn.mergedFromTitle ?? 'child branch'}`
+                : isCompact
+                ? formatCompactRowLabel(turn)
                 : turn.userPrompt,
-            turnIndex: idx,
-            isBranchHead: idx === tTurns.length - 1,
+            turnIndex: turn.index,
+            isBranchHead: vIdx === visibleTurns.length - 1,
             isDraft: false,
             isMergeCommit: turn.kind === 'merge',
-            mergeFromRowId: turn.kind === 'merge' ? turn.mergedFromTurnId ?? null : null,
-            parentRowId: idx === 0 ? forkParentRowId : tTurns[idx - 1].id,
+            isCompactCommit: isCompact,
+            isCompactExpanded: Boolean(expandedCompactIds[turn.id]),
+            mergeFromRowId:
+              turn.kind === 'merge' ? resolveVisibleId(turn.mergedFromTurnId ?? null) : null,
+            parentRowId: vIdx === 0 ? forkParentRowId : visibleTurns[vIdx - 1].id,
             createdAt: turn.createdAt,
           });
         });
@@ -181,7 +229,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
       rows: ordered,
       laneCount: Math.max(1, treeThreads.length),
     };
-  }, [treeThreads, branchIdentityMap, turns]);
+  }, [treeThreads, branchIdentityMap, turns, expandedCompactIds]);
 
   const rowIndexById = useMemo(() => {
     const m = new Map<string, number>();
@@ -380,6 +428,22 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                 );
               }
 
+              if (row.isCompactCommit) {
+                return (
+                  <g key={`d_${row.id}`}>
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={6}
+                      fill="var(--color-surface)"
+                      stroke="#38b865"
+                      strokeWidth={1.8}
+                    />
+                    <circle cx={cx} cy={cy} r={2.5} fill="#38b865" />
+                  </g>
+                );
+              }
+
               return (
                 <g key={`d_${row.id}`}>
                   {isCurrentHead && (
@@ -432,7 +496,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                   height: `${ROW_H}px`,
                   paddingLeft: `${svgWidth}px`,
                 }}
-                className={`absolute inset-x-0 pr-3 flex flex-col justify-center cursor-pointer transition-colors ${
+                className={`absolute inset-x-0 pr-2.5 flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
                   isSelectedHead
                     ? 'bg-accent-tint border-r-2 border-ink'
                     : !inContext
@@ -440,31 +504,56 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
                     : 'hover:bg-sage-surface/60'
                 }`}
               >
-                <span
-                  className={`text-xs font-medium truncate ${
-                    isSelectedHead
-                      ? 'text-accent-ink'
-                      : inContext
-                      ? 'text-ink'
-                      : 'text-muted'
-                  }`}
-                  title={row.label}
-                >
-                  {row.label}
-                </span>
-                <span
-                  className={`font-branch text-xs truncate ${
-                    isSelectedHead ? 'text-accent-ink' : 'text-muted'
-                  }`}
-                >
-                  {row.branchShortName} ·{' '}
-                  {row.isMergeCommit
-                    ? 'MERGE'
-                    : isSelectedHead && row.isBranchHead
-                    ? 'HEAD'
-                    : `#${row.turnIndex + 1}`}
-                  {row.threadId === splitThreadId ? ' · split' : ''}
-                </span>
+                <div className="min-w-0 flex-1 flex flex-col justify-center">
+                  <span
+                    className={`text-xs font-medium truncate ${
+                      isSelectedHead
+                        ? 'text-accent-ink'
+                        : inContext
+                        ? 'text-ink'
+                        : 'text-muted'
+                    }`}
+                    title={row.label}
+                  >
+                    {row.label}
+                  </span>
+                  <span
+                    className={`font-branch text-xs truncate ${
+                      isSelectedHead ? 'text-accent-ink' : 'text-muted'
+                    }`}
+                  >
+                    {row.branchShortName} ·{' '}
+                    {row.isMergeCommit
+                      ? 'MERGE'
+                      : row.isCompactCommit
+                      ? 'COMPACT'
+                      : isSelectedHead && row.isBranchHead
+                      ? 'HEAD'
+                      : `#${row.turnIndex + 1}`}
+                    {row.threadId === splitThreadId ? ' · split' : ''}
+                  </span>
+                </div>
+                {row.isCompactCommit && (
+                  <button
+                    type="button"
+                    title={row.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
+                    aria-label={row.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setExpandedCompactIds((prev) => ({
+                        ...prev,
+                        [row.id]: !prev[row.id],
+                      }));
+                    }}
+                    className="p-1 rounded-md border border-sage-hairline bg-surface hover:bg-sage-surface text-muted hover:text-ink transition-colors shrink-0"
+                  >
+                    {row.isCompactExpanded ? (
+                      <Minimize2 className="w-3 h-3" />
+                    ) : (
+                      <Maximize2 className="w-3 h-3" />
+                    )}
+                  </button>
+                )}
               </div>
             );
           })}

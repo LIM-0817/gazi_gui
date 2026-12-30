@@ -24,6 +24,7 @@ import {
   Loader2,
   LogIn,
   Maximize2,
+  Minimize2,
   Pencil,
   Search,
   ShieldCheck,
@@ -365,12 +366,14 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const compactThread = useAppStore((s) => s.compactThread);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
   const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
   const acknowledgeTurnOptionsDismissed = useAppStore((s) => s.acknowledgeTurnOptionsDismissed);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
+  const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
   const [dismissedOptionTurnIds, setDismissedOptionTurnIds] = useState<Record<string, boolean>>(
     {}
   );
@@ -487,8 +490,40 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     setBranchComposer(null);
   }, [threadId]);
 
+  // Hide turns absorbed by a completed non-muted compact turn unless expanded
+  const hiddenByCompactId = useMemo(() => {
+    const hidden = new Set<string>();
+    const ownTurns = report?.ownTurns ?? [];
+    for (const t of ownTurns) {
+      if (
+        t.kind === 'compact' &&
+        t.status === 'done' &&
+        !t.excludedFromContext &&
+        t.compactedTurnIds &&
+        t.compactedTurnIds.length > 0 &&
+        !expandedCompactIds[t.id]
+      ) {
+        for (const cid of t.compactedTurnIds) {
+          hidden.add(cid);
+        }
+      }
+    }
+    return hidden;
+  }, [report, expandedCompactIds]);
+
   useEffect(() => {
-    if (!focusedTurnId || isSplitPane) return;
+    if (!focusedTurnId || isSplitPane || !report) return;
+    // If focusedTurnId is hidden inside a compact turn, auto-expand that compact turn
+    for (const t of report.ownTurns) {
+      if (
+        t.kind === 'compact' &&
+        t.compactedTurnIds?.includes(focusedTurnId) &&
+        !expandedCompactIds[t.id]
+      ) {
+        setExpandedCompactIds((prev) => ({ ...prev, [t.id]: true }));
+        return;
+      }
+    }
     const raf = window.requestAnimationFrame(() => {
       const el = scrollContainerRef.current?.querySelector(`[data-turn-id="${focusedTurnId}"]`);
       if (el) {
@@ -496,7 +531,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [focusedTurnId, isSplitPane, threadId]);
+  }, [focusedTurnId, isSplitPane, threadId, report, expandedCompactIds]);
 
   const activeStreamingTurn =
     report?.ownTurns.find((t) => t.status === 'streaming') ?? null;
@@ -771,6 +806,95 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
         `merge_out_${ev.mergeTurn.id}`
       );
     });
+
+    if (turn.kind === 'compact') {
+      const compactedIds = turn.compactedTurnIds ?? [];
+      const compactedCount = turn.compactedCount ?? compactedIds.length;
+      const mergeCount = turn.compactedMergeCount ?? 0;
+      const isExpanded = Boolean(expandedCompactIds[turn.id]);
+      const countParts = [`${compactedCount} ${compactedCount === 1 ? 'turn' : 'turns'}`];
+      if (mergeCount > 0) {
+        countParts.push(`${mergeCount} ${mergeCount === 1 ? 'merge' : 'merges'}`);
+      }
+
+      return (
+        <React.Fragment key={turn.id}>
+          <section
+            data-turn-id={turn.id}
+            data-compact-card="true"
+            onContextMenu={(e) => handleTurnRightClick(e, turn)}
+            className={`rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.04] px-4 py-3.5 flex flex-col gap-2.5 transition-opacity ${
+              turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                {turn.status === 'streaming' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>
+                  {turn.status === 'streaming'
+                    ? `Compacting ${countParts.join(' · ')}`
+                    : `Compacted · ${countParts.join(' · ')}`}
+                </span>
+                {turn.excludedFromContext && (
+                  <span className="text-muted-light font-normal">· Excluded from context</span>
+                )}
+              </div>
+
+              {turn.status === 'done' && !turn.excludedFromContext && compactedIds.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExpandedCompactIds((prev) => ({
+                      ...prev,
+                      [turn.id]: !prev[turn.id],
+                    }))
+                  }
+                  aria-expanded={isExpanded}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer"
+                >
+                  {isExpanded ? (
+                    <>
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      <span>Hide compacted turns</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      <span>Show {compactedCount} compacted {compactedCount === 1 ? 'turn' : 'turns'}</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {turn.status === 'error' ? (
+              <div className="px-3 py-2 rounded-lg bg-danger-surface border border-danger/20 text-xs text-danger">
+                {turn.errorMessage ?? 'Failed to compact conversation'}
+              </div>
+            ) : turn.assistantResponse.trim().length > 0 ? (
+              <>
+                <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
+                  <AgentMarkdown text={turn.assistantResponse} />
+                </div>
+                {turn.status === 'done' && (
+                  <CopyTurnMarkdownButton markdown={turn.assistantResponse} />
+                )}
+              </>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-muted py-0.5">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
+                <span>Summarizing branch history and merged conclusions</span>
+              </div>
+            )}
+          </section>
+          {trailingLogs}
+        </React.Fragment>
+      );
+    }
 
     if (turn.kind === 'merge') {
       // Viewing target parent (e.g. branch-2), merged from source child (e.g. branch-3) -> use source child's color!
@@ -1072,7 +1196,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               Ask a question below to begin. Right-click any response to branch or merge conclusions.
             </p>
           ) : (
-            report.ownTurns.map((turn) => renderTurnWithBranchEvents(turn))
+            report.ownTurns
+              .filter((turn) => !hiddenByCompactId.has(turn.id))
+              .map((turn) => renderTurnWithBranchEvents(turn))
           )}
 
           {/* Fallback outgoing merges if no turns matched */}
@@ -1117,6 +1243,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             }}
             slashContext={{
               canMerge: canMergeCurrentThread,
+              canCompact: hasCompletedOwnTurns,
               onBranch: async (branchPrompt, attachments) => {
                 const newId = await createBranchFromThreadHead(thread.id);
                 if (newId && (branchPrompt?.trim() || attachments?.length)) {
@@ -1124,6 +1251,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 }
               },
               onMerge: () => setMergeModalThreadId(thread.id),
+              onCompact: (instruction) => compactThread(thread.id, instruction),
             }}
             isStreaming={Boolean(activeStreamingTurn)}
             onStopStreaming={
@@ -1184,6 +1312,13 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               disabled: !canMergeCurrentThread,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
               onClick: () => setMergeModalThreadId(thread.id),
+            },
+            {
+              id: 'compact',
+              label: 'Compact branch',
+              disabled: !hasCompletedOwnTurns || Boolean(activeStreamingTurn),
+              icon: <Minimize2 className="w-4 h-4 text-emerald-500" />,
+              onClick: () => void compactThread(thread.id),
             },
             {
               id: 'mute',

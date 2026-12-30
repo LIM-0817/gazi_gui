@@ -25,6 +25,7 @@ import {
   Pencil,
   Plus,
   Trash2,
+  X,
 } from 'lucide-react';
 import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import { PROVIDER_MODELS } from '../llm/streaming';
@@ -59,6 +60,8 @@ const COMMIT_NODE_HANDLES: NodeHandle[] = [
   { id: 'rail-out', type: 'source', position: Position.Bottom, x: 15.5, y: 45.5, width: 1, height: 1 },
 ];
 const FIT_VIEW_OPTIONS = { padding: 0.25, maxZoom: 1.0 };
+const COMPACT_TIP_DISMISSED_KEY = 'gazi_compact_tip_dismissed_v1';
+const COMPACT_TIP_MIN_VISIBLE_TURNS = 6;
 
 const nodeTypes: NodeTypes = {
   commitQuestion: CommitQuestionNode,
@@ -85,6 +88,8 @@ interface TimelineCommitItem {
   questionIndexLabel: string;
   questionText: string;
   isMergeCommit: boolean;
+  isCompactCommit?: boolean;
+  isCompactExpanded?: boolean;
   mergedFromThreadId?: string;
   isDraft: boolean;
   isStreaming: boolean;
@@ -107,6 +112,7 @@ export const CanvasView: React.FC = () => {
   const enterThreadFocus = useAppStore((s) => s.enterThreadFocus);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const compactThread = useAppStore((s) => s.compactThread);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
   const openAddAgentToSquadModal = useAppStore((s) => s.openAddAgentToSquadModal);
@@ -118,7 +124,16 @@ export const CanvasView: React.FC = () => {
   const requestDeleteThreadSubtree = useAppStore((s) => s.requestDeleteThreadSubtree);
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
+  const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
+  const [compactTipForeverDismissed, setCompactTipForeverDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(COMPACT_TIP_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [compactTipClosedSession, setCompactTipClosedSession] = useState(false);
   const handledZoneFocusNonceRef = useRef<number>(0);
 
   const [contextMenu, setContextMenu] = useState<{
@@ -254,6 +269,44 @@ export const CanvasView: React.FC = () => {
   // 3) Per-Agent Vertical Zone Layout + Interval-Graph Lane Recycling + Vertical Divider Coordinates
   const { timelineRows, zoneHeaders, zoneDividers } = useMemo(() => {
     const visibleIdSet = new Set(visibleThreads.map((t) => t.id));
+    const hiddenByCompactId = new Map<string, string>();
+    for (const thread of visibleThreads) {
+      const tTurns = turnsByThread.get(thread.id) ?? [];
+      for (const turn of tTurns) {
+        if (
+          turn.kind === 'compact' &&
+          turn.status === 'done' &&
+          !turn.excludedFromContext &&
+          !expandedCompactIds[turn.id] &&
+          Array.isArray(turn.compactedTurnIds)
+        ) {
+          for (const cid of turn.compactedTurnIds) {
+            hiddenByCompactId.set(cid, turn.id);
+          }
+        }
+      }
+    }
+
+    const resolveVisibleTurnId = (id: string | null): string | null => {
+      if (!id) return null;
+      let cur = id;
+      const seen = new Set<string>();
+      while (hiddenByCompactId.has(cur) && !seen.has(cur)) {
+        seen.add(cur);
+        cur = hiddenByCompactId.get(cur)!;
+      }
+      return cur;
+    };
+
+    const formatCompactText = (turn: Turn): string => {
+      const c = turn.compactedCount ?? turn.compactedTurnIds?.length ?? 0;
+      const m = turn.compactedMergeCount ?? 0;
+      const parts: string[] = [];
+      if (c > 0) parts.push(`${c} ${c === 1 ? 'turn' : 'turns'}`);
+      if (m > 0) parts.push(`${m} ${m === 1 ? 'merge' : 'merges'}`);
+      return parts.length > 0 ? `Compacted · ${parts.join(' · ')}` : 'Compacted summary';
+    };
+
     type RawItem = Omit<TimelineCommitItem, 'lane' | 'xPos' | 'yPos'>;
     const rawItems: RawItem[] = [];
 
@@ -273,9 +326,9 @@ export const CanvasView: React.FC = () => {
           thread.forkFromTurnId &&
           parentTurns.some((pt) => pt.id === thread.forkFromTurnId)
         ) {
-          forkParentRowId = thread.forkFromTurnId;
+          forkParentRowId = resolveVisibleTurnId(thread.forkFromTurnId);
         } else if (parentTurns.length > 0) {
-          forkParentRowId = parentTurns[parentTurns.length - 1].id;
+          forkParentRowId = resolveVisibleTurnId(parentTurns[parentTurns.length - 1].id);
         } else {
           forkParentRowId = `draft_${thread.parentThreadId}`;
         }
@@ -303,9 +356,18 @@ export const CanvasView: React.FC = () => {
         });
       } else {
         let qCounter = 0;
-        tTurns.forEach((turn, idx) => {
+        const visibleThreadTurns: Array<{ turn: Turn; qNum: number }> = [];
+        for (const turn of tTurns) {
           const isMerge = turn.kind === 'merge';
-          if (!isMerge) qCounter += 1;
+          const isCompact = turn.kind === 'compact';
+          if (!isMerge && !isCompact) qCounter += 1;
+          if (hiddenByCompactId.has(turn.id)) continue;
+          visibleThreadTurns.push({ turn, qNum: qCounter });
+        }
+
+        visibleThreadTurns.forEach(({ turn, qNum }, vIdx) => {
+          const isMerge = turn.kind === 'merge';
+          const isCompact = turn.kind === 'compact';
           const mergeSourceVisible =
             isMerge && turn.mergedFromThreadId && visibleIdSet.has(turn.mergedFromThreadId);
           const fromLabel = turn.mergedFromBranchName || turn.mergedFromTitle || 'branch';
@@ -317,21 +379,27 @@ export const CanvasView: React.FC = () => {
             zoneRootId,
             branchName: ident.name,
             branchColor: ident.color,
-            isBranchStart: idx === 0,
-            isBranchHead: idx === tTurns.length - 1,
-            questionIndexLabel: isMerge ? 'merge' : `Q${qCounter}`,
+            isBranchStart: vIdx === 0,
+            isBranchHead: vIdx === visibleThreadTurns.length - 1,
+            questionIndexLabel: isMerge ? 'merge' : isCompact ? 'compact' : `Q${qNum}`,
             questionText: isMerge
               ? `Merged from ${fromLabel}${
                   turn.mergedFromAgentLabel ? ` (${turn.mergedFromAgentLabel})` : ''
                 }`
+              : isCompact
+              ? formatCompactText(turn)
               : turn.userPrompt,
             isMergeCommit: isMerge,
+            isCompactCommit: isCompact,
+            isCompactExpanded: Boolean(expandedCompactIds[turn.id]),
             mergedFromThreadId: turn.mergedFromThreadId,
             isDraft: false,
             isStreaming: turn.status === 'streaming',
             isMuted: Boolean(turn.excludedFromContext),
-            parentRowId: idx === 0 ? forkParentRowId : tTurns[idx - 1].id,
-            mergeFromRowId: mergeSourceVisible ? turn.mergedFromTurnId ?? null : null,
+            parentRowId: vIdx === 0 ? forkParentRowId : visibleThreadTurns[vIdx - 1].turn.id,
+            mergeFromRowId: mergeSourceVisible
+              ? resolveVisibleTurnId(turn.mergedFromTurnId ?? null)
+              : null,
             createdAt: turn.createdAt,
           });
         });
@@ -599,7 +667,15 @@ export const CanvasView: React.FC = () => {
       zoneHeaders: headers,
       zoneDividers: dividers.map((d) => ({ ...d, height: dividerHeight })),
     };
-  }, [visibleThreads, threads, rootThreads, isMultiAgentCanvas, branchIdentityMap, turnsByThread]);
+  }, [
+    visibleThreads,
+    threads,
+    rootThreads,
+    isMultiAgentCanvas,
+    branchIdentityMap,
+    turnsByThread,
+    expandedCompactIds,
+  ]);
 
   // 4) Active branch lineage highlight (within its agent zone)
   const targetThreadForLineage = hoveredBranchId ?? activeThreadId;
@@ -650,6 +726,13 @@ export const CanvasView: React.FC = () => {
     },
     [toggleThreadCollapsed]
   );
+
+  const handleToggleCompactExpand = useCallback((turnId: string) => {
+    setExpandedCompactIds((prev) => ({
+      ...prev,
+      [turnId]: !prev[turnId],
+    }));
+  }, []);
 
   const handleContextMenuOpen = useCallback(
     (e: React.MouseEvent, threadId: string, turnId: string | null) => {
@@ -774,6 +857,8 @@ export const CanvasView: React.FC = () => {
         questionText: item.questionText,
         laneColor: item.branchColor,
         isMergeCommit: item.isMergeCommit,
+        isCompactCommit: item.isCompactCommit,
+        isCompactExpanded: item.isCompactExpanded,
         mergedFoldedSource,
         foldedBranches: foldedHere,
         isDraft: item.isDraft,
@@ -787,6 +872,7 @@ export const CanvasView: React.FC = () => {
         onSelect: handleSelectCommit,
         onEnterFocus: handleEnterCommitFocus,
         onToggleCollapse: handleToggleCollapse,
+        onToggleCompactExpand: handleToggleCompactExpand,
         onContextMenuOpen: handleContextMenuOpen,
         onBranchContextMenuOpen: handleBranchContextMenuOpen,
         onHoverEnter: handleHoverEnter,
@@ -830,6 +916,7 @@ export const CanvasView: React.FC = () => {
     handleSelectCommit,
     handleEnterCommitFocus,
     handleToggleCollapse,
+    handleToggleCompactExpand,
     handleContextMenuOpen,
     handleBranchContextMenuOpen,
     handleHoverEnter,
@@ -950,6 +1037,49 @@ export const CanvasView: React.FC = () => {
   const hasAnyUnfoldedChildBranches = threads.some(
     (t) => t.parentThreadId !== null && !t.collapsedOnCanvas
   );
+
+  // Detect when any visible branch on the Canvas grows long enough to benefit from /compact
+  const longestCompactableBranch = useMemo(() => {
+    const visibleByThread = new Map<string, number>();
+    const streamingThreads = new Set<string>();
+    for (const row of timelineRows) {
+      if (row.isDraft || !row.turnId) continue;
+      if (row.isStreaming) streamingThreads.add(row.threadId);
+      visibleByThread.set(row.threadId, (visibleByThread.get(row.threadId) ?? 0) + 1);
+    }
+
+    let best: { threadId: string; branchName: string; count: number } | null = null;
+    for (const [tid, count] of visibleByThread.entries()) {
+      if (count < COMPACT_TIP_MIN_VISIBLE_TURNS || streamingThreads.has(tid)) continue;
+      const threadTurns = turnsByThread.get(tid) ?? [];
+      const hasDoneTurn = threadTurns.some(
+        (t) => t.status === 'done' && !t.excludedFromContext && t.assistantResponse.trim().length > 0
+      );
+      if (!hasDoneTurn) continue;
+      if (!best || count > best.count) {
+        best = {
+          threadId: tid,
+          branchName: branchIdentityMap.get(tid)?.name ?? 'main',
+          count,
+        };
+      }
+    }
+    return best;
+  }, [timelineRows, turnsByThread, branchIdentityMap]);
+
+  const showCompactTipBanner =
+    !compactTipForeverDismissed &&
+    !compactTipClosedSession &&
+    longestCompactableBranch !== null;
+
+  const handleDismissCompactTipForever = useCallback(() => {
+    setCompactTipForeverDismissed(true);
+    try {
+      window.localStorage.setItem(COMPACT_TIP_DISMISSED_KEY, '1');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   useEffect(() => {
     if (
@@ -1115,6 +1245,48 @@ export const CanvasView: React.FC = () => {
             </button>
           </Panel>
         )}
+        {showCompactTipBanner && longestCompactableBranch && (
+          <Panel position="top-center" style={{ marginTop: 14 }}>
+            <div
+              role="status"
+              data-compact-tip-banner="true"
+              className="flex items-center gap-2.5 px-3.5 py-2 rounded-full border border-sage-hairline bg-surface/95 backdrop-blur-md shadow-[0_8px_24px_-8px_rgba(0,0,0,0.22)] text-xs text-ink max-w-[92vw]"
+            >
+              <Minimize2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span className="text-ink-secondary leading-snug">
+                Branch getting long? Use{' '}
+                <code className="px-1.5 py-0.5 rounded bg-sage-subtle border border-sage-hairline font-mono text-[11px] font-semibold text-ink">
+                  /compact
+                </code>{' '}
+                to collapse it into a single summary node.
+              </span>
+              <button
+                type="button"
+                onClick={() => void compactThread(longestCompactableBranch.threadId)}
+                className="px-2.5 py-1 rounded-full bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-semibold text-[11px] transition-colors cursor-pointer shrink-0"
+              >
+                Compact
+              </button>
+              <span className="h-3.5 w-px bg-sage-hairline shrink-0" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={handleDismissCompactTipForever}
+                className="px-1.5 py-0.5 rounded text-[11px] font-medium text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer shrink-0"
+              >
+                Don&apos;t show again
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompactTipClosedSession(true)}
+                title="Close"
+                aria-label="Close compact tip"
+                className="p-1 -mr-1 rounded-full text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </Panel>
+        )}
         <Panel
           position="bottom-left"
           style={{ marginBottom: 103, marginLeft: 15 }}
@@ -1220,6 +1392,13 @@ export const CanvasView: React.FC = () => {
                   },
                 ]
               : []),
+            {
+              id: 'compact-branch',
+              label: 'Compact branch',
+              disabled: !hasCompletedMenuTurns || menuThreadTurns.some((t) => t.status === 'streaming'),
+              icon: <Minimize2 className="w-4 h-4 text-emerald-500" />,
+              onClick: () => void compactThread(menuThread.id),
+            },
             ...(menuThread.parentThreadId !== null
               ? [
                   {
