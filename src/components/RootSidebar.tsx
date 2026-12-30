@@ -13,14 +13,15 @@ import {
   Settings,
   Trash2,
 } from 'lucide-react';
-import { useAppStore } from '../store/useAppStore';
+import { getRootAncestorId, useAppStore, type WorkspaceRootAgentMeta } from '../store/useAppStore';
+import { PROVIDER_MODELS } from '../llm/streaming';
 import { ContextMenu } from './ContextMenu';
 import { GaziForkIcon, ModelBrandIcon } from './ModelBrandIcon';
 import { isIMEComposing } from '../utils/ime';
 import type { Project, Workspace } from '../types';
 
-const DEFAULT_SIDEBAR_WIDTH = 256;
-const MIN_SIDEBAR_WIDTH = 188;
+const DEFAULT_SIDEBAR_WIDTH = 272;
+const MIN_SIDEBAR_WIDTH = 196;
 const MAX_SIDEBAR_WIDTH = 480;
 
 function clampSidebarWidth(width?: number): number {
@@ -50,8 +51,14 @@ export const RootSidebar: React.FC = () => {
   const workspaces = useAppStore((s) => s.workspaces);
   const workspaceMeta = useAppStore((s) => s.workspaceMeta);
   const runningWorkspaceIds = useAppStore((s) => s.runningWorkspaceIds);
+  const awaitingWorkspaceIds = useAppStore((s) => s.awaitingWorkspaceIds);
   const completedWorkspaceIds = useAppStore((s) => s.completedWorkspaceIds);
+  const runningRootThreadIds = useAppStore((s) => s.runningRootThreadIds);
+  const awaitingRootThreadIds = useAppStore((s) => s.awaitingRootThreadIds);
+  const completedRootThreadIds = useAppStore((s) => s.completedRootThreadIds);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const activeThreadId = useAppStore((s) => s.activeThreadId);
+  const viewMode = useAppStore((s) => s.viewMode);
   const threads = useAppStore((s) => s.threads);
   const turns = useAppStore((s) => s.turns);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
@@ -67,6 +74,7 @@ export const RootSidebar: React.FC = () => {
   const setAddSpaceModalOpen = useAppStore((s) => s.setAddSpaceModalOpen);
   const toggleSpaceCollapsed = useAppStore((s) => s.toggleSpaceCollapsed);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
+  const selectProjectAgentZone = useAppStore((s) => s.selectProjectAgentZone);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const updateWorkspaceWorkingDir = useAppStore((s) => s.updateWorkspaceWorkingDir);
   const requestDeleteWorkspace = useAppStore((s) => s.requestDeleteWorkspace);
@@ -142,6 +150,7 @@ export const RootSidebar: React.FC = () => {
   const [editDraft, setEditDraft] = useState('');
   const [editingDirWsId, setEditingDirWsId] = useState<string | null>(null);
   const [editDirDraft, setEditDirDraft] = useState('');
+  const [toggledProjectWsIds, setToggledProjectWsIds] = useState<Record<string, boolean>>({});
 
   const [chatMenu, setChatMenu] = useState<{
     x: number;
@@ -158,6 +167,27 @@ export const RootSidebar: React.FC = () => {
     y: number;
     project: Project;
   } | null>(null);
+
+  const activeZoneRootId = useMemo(() => {
+    if (!activeWorkspaceId || !activeThreadId) return null;
+    if (!threads.some((t) => t.id === activeThreadId)) return null;
+    return getRootAncestorId(activeThreadId, threads);
+  }, [activeWorkspaceId, activeThreadId, threads]);
+
+  const activeWsLiveRootAgents = useMemo<WorkspaceRootAgentMeta[]>(() => {
+    if (!activeWorkspaceId) return [];
+    return threads
+      .filter((t) => t.workspaceId === activeWorkspaceId && t.parentThreadId === null)
+      .slice()
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((r) => ({
+        rootThreadId: r.id,
+        provider: r.agentProvider ?? 'codex-cli',
+        modelId: r.agentModelId || 'default',
+        sshHost: r.sshHost?.trim() || null,
+        workingDir: r.workingDir?.trim() || undefined,
+      }));
+  }, [activeWorkspaceId, threads]);
 
   // Detect if the currently loaded workspace uses multiple distinct models/providers live
   const activeWsHasMultipleModels = useMemo(() => {
@@ -270,12 +300,25 @@ export const RootSidebar: React.FC = () => {
     setEditingDirWsId(ws.id);
   };
 
-  const renderStatusIndicator = (isRunning: boolean, isCompleted: boolean) => {
+  const renderStatusIndicator = (
+    isRunning: boolean,
+    isAwaiting: boolean,
+    isCompleted: boolean
+  ) => {
     if (isRunning) {
       return (
         <Loader2
-          className="w-3 h-3 text-accent animate-spin shrink-0"
+          className="w-3.5 h-3.5 text-accent animate-spin shrink-0"
           aria-label="Working"
+        />
+      );
+    }
+    if (isAwaiting) {
+      return (
+        <span
+          className="w-2 h-2 rounded-full bg-red-500 shrink-0"
+          title="Waiting for response"
+          aria-label="Waiting for response"
         />
       );
     }
@@ -297,13 +340,24 @@ export const RootSidebar: React.FC = () => {
     const isEditingDir = editingDirWsId === ws.id;
     const badgeName = parentProject ? '' : formatWorkspaceBadgeName(ws.workingDir);
     const isRunning = Boolean((runningWorkspaceIds[ws.id] ?? 0) > 0);
-    const isCompleted = !isRunning && Boolean(completedWorkspaceIds[ws.id]);
+    const isAwaiting = !isRunning && Boolean(awaitingWorkspaceIds[ws.id]);
+    const isCompleted = !isRunning && !isAwaiting && Boolean(completedWorkspaceIds[ws.id]);
+
+    const rootAgents =
+      ws.id === activeWorkspaceId && activeWsLiveRootAgents.length > 0
+        ? activeWsLiveRootAgents
+        : workspaceMeta[ws.id]?.rootAgents ?? [];
 
     const projectHasMultiModels = Boolean(parentProject && parentProject.agents.length > 1);
     const wsHasMultiModels =
       projectHasMultiModels ||
+      rootAgents.length > 1 ||
       Boolean(workspaceMeta[ws.id]?.hasMultipleModels) ||
       (ws.id === activeWorkspaceId && activeWsHasMultipleModels);
+
+    const hasExpandableProjectAgents = Boolean(parentProject && rootAgents.length > 1);
+    const isProjectAgentsExpanded =
+      hasExpandableProjectAgents && (toggledProjectWsIds[ws.id] ?? isActive);
 
     const singleProvider = parentProject?.agents[0]?.provider ?? ws.defaultProvider;
     const singleModelId =
@@ -318,7 +372,7 @@ export const RootSidebar: React.FC = () => {
             void renameWorkspace(ws.id, editDraft);
             setEditingId(null);
           }}
-          className="pl-5 pr-1"
+          className="px-1"
         >
           <input
             autoFocus
@@ -336,7 +390,7 @@ export const RootSidebar: React.FC = () => {
               void renameWorkspace(ws.id, editDraft);
               setEditingId(null);
             }}
-            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[12.5px] text-ink focus:outline-none focus:border-ink"
+            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[13.5px] text-ink focus:outline-none focus:border-ink"
           />
         </form>
       );
@@ -351,7 +405,7 @@ export const RootSidebar: React.FC = () => {
             void updateWorkspaceWorkingDir(ws.id, editDirDraft);
             setEditingDirWsId(null);
           }}
-          className="pl-5 pr-1"
+          className="px-1"
         >
           <input
             autoFocus
@@ -367,64 +421,162 @@ export const RootSidebar: React.FC = () => {
               void updateWorkspaceWorkingDir(ws.id, editDirDraft);
               setEditingDirWsId(null);
             }}
-            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[11.5px] font-mono text-ink focus:outline-none focus:border-ink"
+            className="w-full rounded-pill bg-surface border border-muted px-2.5 py-1 text-[12px] font-mono text-ink focus:outline-none focus:border-ink"
           />
         </form>
       );
     }
 
     return (
-      <button
-        key={ws.id}
-        type="button"
-        onClick={() => {
-          void selectWorkspace(ws.id);
-          closeDrawerOnMobile();
-        }}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          setSpaceMenu(null);
-          setProjectMenu(null);
-          setChatMenu({
-            x: e.clientX,
-            y: e.clientY,
-            workspace: ws,
-          });
-        }}
-        className={`w-full text-left pl-5 pr-2 py-1.5 rounded-pill transition-colors flex items-center gap-1.5 min-w-0 ${
-          isActive
-            ? 'bg-sage-surface text-ink font-medium'
-            : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
-        }`}
-      >
-        {wsHasMultiModels ? (
-          <GaziForkIcon className="w-3.5 h-3.5 shrink-0" />
-        ) : (
-          singleProvider &&
-          singleProvider !== 'demo' && (
-            <ModelBrandIcon
-              provider={singleProvider}
-              modelId={singleModelId}
-              className="w-3 h-3 shrink-0 opacity-85"
-            />
-          )
-        )}
-        <span className="truncate text-[12.5px] leading-snug">{ws.title}</span>
-        {(badgeName || isRunning || isCompleted) && (
-          <span className="ml-auto pl-1 flex items-center gap-1.5 shrink-0">
-            {badgeName && (
-              <span
-                title={ws.workingDir}
-                className="text-[10px] font-mono text-muted max-w-[96px] truncate"
-              >
-                @ {badgeName}
+      <div key={ws.id} className="flex flex-col gap-0.5">
+        <div
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setSpaceMenu(null);
+            setProjectMenu(null);
+            setChatMenu({
+              x: e.clientX,
+              y: e.clientY,
+              workspace: ws,
+            });
+          }}
+          className={`w-full px-2 rounded-pill transition-colors flex items-center gap-1 min-w-0 ${
+            isActive
+              ? 'bg-sage-surface text-ink font-medium'
+              : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (hasExpandableProjectAgents && !isProjectAgentsExpanded) {
+                setToggledProjectWsIds((prev) => ({ ...prev, [ws.id]: true }));
+              }
+              void selectWorkspace(ws.id);
+              closeDrawerOnMobile();
+            }}
+            className="flex-1 min-w-0 py-1.5 text-left flex items-center gap-2"
+          >
+            {wsHasMultiModels ? (
+              <GaziForkIcon className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              singleProvider &&
+              singleProvider !== 'demo' && (
+                <ModelBrandIcon
+                  provider={singleProvider}
+                  modelId={singleModelId}
+                  className="w-3.5 h-3.5 shrink-0 opacity-90"
+                />
+              )
+            )}
+            <span className="truncate text-[13.5px] leading-snug">{ws.title}</span>
+            {(badgeName || isRunning || isAwaiting || isCompleted) && (
+              <span className="ml-auto pl-1 flex items-center gap-1.5 shrink-0">
+                {badgeName && (
+                  <span
+                    title={ws.workingDir}
+                    className="text-[11px] font-mono text-muted max-w-[104px] truncate"
+                  >
+                    @ {badgeName}
+                  </span>
+                )}
+                {renderStatusIndicator(isRunning, isAwaiting, isCompleted)}
               </span>
             )}
-            {renderStatusIndicator(isRunning, isCompleted)}
-          </span>
+          </button>
+
+          {hasExpandableProjectAgents && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setToggledProjectWsIds((prev) => ({
+                  ...prev,
+                  [ws.id]: !isProjectAgentsExpanded,
+                }));
+              }}
+              title={isProjectAgentsExpanded ? 'Collapse agents' : 'Expand agents'}
+              aria-label={
+                isProjectAgentsExpanded
+                  ? `Collapse agents in ${ws.title}`
+                  : `Expand agents in ${ws.title}`
+              }
+              className="p-1 -mr-0.5 rounded-md text-muted hover:text-ink transition-colors shrink-0"
+            >
+              {isProjectAgentsExpanded ? (
+                <ChevronDown className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronRight className="w-3.5 h-3.5" />
+              )}
+            </button>
+          )}
+        </div>
+
+        {isProjectAgentsExpanded && (
+          <div className="ml-[15px] pl-2 border-l border-sage-hairline flex flex-col gap-0.5">
+            {rootAgents.map((agent) => {
+              const agentLabel = PROVIDER_MODELS[agent.provider]?.label ?? agent.provider;
+              const agentBadge =
+                formatWorkspaceBadgeName(agent.workingDir) || agent.sshHost || '';
+              const agentRunning = Boolean((runningRootThreadIds[agent.rootThreadId] ?? 0) > 0);
+              const agentAwaiting =
+                !agentRunning && Boolean(awaitingRootThreadIds[agent.rootThreadId]);
+              const agentCompleted =
+                !agentRunning &&
+                !agentAwaiting &&
+                Boolean(completedRootThreadIds[agent.rootThreadId]);
+              const isAgentFocused =
+                isActive && activeZoneRootId === agent.rootThreadId && viewMode === 'focus';
+              const isAgentSelectedOnCanvas =
+                isActive && activeZoneRootId === agent.rootThreadId && viewMode === 'canvas';
+
+              return (
+                <button
+                  key={agent.rootThreadId}
+                  type="button"
+                  data-sub-agent-row="true"
+                  onClick={() => {
+                    void selectProjectAgentZone(ws.id, agent.rootThreadId);
+                    closeDrawerOnMobile();
+                  }}
+                  title={
+                    agent.sshHost
+                      ? `${agentLabel} @ ${agent.sshHost}${
+                          agent.workingDir ? ` (${agent.workingDir})` : ''
+                        }`
+                      : `${agentLabel}${agent.workingDir ? ` (${agent.workingDir})` : ''}`
+                  }
+                  className={`w-full text-left px-2 py-1.5 rounded-pill transition-colors flex items-center gap-2 min-w-0 ${
+                    isAgentFocused
+                      ? 'bg-sage-surface text-ink font-medium'
+                      : isAgentSelectedOnCanvas
+                      ? 'bg-sage-surface/55 text-ink font-medium'
+                      : 'text-ink-secondary hover:bg-sage-surface/70 hover:text-ink'
+                  }`}
+                >
+                  <ModelBrandIcon
+                    provider={agent.provider}
+                    modelId={agent.modelId}
+                    className="w-3.5 h-3.5 shrink-0 opacity-90"
+                  />
+                  <span className="truncate text-[13px] leading-snug">{agentLabel}</span>
+                  {(agentBadge || agentRunning || agentAwaiting || agentCompleted) && (
+                    <span className="ml-auto pl-1 flex items-center gap-1.5 shrink-0">
+                      {agentBadge && (
+                        <span className="text-[11px] font-mono text-muted max-w-[96px] truncate">
+                          @ {agentBadge}
+                        </span>
+                      )}
+                      {renderStatusIndicator(agentRunning, agentAwaiting, agentCompleted)}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -437,7 +589,7 @@ export const RootSidebar: React.FC = () => {
       />
       <aside
         style={{ '--root-sidebar-width': `${effectiveSidebarWidth}px` } as React.CSSProperties}
-        className="md:w-[var(--root-sidebar-width)] fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] shadow-2xl md:relative md:inset-auto md:z-20 md:shadow-none shrink-0 h-full bg-sage-subtle border-r border-sage-hairline p-3 flex flex-col gap-3 select-none"
+        className="md:w-[var(--root-sidebar-width)] fixed inset-y-0 left-0 z-50 w-72 max-w-[82vw] shadow-2xl md:relative md:inset-auto md:z-20 md:shadow-none shrink-0 h-full bg-sage-subtle border-r border-sage-hairline pt-3 px-3 pb-1.5 flex flex-col gap-2.5 select-none"
       >
         {/* Drag handle to stretch or shrink the left sidebar on desktop */}
         <div
@@ -468,7 +620,7 @@ export const RootSidebar: React.FC = () => {
             openNewChatModal(activeWs?.sshHost ?? null);
             closeDrawerOnMobile();
           }}
-          className="btn-gazi-gradient-border w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink text-xs font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
+          className="btn-gazi-gradient-border w-full flex items-center gap-2 px-3 py-1.5 rounded-pill text-ink text-[14px] leading-tight font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
         >
           <Plus className="w-4 h-4 text-ink-secondary" />
           <span>New Chat</span>
@@ -477,8 +629,8 @@ export const RootSidebar: React.FC = () => {
         <nav aria-label="Projects and Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-7">
           {/* PROJECTS Section (Multi-Server Agent Bundles) */}
           <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between px-1.5 pt-0.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+            <div className="flex items-center justify-between px-2 pt-0.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
                 PROJECTS
               </span>
               <button
@@ -489,9 +641,9 @@ export const RootSidebar: React.FC = () => {
                 }}
                 title="New multi-agent project"
                 aria-label="New project"
-                className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+                className="p-1 -mr-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <Plus className="w-4 h-4" />
               </button>
             </div>
 
@@ -502,9 +654,9 @@ export const RootSidebar: React.FC = () => {
                   openCreateProjectModal();
                   closeDrawerOnMobile();
                 }}
-                className="text-left px-2.5 py-1.5 rounded-pill text-[12px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-2 transition-colors"
+                className="text-left px-2 py-1.5 rounded-pill text-[13px] text-muted hover:text-ink hover:bg-sage-surface/70 flex items-center gap-2 transition-colors"
               >
-                <Layers className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                <Layers className="w-4 h-4 shrink-0 opacity-75" />
                 <span>Bundle multi-server agents</span>
               </button>
             ) : (
@@ -513,8 +665,12 @@ export const RootSidebar: React.FC = () => {
                   const projChats = chatsByProjectId.get(proj.id) ?? [];
                   const isCollapsed = Boolean(proj.collapsed);
                   const projRunning = projChats.some((ws) => (runningWorkspaceIds[ws.id] ?? 0) > 0);
+                  const projAwaiting =
+                    !projRunning && projChats.some((ws) => Boolean(awaitingWorkspaceIds[ws.id]));
                   const projCompleted =
-                    !projRunning && projChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
+                    !projRunning &&
+                    !projAwaiting &&
+                    projChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
 
                   return (
                     <div key={proj.id} className="flex flex-col gap-0.5">
@@ -526,40 +682,50 @@ export const RootSidebar: React.FC = () => {
                           setSpaceMenu(null);
                           setProjectMenu({ x: e.clientX, y: e.clientY, project: proj });
                         }}
-                        className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-pill hover:bg-sage-surface/70 transition-colors"
+                        className="group flex items-center justify-between gap-1 px-2 py-1.5 rounded-pill hover:bg-sage-surface/70 transition-colors"
                       >
                         <button
                           type="button"
                           onClick={() => void toggleProjectCollapsed(proj.id)}
-                          className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-ink-secondary hover:text-ink"
+                          className="flex-1 min-w-0 flex items-center gap-2 text-left text-ink-secondary hover:text-ink"
                         >
-                          {isCollapsed ? (
-                            <ChevronRight className="w-3 h-3 text-muted shrink-0" />
-                          ) : (
-                            <ChevronDown className="w-3 h-3 text-muted shrink-0" />
-                          )}
-                          <Layers className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
-                          <span className="text-[12.5px] font-medium truncate">{proj.name}</span>
-                          {isCollapsed && (projRunning || projCompleted) && (
+                          <Layers className="w-4 h-4 text-ink-secondary shrink-0" />
+                          <span className="text-[13.5px] font-medium truncate">{proj.name}</span>
+                          {isCollapsed && (projRunning || projAwaiting || projCompleted) && (
                             <span className="ml-auto pl-1 flex items-center shrink-0">
-                              {renderStatusIndicator(projRunning, projCompleted)}
+                              {renderStatusIndicator(projRunning, projAwaiting, projCompleted)}
                             </span>
                           )}
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void createWorkspace(undefined, undefined, { projectId: proj.id });
-                            closeDrawerOnMobile();
-                          }}
-                          title={`New canvas in ${proj.name}`}
-                          aria-label={`New canvas in ${proj.name}`}
-                          className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void createWorkspace(undefined, undefined, { projectId: proj.id });
+                              closeDrawerOnMobile();
+                            }}
+                            title={`New canvas in ${proj.name}`}
+                            aria-label={`New canvas in ${proj.name}`}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void toggleProjectCollapsed(proj.id)}
+                            title={isCollapsed ? `Expand ${proj.name}` : `Collapse ${proj.name}`}
+                            aria-label={isCollapsed ? `Expand ${proj.name}` : `Collapse ${proj.name}`}
+                            className="p-1 -mr-0.5 rounded-md text-muted hover:text-ink transition-colors shrink-0"
+                          >
+                            {isCollapsed ? (
+                              <ChevronRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </div>
                       </div>
 
                       {!isCollapsed && (
@@ -573,7 +739,7 @@ export const RootSidebar: React.FC = () => {
                                 void createWorkspace(undefined, undefined, { projectId: proj.id });
                                 closeDrawerOnMobile();
                               }}
-                              className="text-left pl-6 pr-2 py-1 text-[11px] text-muted-light hover:text-muted transition-colors"
+                              className="text-left px-2 py-1 text-[12.5px] text-muted-light hover:text-muted transition-colors"
                             >
                               Start project canvas
                             </button>
@@ -589,8 +755,8 @@ export const RootSidebar: React.FC = () => {
 
           {/* SPACES Section */}
           <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-1.5 pt-0.5">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-muted">
+          <div className="flex items-center justify-between px-2 pt-0.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
               SPACES
             </span>
             <button
@@ -601,9 +767,9 @@ export const RootSidebar: React.FC = () => {
               }}
               title="Add SSH server from ~/.ssh/config"
               aria-label="Add SSH server"
-              className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
+              className="p-1 -mr-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
             </button>
           </div>
 
@@ -613,8 +779,12 @@ export const RootSidebar: React.FC = () => {
               const isCollapsed = Boolean(collapsedMap[space.key]);
               const remoteMeta = space.sshHost ? remoteCliStatus[space.sshHost] : null;
               const spaceRunning = spaceChats.some((ws) => (runningWorkspaceIds[ws.id] ?? 0) > 0);
+              const spaceAwaiting =
+                !spaceRunning && spaceChats.some((ws) => Boolean(awaitingWorkspaceIds[ws.id]));
               const spaceCompleted =
-                !spaceRunning && spaceChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
+                !spaceRunning &&
+                !spaceAwaiting &&
+                spaceChats.some((ws) => Boolean(completedWorkspaceIds[ws.id]));
 
               return (
                 <div key={space.key} className="flex flex-col gap-0.5">
@@ -625,50 +795,60 @@ export const RootSidebar: React.FC = () => {
                       setChatMenu(null);
                       setSpaceMenu({ x: e.clientX, y: e.clientY, space });
                     }}
-                    className="group flex items-center justify-between gap-1 px-1.5 py-1 rounded-pill hover:bg-sage-surface/70 transition-colors"
+                    className="group flex items-center justify-between gap-1 px-2 py-1.5 rounded-pill hover:bg-sage-surface/70 transition-colors"
                   >
                     <button
                       type="button"
                       onClick={() => toggleSpaceCollapsed(space.key)}
                       title={space.subtitle ? `${space.label} (${space.subtitle})` : space.label}
-                      className="flex-1 min-w-0 flex items-center gap-1.5 text-left text-ink-secondary hover:text-ink"
+                      className="flex-1 min-w-0 flex items-center gap-2 text-left text-ink-secondary hover:text-ink"
                     >
-                      {isCollapsed ? (
-                        <ChevronRight className="w-3 h-3 text-muted shrink-0" />
-                      ) : (
-                        <ChevronDown className="w-3 h-3 text-muted shrink-0" />
-                      )}
                       {space.sshHost ? (
-                        <Server className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                        <Server className="w-4 h-4 text-ink-secondary shrink-0" />
                       ) : (
-                        <Laptop className="w-3.5 h-3.5 text-ink-secondary shrink-0" />
+                        <Laptop className="w-4 h-4 text-ink-secondary shrink-0" />
                       )}
-                      <span className="text-[12.5px] font-medium truncate">
+                      <span className="text-[13.5px] font-medium truncate">
                         {space.label}
                       </span>
                       {remoteMeta?.loading && (
-                        <Loader2 className="w-2.5 h-2.5 text-muted animate-spin shrink-0" />
+                        <Loader2 className="w-3 h-3 text-muted animate-spin shrink-0" />
                       )}
-                      {isCollapsed && (spaceRunning || spaceCompleted) && (
+                      {isCollapsed && (spaceRunning || spaceAwaiting || spaceCompleted) && (
                         <span className="ml-auto pl-1 flex items-center shrink-0">
-                          {renderStatusIndicator(spaceRunning, spaceCompleted)}
+                          {renderStatusIndicator(spaceRunning, spaceAwaiting, spaceCompleted)}
                         </span>
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openNewChatModal(space.sshHost, { lockSpace: true });
-                        closeDrawerOnMobile();
-                      }}
-                      title={`New chat in ${space.label}`}
-                      aria-label={`New chat in ${space.label}`}
-                      className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          openNewChatModal(space.sshHost, { lockSpace: true });
+                          closeDrawerOnMobile();
+                        }}
+                        title={`New chat in ${space.label}`}
+                        aria-label={`New chat in ${space.label}`}
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all shrink-0"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleSpaceCollapsed(space.key)}
+                        title={isCollapsed ? `Expand ${space.label}` : `Collapse ${space.label}`}
+                        aria-label={isCollapsed ? `Expand ${space.label}` : `Collapse ${space.label}`}
+                        className="p-1 -mr-0.5 rounded-md text-muted hover:text-ink transition-colors shrink-0"
+                      >
+                        {isCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </div>
                   </div>
 
                   {!isCollapsed && (
@@ -682,7 +862,7 @@ export const RootSidebar: React.FC = () => {
                             openNewChatModal(space.sshHost, { lockSpace: true });
                             closeDrawerOnMobile();
                           }}
-                          className="text-left pl-6 pr-2 py-1 text-[11px] text-muted-light hover:text-muted transition-colors"
+                          className="text-left px-2 py-1 text-[12.5px] text-muted-light hover:text-muted transition-colors"
                         >
                           No chats yet
                         </button>
@@ -696,7 +876,7 @@ export const RootSidebar: React.FC = () => {
           </div>
         </nav>
 
-        <div className="pt-2 border-t border-sage-hairline shrink-0">
+        <div className="pt-1.5 border-t border-sage-hairline shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -705,7 +885,7 @@ export const RootSidebar: React.FC = () => {
             }}
             title="Settings (⌘,)"
             aria-label="Settings"
-            className="w-full flex items-center gap-2 px-3 py-2 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-xs font-medium transition-colors"
+            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-[14px] leading-tight font-medium transition-colors"
           >
             <Settings className="w-4 h-4 shrink-0" />
             <span>Settings</span>

@@ -114,6 +114,7 @@ export interface CLIOptionQuestionPayload {
 
 export type LocalCLIStreamEvent =
   | { requestId: string; type: 'session'; sessionId: string }
+  | { requestId: string; type: 'thinking'; text: string }
   | { requestId: string; type: 'step'; step: CLIWorkStepPayload }
   | { requestId: string; type: 'options'; questions: CLIOptionQuestionPayload[] }
   | { requestId: string; type: 'delta'; text: string }
@@ -192,6 +193,13 @@ declare global {
         provider: LocalCLIProviderId,
         cwd?: string
       ) => Promise<SlashCommandItem[]>;
+      summarizeCLITitle?: (opts: {
+        provider: LocalCLIProviderId;
+        sshHost?: string;
+        sessionId?: string;
+        userPrompt: string;
+        assistantSnippet?: string;
+      }) => Promise<string | null>;
       listCLISessions?: (opts: {
         provider: LocalCLIProviderId;
         cwd?: string;

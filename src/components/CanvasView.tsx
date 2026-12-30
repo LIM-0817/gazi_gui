@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Background,
   BackgroundVariant,
@@ -102,6 +102,7 @@ export const CanvasView: React.FC = () => {
   const settings = useAppStore((s) => s.settings);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
   const focusedTurnId = useAppStore((s) => s.focusedTurnId);
+  const canvasFocusZoneRequest = useAppStore((s) => s.canvasFocusZoneRequest);
 
   const enterThreadFocus = useAppStore((s) => s.enterThreadFocus);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
@@ -117,6 +118,7 @@ export const CanvasView: React.FC = () => {
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
+  const handledZoneFocusNonceRef = useRef<number>(0);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -947,6 +949,46 @@ export const CanvasView: React.FC = () => {
   const hasAnyUnfoldedChildBranches = threads.some(
     (t) => t.parentThreadId !== null && !t.collapsedOnCanvas
   );
+
+  useEffect(() => {
+    if (
+      !rfInstance ||
+      !canvasFocusZoneRequest ||
+      canvasFocusZoneRequest.workspaceId !== activeWorkspaceId ||
+      handledZoneFocusNonceRef.current === canvasFocusZoneRequest.nonce ||
+      nodes.length === 0
+    ) {
+      return;
+    }
+
+    const { rootThreadId, nonce } = canvasFocusZoneRequest;
+    const timer = window.setTimeout(() => {
+      handledZoneFocusNonceRef.current = nonce;
+      if (rootThreadId === '__ALL__') {
+        void rfInstance.fitView({ ...FIT_VIEW_OPTIONS, duration: 360 });
+        return;
+      }
+      const zoneRowIdSet = new Set(
+        timelineRows
+          .filter((r) => r.zoneRootId === rootThreadId)
+          .map((r) => `commit_${r.rowId}`)
+      );
+      const targetNodeIds = nodes
+        .filter((n) => n.id === `zone_hdr_${rootThreadId}` || zoneRowIdSet.has(n.id))
+        .map((n) => ({ id: n.id }));
+
+      if (targetNodeIds.length > 0) {
+        void rfInstance.fitView({
+          nodes: targetNodeIds,
+          padding: 0.28,
+          maxZoom: 1.05,
+          duration: 380,
+        });
+      }
+    }, 32);
+
+    return () => window.clearTimeout(timer);
+  }, [rfInstance, canvasFocusZoneRequest, activeWorkspaceId, nodes, timelineRows]);
 
   const handleJumpToLatestQuestion = useCallback(async () => {
     if (!rfInstance || timelineRows.length === 0) return;

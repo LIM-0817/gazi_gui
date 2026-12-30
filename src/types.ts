@@ -128,6 +128,8 @@ export interface Turn {
   mergedFromAgentLabel?: string; // 병합 원본 에이전트 + 서버 (예: Codex CLI @ lcdd)
   userPrompt: string;
   attachments?: ContextAttachment[];
+  thinkingText?: string;
+  thinkingDurationMs?: number;
   workSteps?: AgentWorkStep[];
   optionQuestions?: AgentOptionQuestion[];
   assistantResponse: string;

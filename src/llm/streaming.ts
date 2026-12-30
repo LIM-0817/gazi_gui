@@ -47,6 +47,7 @@ export interface StreamOptions {
   };
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
+  onThinkingDelta?: (deltaText: string) => void;
   onWorkStep?: (step: AgentWorkStep) => void;
   onOptionQuestions?: (questions: AgentOptionQuestion[]) => void;
 }
@@ -398,6 +399,10 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
           cliSession?.onSessionId?.(event.sessionId);
           return;
         }
+        if (event.type === 'thinking') {
+          opts.onThinkingDelta?.(event.text);
+          return;
+        }
         if (event.type === 'step') {
           opts.onWorkStep?.(event.step);
           return;
@@ -487,7 +492,12 @@ async function streamOpenAI(opts: StreamOptions): Promise<void> {
     const reason = parsed.choices?.[0]?.finish_reason;
     if (reason && reason !== 'stop') throw new Error('Response ended incomplete.');
     if (reason === 'stop') completed = true;
-    const delta = parsed?.choices?.[0]?.delta?.content;
+    const deltaObj = parsed?.choices?.[0]?.delta;
+    const reasoningDelta = deltaObj?.reasoning_content ?? deltaObj?.reasoning;
+    if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+      opts.onThinkingDelta?.(reasoningDelta);
+    }
+    const delta = deltaObj?.content;
     if (typeof delta === 'string' && delta.length > 0) {
       onDelta(delta);
     }
@@ -538,6 +548,12 @@ async function streamAnthropic(opts: StreamOptions): Promise<void> {
     if (parsed.type === 'message_delta' && parsed.delta?.stop_reason &&
         !['end_turn', 'stop_sequence'].includes(parsed.delta.stop_reason)) {
       throw new Error('Response ended incomplete.');
+    }
+    if (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'thinking_delta') {
+      const thought = parsed.delta.thinking;
+      if (typeof thought === 'string' && thought.length > 0) {
+        opts.onThinkingDelta?.(thought);
+      }
     }
     if (parsed?.type === 'content_block_delta' && parsed?.delta?.type === 'text_delta') {
       const text = parsed.delta.text;
@@ -591,7 +607,11 @@ async function streamGemini(opts: StreamOptions): Promise<void> {
     if (Array.isArray(parts)) {
       for (const part of parts) {
         if (typeof part?.text === 'string' && part.text.length > 0) {
-          onDelta(part.text);
+          if (part.thought === true) {
+            opts.onThinkingDelta?.(part.text);
+          } else {
+            onDelta(part.text);
+          }
         }
       }
     }
@@ -686,6 +706,7 @@ export async function summarizeBranchForMerge(opts: {
   modelId: string;
   signal: AbortSignal;
   onDelta: (deltaText: string) => void;
+  onThinkingDelta?: (deltaText: string) => void;
   onWorkStep?: (step: AgentWorkStep) => void;
   onOptionQuestions?: (questions: AgentOptionQuestion[]) => void;
 }): Promise<void> {
@@ -764,9 +785,31 @@ export async function generateChatTitle(opts: {
   settings: ProviderSettings;
   provider: LLMProvider;
   modelId: string;
+  sshHost?: string;
+  cliSessionId?: string | null;
 }): Promise<string | null> {
-  const { userPrompt, assistantSnippet, settings, provider, modelId } = opts;
-  if (provider === 'demo' || isCLIProvider(provider) || !isProviderConfigured(provider, settings)) {
+  const { userPrompt, assistantSnippet, settings, provider, modelId, sshHost, cliSessionId } = opts;
+  if (provider === 'demo') {
+    return null;
+  }
+  if (isCLIProvider(provider)) {
+    if (typeof window === 'undefined' || !window.gaziDesktop?.summarizeCLITitle) {
+      return null;
+    }
+    try {
+      const cliTitle = await window.gaziDesktop.summarizeCLITitle({
+        provider,
+        ...(sshHost ? { sshHost } : {}),
+        ...(cliSessionId ? { sessionId: cliSessionId } : {}),
+        userPrompt,
+        assistantSnippet,
+      });
+      return cliTitle ? sanitizeGeneratedTitle(cliTitle) || null : null;
+    } catch {
+      return null;
+    }
+  }
+  if (!isProviderConfigured(provider, settings)) {
     return null;
   }
 

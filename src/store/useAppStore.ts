@@ -48,6 +48,8 @@ import { computeAutoLayout } from '../utils/layout.ts';
 import { computeWorkspaceBranchIdentities } from '../utils/branchIdentity.ts';
 import { redactSensitiveText } from '../utils/redact.ts';
 import { createSmoothStreamPacer } from '../utils/streamPacer.ts';
+import { resolveTurnOptionDisplay } from '../utils/agentOptions.ts';
+import { extractInlineThinkTag } from '../utils/thinking.ts';
 
 function sameThreadBinding(a: ThreadNode, b: ThreadNode) {
   return a.id === b.id && a.workspaceId === b.workspaceId &&
@@ -133,7 +135,7 @@ const DEFAULT_SETTINGS: ProviderSettings = {
   cliWorkingDir: '',
   sshServers: [],
   collapsedSpaces: {},
-  rootSidebarWidth: 256,
+  rootSidebarWidth: 272,
   approvedLocalEndpoints: [],
   systemPrompt:
     'You are a clear and structured AI assistant. Focus strictly on the provided branch context.',
@@ -338,10 +340,69 @@ function cancelModelRequests(providers: readonly LLMProvider[]) {
   }
 }
 
+export interface WorkspaceRootAgentMeta {
+  rootThreadId: string;
+  provider: LLMProvider;
+  modelId: string;
+  sshHost: string | null;
+  workingDir?: string;
+}
+
 export interface WorkspaceSummaryMeta {
   branchCount: number;
   turnCount: number;
   hasMultipleModels?: boolean;
+  rootAgents?: WorkspaceRootAgentMeta[];
+}
+
+export interface WorkspaceMemoryViewState {
+  viewMode: ViewMode;
+  activeThreadId: string | null;
+  focusedTurnId: string | null;
+  splitThreadId: string | null;
+  byZoneRootId: Record<
+    string,
+    {
+      viewMode: ViewMode;
+      activeThreadId: string;
+      focusedTurnId: string | null;
+    }
+  >;
+}
+
+function recordWorkspaceViewState(
+  prevMap: Record<string, WorkspaceMemoryViewState>,
+  opts: {
+    workspaceId: string | null;
+    threads: ThreadNode[];
+    viewMode: ViewMode;
+    activeThreadId: string | null;
+    focusedTurnId: string | null;
+    splitThreadId: string | null;
+  }
+): Record<string, WorkspaceMemoryViewState> {
+  const { workspaceId, threads, viewMode, activeThreadId, focusedTurnId, splitThreadId } = opts;
+  if (!workspaceId) return prevMap;
+  const existing = prevMap[workspaceId];
+  const nextByZone = { ...(existing?.byZoneRootId ?? {}) };
+  if (activeThreadId && threads.some((t) => t.id === activeThreadId)) {
+    const zoneRootId = getRootAncestorId(activeThreadId, threads);
+    nextByZone[zoneRootId] = {
+      viewMode,
+      activeThreadId,
+      focusedTurnId,
+    };
+  }
+  return {
+    ...prevMap,
+    [workspaceId]: {
+      viewMode,
+      activeThreadId,
+      focusedTurnId,
+      splitThreadId,
+      byZoneRootId: nextByZone,
+    },
+  };
 }
 
 export interface NavSnapshot {
@@ -399,16 +460,38 @@ async function visitTarget(snap: NavSnapshot, historyIndex?: number): Promise<vo
   const activeThreadId = threads.find(t => t.id === snap.activeThreadId)?.id ??
     threads.find(t => t.parentThreadId === null)?.id ?? null;
   const focusedTurnId = turns.find(t => t.id === snap.focusedTurnId && t.threadId === activeThreadId)?.id ?? null;
-  useAppStore.setState(state => ({
-    ...(switching ? {activeWorkspaceId: workspaceId, threads, turns} : {}),
-    activeThreadId, focusedTurnId, viewMode,
-    splitThreadId: null,
-    mergeModalThreadId: null,
-    mergeModalTargetThreadId: null,
-    resumeModalTarget: null,
-    ...(historyIndex !== undefined ? {navIndex: historyIndex}
-      : pushNavSnapshot(state, {workspaceId, viewMode, activeThreadId, focusedTurnId})),
-  }));
+  useAppStore.setState(state => {
+    const preservedOutgoing =
+      switching && state.activeWorkspaceId
+        ? recordWorkspaceViewState(state.workspaceViewStates, {
+            workspaceId: state.activeWorkspaceId,
+            threads: state.threads,
+            viewMode: state.viewMode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+            splitThreadId: state.splitThreadId,
+          })
+        : state.workspaceViewStates;
+    const nextViewStates = recordWorkspaceViewState(preservedOutgoing, {
+      workspaceId,
+      threads,
+      viewMode,
+      activeThreadId,
+      focusedTurnId,
+      splitThreadId: null,
+    });
+    return {
+      ...(switching ? {activeWorkspaceId: workspaceId, threads, turns} : {}),
+      activeThreadId, focusedTurnId, viewMode,
+      splitThreadId: null,
+      mergeModalThreadId: null,
+      mergeModalTargetThreadId: null,
+      resumeModalTarget: null,
+      workspaceViewStates: nextViewStates,
+      ...(historyIndex !== undefined ? {navIndex: historyIndex}
+        : pushNavSnapshot(state, {workspaceId, viewMode, activeThreadId, focusedTurnId})),
+    };
+  });
 }
 
 async function loadWorkspace(workspaceId: string) {
@@ -446,7 +529,13 @@ interface AppState {
   workspaces: Workspace[];
   workspaceMeta: Record<string, WorkspaceSummaryMeta>;
   runningWorkspaceIds: Record<string, number>;
+  awaitingWorkspaceIds: Record<string, boolean>;
   completedWorkspaceIds: Record<string, boolean>;
+  runningRootThreadIds: Record<string, number>;
+  awaitingRootThreadIds: Record<string, boolean>;
+  completedRootThreadIds: Record<string, boolean>;
+  workspaceViewStates: Record<string, WorkspaceMemoryViewState>;
+  canvasFocusZoneRequest: { workspaceId: string; rootThreadId: string; nonce: number } | null;
   activeWorkspaceId: string | null;
   threads: ThreadNode[];
   turns: Turn[];
@@ -515,6 +604,8 @@ interface AppState {
     }
   ) => Promise<string>;
   selectWorkspace: (workspaceId: string) => Promise<void>;
+  selectProjectAgentZone: (workspaceId: string, rootThreadId: string) => Promise<void>;
+  acknowledgeTurnOptionsDismissed: (turnId: string) => void;
   renameWorkspace: (workspaceId: string, title: string) => Promise<void>;
   updateWorkspaceWorkingDir: (workspaceId: string, workingDir: string, threadId?: string | null) => Promise<void>;
   updateWorkspaceModel: (workspaceId: string, modelId: string, threadId?: string | null) => Promise<void>;
@@ -643,7 +734,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   workspaces: [],
   workspaceMeta: {},
   runningWorkspaceIds: {},
+  awaitingWorkspaceIds: {},
   completedWorkspaceIds: {},
+  runningRootThreadIds: {},
+  awaitingRootThreadIds: {},
+  completedRootThreadIds: {},
+  workspaceViewStates: {},
+  canvasFocusZoneRequest: null,
   activeWorkspaceId: null,
   threads: [],
   turns: [],
@@ -706,9 +803,18 @@ export const useAppStore = create<AppState>((set, get) => ({
     ]);
     const meta: Record<string, WorkspaceSummaryMeta> = Object.create(null);
     const modelsByWs = new Map<string, Set<string>>();
+    const rootsByWs = new Map<string, ThreadNode[]>();
     for (const row of allThreadRows) {
       const id = String(row.workspaceId);
       (meta[id] ??= { branchCount: 0, turnCount: 0 }).branchCount++;
+      if (row.parentThreadId === null) {
+        let roots = rootsByWs.get(id);
+        if (!roots) {
+          roots = [];
+          rootsByWs.set(id, roots);
+        }
+        roots.push(row);
+      }
       if (row.agentProvider && row.agentProvider !== 'demo') {
         let setForWs = modelsByWs.get(id);
         if (!setForWs) {
@@ -724,6 +830,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     for (const [wsId, modelSet] of modelsByWs.entries()) {
       if (modelSet.size > 1 && meta[wsId]) {
+        meta[wsId].hasMultipleModels = true;
+      }
+    }
+    for (const [wsId, roots] of rootsByWs.entries()) {
+      if (!meta[wsId]) continue;
+      roots.sort((a, b) => a.createdAt - b.createdAt);
+      meta[wsId].rootAgents = roots.map((r) => ({
+        rootThreadId: r.id,
+        provider: r.agentProvider ?? 'codex-cli',
+        modelId: r.agentModelId || 'default',
+        sshHost: r.sshHost?.trim() || null,
+        workingDir: r.workingDir?.trim() || undefined,
+      }));
+      if (roots.length > 1) {
         meta[wsId].hasMultipleModels = true;
       }
     }
@@ -804,6 +924,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           turns,
           activeThreadId: rootThread?.id ?? null,
           viewMode: 'canvas',
+          workspaceViewStates: recordWorkspaceViewState(
+            {},
+            {
+              workspaceId: firstId,
+              threads: laidOutThreads,
+              viewMode: 'canvas',
+              activeThreadId: rootThread?.id ?? null,
+              focusedTurnId: null,
+              splitThreadId: null,
+            }
+          ),
           navHistory: [initialSnap],
           navIndex: 0,
         });
@@ -950,33 +1081,54 @@ export const useAppStore = create<AppState>((set, get) => ({
     navigationRequest++;
     const primaryRoot = initialThreads[0];
     const nextViewMode: ViewMode = trimmedPrompt ? 'focus' : 'canvas';
-    set((state) => ({
-      projects: linkedProject
-        ? state.projects.map((p) =>
-            p.id === linkedProject.id ? { ...p, collapsed: false, updatedAt: now } : p
-          )
-        : state.projects,
-      workspaces: [ws, ...state.workspaces],
-      activeWorkspaceId: ws.id,
-      mergeModalThreadId: null,
-      mergeModalTargetThreadId: null,
-      isNewChatModalOpen: false,
-      newChatPresetSshHost: null,
-      newChatLockSpace: false,
-      newChatPresetProjectId: null,
-      threads: initialThreads,
-      turns: [],
-      activeThreadId: primaryRoot.id,
-      focusedTurnId: null,
-      splitThreadId: null,
-      viewMode: nextViewMode,
-      ...pushNavSnapshot(state, {
+    set((state) => {
+      const savedOutgoing = state.activeWorkspaceId
+        ? recordWorkspaceViewState(state.workspaceViewStates, {
+            workspaceId: state.activeWorkspaceId,
+            threads: state.threads,
+            viewMode: state.viewMode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+            splitThreadId: state.splitThreadId,
+          })
+        : state.workspaceViewStates;
+      const nextViewStates = recordWorkspaceViewState(savedOutgoing, {
         workspaceId: ws.id,
+        threads: initialThreads,
         viewMode: nextViewMode,
         activeThreadId: primaryRoot.id,
         focusedTurnId: null,
-      }),
-    }));
+        splitThreadId: null,
+      });
+      return {
+        projects: linkedProject
+          ? state.projects.map((p) =>
+              p.id === linkedProject.id ? { ...p, collapsed: false, updatedAt: now } : p
+            )
+          : state.projects,
+        workspaces: [ws, ...state.workspaces],
+        activeWorkspaceId: ws.id,
+        mergeModalThreadId: null,
+        mergeModalTargetThreadId: null,
+        isNewChatModalOpen: false,
+        newChatPresetSshHost: null,
+        newChatLockSpace: false,
+        newChatPresetProjectId: null,
+        threads: initialThreads,
+        turns: [],
+        activeThreadId: primaryRoot.id,
+        focusedTurnId: null,
+        splitThreadId: null,
+        viewMode: nextViewMode,
+        workspaceViewStates: nextViewStates,
+        ...pushNavSnapshot(state, {
+          workspaceId: ws.id,
+          viewMode: nextViewMode,
+          activeThreadId: primaryRoot.id,
+          focusedTurnId: null,
+        }),
+      };
+    });
 
     await get().refreshWorkspaceMeta();
 
@@ -990,6 +1142,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   selectWorkspace: async (workspaceId) => {
     const wsObj = get().workspaces.find((w) => w.id === workspaceId);
     if (!wsObj) return;
+    if (workspaceId === get().activeWorkspaceId) {
+      // Already viewing this workspace: keep current viewMode & activeThreadId.
+      // If on a multi-agent canvas, trigger a full-canvas fit so clicking the project row frames all trees.
+      if (get().viewMode === 'canvas' && get().threads.filter((t) => t.parentThreadId === null).length > 1) {
+        set({
+          canvasFocusZoneRequest: {
+            workspaceId,
+            rootThreadId: '__ALL__',
+            nonce: Date.now(),
+          },
+        });
+      }
+      return;
+    }
+
     const request = ++navigationRequest;
     const wsSshHost = wsObj.sshHost?.trim() || null;
     const cliStatusForWs = wsSshHost
@@ -1056,26 +1223,191 @@ export const useAppStore = create<AppState>((set, get) => ({
       );
     }
 
-    // 좌측 리스트에서 Root를 클릭하면 2D 캔버스 맵이 기본으로 열림!
-    set((state) => ({
-      workspaces: updatedWorkspaces,
-      activeWorkspaceId: workspaceId,
-      mergeModalThreadId: null,
-      mergeModalTargetThreadId: null,
-      resumeModalTarget: null,
-      threads,
-      turns,
-      activeThreadId: rootThread?.id ?? null,
-      focusedTurnId: null,
-      splitThreadId: null,
-      viewMode: 'canvas',
-      ...pushNavSnapshot(state, {
+    set((state) => {
+      const savedOutgoing = state.activeWorkspaceId
+        ? recordWorkspaceViewState(state.workspaceViewStates, {
+            workspaceId: state.activeWorkspaceId,
+            threads: state.threads,
+            viewMode: state.viewMode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+            splitThreadId: state.splitThreadId,
+          })
+        : state.workspaceViewStates;
+
+      const remembered = savedOutgoing[workspaceId];
+      const nextViewMode: ViewMode = remembered?.viewMode ?? 'canvas';
+      const nextActiveThreadId =
+        (remembered?.activeThreadId
+          ? threads.find((t) => t.id === remembered.activeThreadId)?.id
+          : undefined) ??
+        rootThread?.id ??
+        null;
+      const nextFocusedTurnId =
+        remembered?.focusedTurnId &&
+        turns.some((t) => t.id === remembered.focusedTurnId && t.threadId === nextActiveThreadId)
+          ? remembered.focusedTurnId
+          : null;
+      const nextSplitThreadId =
+        nextViewMode === 'focus' &&
+        remembered?.splitThreadId &&
+        remembered.splitThreadId !== nextActiveThreadId &&
+        threads.some((t) => t.id === remembered.splitThreadId)
+          ? remembered.splitThreadId
+          : null;
+
+      const nextViewStates = recordWorkspaceViewState(savedOutgoing, {
         workspaceId,
-        viewMode: 'canvas',
-        activeThreadId: rootThread?.id ?? null,
-        focusedTurnId: null,
-      }),
-    }));
+        threads,
+        viewMode: nextViewMode,
+        activeThreadId: nextActiveThreadId,
+        focusedTurnId: nextFocusedTurnId,
+        splitThreadId: nextSplitThreadId,
+      });
+
+      return {
+        workspaces: updatedWorkspaces,
+        activeWorkspaceId: workspaceId,
+        mergeModalThreadId: null,
+        mergeModalTargetThreadId: null,
+        resumeModalTarget: null,
+        threads,
+        turns,
+        activeThreadId: nextActiveThreadId,
+        focusedTurnId: nextFocusedTurnId,
+        splitThreadId: nextSplitThreadId,
+        viewMode: nextViewMode,
+        workspaceViewStates: nextViewStates,
+        ...pushNavSnapshot(state, {
+          workspaceId,
+          viewMode: nextViewMode,
+          activeThreadId: nextActiveThreadId,
+          focusedTurnId: nextFocusedTurnId,
+        }),
+      };
+    });
+  },
+
+  selectProjectAgentZone: async (workspaceId, rootThreadId) => {
+    const wsObj = get().workspaces.find((w) => w.id === workspaceId);
+    if (!wsObj) return;
+    const switching = workspaceId !== get().activeWorkspaceId;
+    const request = ++navigationRequest;
+    const loaded = switching
+      ? await loadWorkspace(workspaceId)
+      : { threads: get().threads, turns: get().turns };
+    if (request !== navigationRequest) return;
+
+    const { threads, turns } = loaded;
+    const targetRoot =
+      threads.find((t) => t.id === rootThreadId && t.parentThreadId === null) ??
+      threads.find((t) => t.parentThreadId === null) ??
+      threads[0];
+    if (!targetRoot) return;
+
+    set((state) => {
+      const savedOutgoing =
+        switching && state.activeWorkspaceId
+          ? recordWorkspaceViewState(state.workspaceViewStates, {
+              workspaceId: state.activeWorkspaceId,
+              threads: state.threads,
+              viewMode: state.viewMode,
+              activeThreadId: state.activeThreadId,
+              focusedTurnId: state.focusedTurnId,
+              splitThreadId: state.splitThreadId,
+            })
+          : state.workspaceViewStates;
+
+      const zoneSaved = savedOutgoing[workspaceId]?.byZoneRootId?.[targetRoot.id];
+      const zoneThreads = threads.filter((t) => getRootAncestorId(t.id, threads) === targetRoot.id);
+      const preferredThreadId =
+        (zoneSaved?.activeThreadId
+          ? zoneThreads.find((t) => t.id === zoneSaved.activeThreadId)?.id
+          : undefined) ?? targetRoot.id;
+      const shouldReturnToChat = zoneSaved?.viewMode === 'focus';
+      const nextViewMode: ViewMode = shouldReturnToChat ? 'focus' : 'canvas';
+      const nextFocusedTurnId =
+        shouldReturnToChat &&
+        zoneSaved?.focusedTurnId &&
+        turns.some((t) => t.id === zoneSaved.focusedTurnId && t.threadId === preferredThreadId)
+          ? zoneSaved.focusedTurnId
+          : null;
+
+      const nextViewStates = recordWorkspaceViewState(savedOutgoing, {
+        workspaceId,
+        threads,
+        viewMode: nextViewMode,
+        activeThreadId: preferredThreadId,
+        focusedTurnId: nextFocusedTurnId,
+        splitThreadId: null,
+      });
+
+      return {
+        ...(switching ? { activeWorkspaceId: workspaceId, threads, turns } : {}),
+        mergeModalThreadId: null,
+        mergeModalTargetThreadId: null,
+        resumeModalTarget: null,
+        activeThreadId: preferredThreadId,
+        focusedTurnId: nextFocusedTurnId,
+        splitThreadId: null,
+        viewMode: nextViewMode,
+        workspaceViewStates: nextViewStates,
+        canvasFocusZoneRequest: shouldReturnToChat
+          ? state.canvasFocusZoneRequest
+          : {
+              workspaceId,
+              rootThreadId: targetRoot.id,
+              nonce: Date.now(),
+            },
+        ...pushNavSnapshot(state, {
+          workspaceId,
+          viewMode: nextViewMode,
+          activeThreadId: preferredThreadId,
+          focusedTurnId: nextFocusedTurnId,
+        }),
+      };
+    });
+  },
+
+  acknowledgeTurnOptionsDismissed: (turnId) => {
+    const state = get();
+    const turn = state.turns.find((t) => t.id === turnId);
+    if (!turn) return;
+    const wsId = turn.workspaceId;
+    const zoneRootId = getRootAncestorId(turn.threadId, state.threads);
+    if (!state.awaitingRootThreadIds[zoneRootId] && !state.awaitingWorkspaceIds[wsId]) return;
+
+    set((prev) => {
+      const nextAwaitingRoots = { ...prev.awaitingRootThreadIds };
+      delete nextAwaitingRoots[zoneRootId];
+      const nextCompletedRoots = { ...prev.completedRootThreadIds, [zoneRootId]: true };
+
+      const wsRootIds = Array.from(
+        new Set([
+          ...prev.threads
+            .filter((t) => t.workspaceId === wsId && t.parentThreadId === null)
+            .map((t) => t.id),
+          ...(prev.workspaceMeta[wsId]?.rootAgents?.map((a) => a.rootThreadId) ?? []),
+        ])
+      );
+      const anyStillAwaiting = wsRootIds.some((rid) => Boolean(nextAwaitingRoots[rid]));
+      const nextAwaitingWs = { ...prev.awaitingWorkspaceIds };
+      const nextCompletedWs = { ...prev.completedWorkspaceIds };
+      if (anyStillAwaiting) {
+        nextAwaitingWs[wsId] = true;
+      } else {
+        delete nextAwaitingWs[wsId];
+        if ((prev.runningWorkspaceIds[wsId] ?? 0) === 0) {
+          nextCompletedWs[wsId] = true;
+        }
+      }
+      return {
+        awaitingRootThreadIds: nextAwaitingRoots,
+        completedRootThreadIds: nextCompletedRoots,
+        awaitingWorkspaceIds: nextAwaitingWs,
+        completedWorkspaceIds: nextCompletedWs,
+      };
+    });
   },
 
   renameWorkspace: async (workspaceId, title) => {
@@ -1213,13 +1545,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => {
       const filteredHistory = state.navHistory.filter((h) => h.workspaceId !== workspaceId);
       const nextRunning = { ...state.runningWorkspaceIds };
+      const nextAwaiting = { ...state.awaitingWorkspaceIds };
       const nextCompleted = { ...state.completedWorkspaceIds };
+      const nextViewStates = { ...state.workspaceViewStates };
+      const nextRunningRoots = { ...state.runningRootThreadIds };
+      const nextAwaitingRoots = { ...state.awaitingRootThreadIds };
+      const nextCompletedRoots = { ...state.completedRootThreadIds };
+      for (const root of state.workspaceMeta[workspaceId]?.rootAgents ?? []) {
+        delete nextRunningRoots[root.rootThreadId];
+        delete nextAwaitingRoots[root.rootThreadId];
+        delete nextCompletedRoots[root.rootThreadId];
+      }
       delete nextRunning[workspaceId];
+      delete nextAwaiting[workspaceId];
       delete nextCompleted[workspaceId];
+      delete nextViewStates[workspaceId];
       return {
         workspaces: remaining,
         runningWorkspaceIds: nextRunning,
+        awaitingWorkspaceIds: nextAwaiting,
         completedWorkspaceIds: nextCompleted,
+        runningRootThreadIds: nextRunningRoots,
+        awaitingRootThreadIds: nextAwaitingRoots,
+        completedRootThreadIds: nextCompletedRoots,
+        workspaceViewStates: nextViewStates,
         navHistory: filteredHistory,
         navIndex: Math.min(state.navIndex, filteredHistory.length - 1),
       };
@@ -1236,6 +1585,14 @@ export const useAppStore = create<AppState>((set, get) => ({
   setViewMode: (mode) =>
     set((state) => ({
       viewMode: mode,
+      workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+        workspaceId: state.activeWorkspaceId,
+        threads: state.threads,
+        viewMode: mode,
+        activeThreadId: state.activeThreadId,
+        focusedTurnId: state.focusedTurnId,
+        splitThreadId: state.splitThreadId,
+      }),
       ...(state.activeWorkspaceId
         ? pushNavSnapshot(state, {
             workspaceId: state.activeWorkspaceId,
@@ -1252,6 +1609,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       focusedTurnId: turnId,
       splitThreadId: null,
       viewMode: 'focus',
+      workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+        workspaceId: state.activeWorkspaceId,
+        threads: state.threads,
+        viewMode: 'focus',
+        activeThreadId: threadId,
+        focusedTurnId: turnId,
+        splitThreadId: null,
+      }),
       ...(state.activeWorkspaceId
         ? pushNavSnapshot(state, {
             workspaceId: state.activeWorkspaceId,
@@ -1266,6 +1631,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((state) => ({
       activeThreadId: threadId,
       focusedTurnId: turnId,
+      workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+        workspaceId: state.activeWorkspaceId,
+        threads: state.threads,
+        viewMode: state.viewMode,
+        activeThreadId: threadId,
+        focusedTurnId: turnId,
+        splitThreadId: state.splitThreadId,
+      }),
       ...(state.activeWorkspaceId
         ? pushNavSnapshot(state, {
             workspaceId: state.activeWorkspaceId,
@@ -1275,7 +1648,18 @@ export const useAppStore = create<AppState>((set, get) => ({
           })
         : {}),
     })),
-  setSplitThreadId: (threadId) => set({ splitThreadId: threadId }),
+  setSplitThreadId: (threadId) =>
+    set((state) => ({
+      splitThreadId: threadId,
+      workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+        workspaceId: state.activeWorkspaceId,
+        threads: state.threads,
+        viewMode: state.viewMode,
+        activeThreadId: state.activeThreadId,
+        focusedTurnId: state.focusedTurnId,
+        splitThreadId: threadId,
+      }),
+    })),
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
   setMergeModalThreadId: (threadId, targetThreadId = null) =>
     set({
@@ -1389,16 +1773,33 @@ export const useAppStore = create<AppState>((set, get) => ({
     const remaining = get().workspaces.filter((w) => w.projectId !== projectId);
     set((state) => {
       const nextRunning = { ...state.runningWorkspaceIds };
+      const nextAwaiting = { ...state.awaitingWorkspaceIds };
       const nextCompleted = { ...state.completedWorkspaceIds };
+      const nextViewStates = { ...state.workspaceViewStates };
+      const nextRunningRoots = { ...state.runningRootThreadIds };
+      const nextAwaitingRoots = { ...state.awaitingRootThreadIds };
+      const nextCompletedRoots = { ...state.completedRootThreadIds };
       for (const wsId of projectWsIds) {
         delete nextRunning[wsId];
+        delete nextAwaiting[wsId];
         delete nextCompleted[wsId];
+        delete nextViewStates[wsId];
+        for (const root of state.workspaceMeta[wsId]?.rootAgents ?? []) {
+          delete nextRunningRoots[root.rootThreadId];
+          delete nextAwaitingRoots[root.rootThreadId];
+          delete nextCompletedRoots[root.rootThreadId];
+        }
       }
       return {
         projects: state.projects.filter((p) => p.id !== projectId),
         workspaces: remaining,
         runningWorkspaceIds: nextRunning,
+        awaitingWorkspaceIds: nextAwaiting,
         completedWorkspaceIds: nextCompleted,
+        runningRootThreadIds: nextRunningRoots,
+        awaitingRootThreadIds: nextAwaitingRoots,
+        completedRootThreadIds: nextCompletedRoots,
+        workspaceViewStates: nextViewStates,
       };
     });
     await get().refreshWorkspaceMeta();
@@ -1485,6 +1886,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         activeThreadId: targetThread.id,
         focusedTurnId: latestTurnId,
         viewMode: 'focus',
+        workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+          workspaceId: prev.activeWorkspaceId,
+          threads: prev.threads,
+          viewMode: 'focus',
+          activeThreadId: targetThread.id,
+          focusedTurnId: latestTurnId,
+          splitThreadId: prev.splitThreadId,
+        }),
         ...(prev.activeWorkspaceId
           ? pushNavSnapshot(prev, {
               workspaceId: prev.activeWorkspaceId,
@@ -1601,6 +2010,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         focusedTurnId: lastFocusId,
         splitThreadId: null,
         viewMode: 'focus',
+        workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+          workspaceId: targetThread.workspaceId,
+          threads: prev.threads,
+          viewMode: 'focus',
+          activeThreadId: targetThread.id,
+          focusedTurnId: lastFocusId,
+          splitThreadId: null,
+        }),
         ...pushNavSnapshot(prev, {
           workspaceId: targetThread.workspaceId,
           viewMode: 'focus',
@@ -1727,6 +2144,26 @@ export const useAppStore = create<AppState>((set, get) => ({
       focusedTurnId: lastFocusId,
       splitThreadId: null,
       viewMode: 'focus',
+      workspaceViewStates: recordWorkspaceViewState(
+        prev.activeWorkspaceId
+          ? recordWorkspaceViewState(prev.workspaceViewStates, {
+              workspaceId: prev.activeWorkspaceId,
+              threads: prev.threads,
+              viewMode: prev.viewMode,
+              activeThreadId: prev.activeThreadId,
+              focusedTurnId: prev.focusedTurnId,
+              splitThreadId: prev.splitThreadId,
+            })
+          : prev.workspaceViewStates,
+        {
+          workspaceId: newWs.id,
+          threads: initialThreads,
+          viewMode: 'focus',
+          activeThreadId: resumedRootId,
+          focusedTurnId: lastFocusId,
+          splitThreadId: null,
+        }
+      ),
       ...pushNavSnapshot(prev, {
         workspaceId: newWs.id,
         viewMode: 'focus',
@@ -2225,28 +2662,52 @@ export const useAppStore = create<AppState>((set, get) => ({
     );
 
     if (get().activeWorkspaceId !== wsId || !get().buildContextReport(parentThreadId)) return newThread.id;
-    set((prev) => ({
-      threads: [...prev.threads.map(t => {
-        const position = layoutMap.get(t.id);
-        return position && !t.hasManualPosition ? {...t, position} : t;
-      }), positionedThreads[positionedThreads.length - 1]],
-      ...(openMode === 'focus'
-        ? {
-            activeThreadId: newThread.id,
-            focusedTurnId: null,
-            splitThreadId: null,
-            viewMode: 'focus' as ViewMode,
-            ...pushNavSnapshot(prev, {
-              workspaceId: wsId,
-              viewMode: 'focus',
+    set((prev) => {
+      const updatedThreads = [
+        ...prev.threads.map((t) => {
+          const position = layoutMap.get(t.id);
+          return position && !t.hasManualPosition ? { ...t, position } : t;
+        }),
+        positionedThreads[positionedThreads.length - 1],
+      ];
+      return {
+        threads: updatedThreads,
+        ...(openMode === 'focus'
+          ? {
               activeThreadId: newThread.id,
               focusedTurnId: null,
-            }),
-          }
-        : openMode === 'split'
-        ? { splitThreadId: newThread.id }
-        : {}),
-    }));
+              splitThreadId: null,
+              viewMode: 'focus' as ViewMode,
+              workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+                workspaceId: wsId,
+                threads: updatedThreads,
+                viewMode: 'focus',
+                activeThreadId: newThread.id,
+                focusedTurnId: null,
+                splitThreadId: null,
+              }),
+              ...pushNavSnapshot(prev, {
+                workspaceId: wsId,
+                viewMode: 'focus',
+                activeThreadId: newThread.id,
+                focusedTurnId: null,
+              }),
+            }
+          : openMode === 'split'
+          ? {
+              splitThreadId: newThread.id,
+              workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+                workspaceId: wsId,
+                threads: updatedThreads,
+                viewMode: prev.viewMode,
+                activeThreadId: prev.activeThreadId,
+                focusedTurnId: prev.focusedTurnId,
+                splitThreadId: newThread.id,
+              }),
+            }
+          : {}),
+      };
+    });
 
     await get().refreshWorkspaceMeta();
 
@@ -2318,19 +2779,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       isDefaultTitle;
     const initialWsTitleBeforeSend =
       get().workspaces.find((w) => w.id === thread.workspaceId)?.title ?? thread.title;
+    let appliedProvisionalTitle: string | null = null;
 
     if (threadTurns.length === 0 && isDefaultTitle) {
-      if (!shouldAutoSummarizeRoot || provider === 'demo' || isCLIProvider(provider)) {
-        const fallbackTitle = summarizeTitle(displayPrompt);
-        await db.threads.update(threadId, { title: fallbackTitle });
-        set((prev) => ({
-          threads: prev.threads.map((t) =>
-            t.id === threadId ? { ...t, title: fallbackTitle } : t
-          ),
-        }));
-        if (!isMultiAgentProjectWs && thread.parentThreadId === null) {
-          await get().renameWorkspace(thread.workspaceId, fallbackTitle);
-        }
+      const provisionalTitle = summarizeTitle(displayPrompt);
+      appliedProvisionalTitle = provisionalTitle;
+      await db.threads.update(threadId, { title: provisionalTitle });
+      set((prev) => ({
+        threads: prev.threads.map((t) =>
+          t.id === threadId ? { ...t, title: provisionalTitle } : t
+        ),
+      }));
+      if (!isMultiAgentProjectWs && thread.parentThreadId === null) {
+        await get().renameWorkspace(thread.workspaceId, provisionalTitle);
       }
     }
 
@@ -2424,8 +2885,29 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const controller = new AbortController();
     const runWsId = thread.workspaceId;
+    const zoneRootId = getRootAncestorId(threadId, state.threads);
+    const knownWsRootIds = Array.from(
+      new Set([
+        ...state.threads
+          .filter((t) => t.workspaceId === runWsId && t.parentThreadId === null)
+          .map((t) => t.id),
+        ...(state.workspaceMeta[runWsId]?.rootAgents?.map((a) => a.rootThreadId) ?? []),
+        zoneRootId,
+      ])
+    );
+
     activeRuns.set(newTurn.id, {controller, threadId, workspaceId: runWsId});
     set((prev) => {
+      const nextAwaitingRoots = { ...prev.awaitingRootThreadIds };
+      delete nextAwaitingRoots[zoneRootId];
+      const nextCompletedRoots = { ...prev.completedRootThreadIds };
+      delete nextCompletedRoots[zoneRootId];
+
+      const anyOtherZoneAwaiting = knownWsRootIds.some((rid) => Boolean(nextAwaitingRoots[rid]));
+      const nextAwaitingWs = { ...prev.awaitingWorkspaceIds };
+      if (!anyOtherZoneAwaiting) {
+        delete nextAwaitingWs[runWsId];
+      }
       const nextCompleted = { ...prev.completedWorkspaceIds };
       delete nextCompleted[runWsId];
       return {
@@ -2433,17 +2915,30 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...prev.runningWorkspaceIds,
           [runWsId]: (prev.runningWorkspaceIds[runWsId] ?? 0) + 1,
         },
+        runningRootThreadIds: {
+          ...prev.runningRootThreadIds,
+          [zoneRootId]: (prev.runningRootThreadIds[zoneRootId] ?? 0) + 1,
+        },
+        awaitingRootThreadIds: nextAwaitingRoots,
+        completedRootThreadIds: nextCompletedRoots,
+        awaitingWorkspaceIds: nextAwaitingWs,
         completedWorkspaceIds: nextCompleted,
       };
     });
 
     let accumulated = '';
+    let accumulatedThinking = '';
+    let firstThinkingAt: number | null = null;
+    let lastThinkingAt: number | null = null;
+    let finalizedThinkingDurationMs: number | undefined = undefined;
     let liveWorkSteps: AgentWorkStep[] = [];
     let liveOptionQuestions: AgentOptionQuestion[] = [];
     let lastDbFlush = 0;
+    let lastThinkingDbFlush = 0;
     let lastStepsDbFlush = 0;
     let capturedCliSessionId: string | null = null;
     let turnSucceeded = false;
+    let turnNeedsUserInput = false;
 
     const pacer = createSmoothStreamPacer({
       onUpdate: (displayed) => {
@@ -2497,6 +2992,23 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : undefined,
         signal: controller.signal,
+        onThinkingDelta: (thoughtChunk) => {
+          if (!thoughtChunk) return;
+          const ts = Date.now();
+          if (firstThinkingAt === null) firstThinkingAt = ts;
+          lastThinkingAt = ts;
+          accumulatedThinking += thoughtChunk;
+          const snapshot = accumulatedThinking;
+          set((prev) => ({
+            turns: prev.turns.map((t) =>
+              t.id === newTurn.id ? { ...t, thinkingText: snapshot } : t
+            ),
+          }));
+          if (ts - lastThinkingDbFlush > 260) {
+            lastThinkingDbFlush = ts;
+            void db.turns.update(newTurn.id, { thinkingText: snapshot });
+          }
+        },
         onWorkStep: (step) => {
           const existingIdx = liveWorkSteps.findIndex((s) => s.id === step.id);
           if (existingIdx >= 0) {
@@ -2536,7 +3048,24 @@ export const useAppStore = create<AppState>((set, get) => ({
           void db.turns.update(newTurn.id, { optionQuestions: snapshot });
         },
         onDelta: (delta) => {
+          const ts = Date.now();
           accumulated += delta;
+          if (firstThinkingAt === null && /<think>/i.test(accumulated)) {
+            firstThinkingAt = ts;
+          }
+          if (firstThinkingAt !== null && finalizedThinkingDurationMs === undefined) {
+            const hasClosedInlineThink = /<\/think>/i.test(accumulated);
+            const hasExplicitThinking = accumulatedThinking.trim().length > 0;
+            if (hasExplicitThinking || hasClosedInlineThink) {
+              finalizedThinkingDurationMs = Math.max(1000, ts - firstThinkingAt);
+              const dur = finalizedThinkingDurationMs;
+              set((prev) => ({
+                turns: prev.turns.map((t) =>
+                  t.id === newTurn.id ? { ...t, thinkingDurationMs: dur } : t
+                ),
+              }));
+            }
+          }
           pacer.push(delta);
         },
       });
@@ -2550,6 +3079,23 @@ export const useAppStore = create<AppState>((set, get) => ({
           s.status === 'running' ? { ...s, status: 'done' as const } : s
         );
       }
+      const inlineExtracted = extractInlineThinkTag(accumulated);
+      const mergedThinking = [accumulatedThinking.trim(), inlineExtracted.inlineThinking]
+        .filter(Boolean)
+        .join('\n\n')
+        .trim();
+      const finalThinkingText = mergedThinking.length > 0 ? mergedThinking : undefined;
+      if (finalThinkingText && finalizedThinkingDurationMs === undefined && firstThinkingAt !== null) {
+        finalizedThinkingDurationMs = Math.max(
+          1000,
+          (lastThinkingAt ?? Date.now()) - firstThinkingAt
+        );
+      }
+      const finalAnswerText =
+        inlineExtracted.inlineThinking && inlineExtracted.cleanMarkdown.trim()
+          ? inlineExtracted.cleanMarkdown
+          : accumulated;
+
       const finalSteps = liveWorkSteps.length > 0 ? liveWorkSteps : undefined;
       const finalOptions = liveOptionQuestions.length > 0 ? liveOptionQuestions : undefined;
       // Commit the response and its session stamp together. Never re-bind a
@@ -2567,8 +3113,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         const stored = await db.turns.get(newTurn.id);
         if (stored?.status !== 'streaming') return false;
         await db.turns.update(newTurn.id, {
-          assistantResponse: accumulated,
+          assistantResponse: finalAnswerText,
           status: 'done',
+          ...(finalThinkingText ? { thinkingText: finalThinkingText } : {}),
+          ...(finalThinkingText && finalizedThinkingDurationMs
+            ? { thinkingDurationMs: finalizedThinkingDurationMs }
+            : {}),
           ...(finalSteps ? { workSteps: finalSteps } : {}),
           ...(finalOptions ? { optionQuestions: finalOptions } : {}),
         });
@@ -2577,13 +3127,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       if (!committed) return;
       turnSucceeded = true;
+      turnNeedsUserInput =
+        resolveTurnOptionDisplay({
+          id: newTurn.id,
+          assistantResponse: finalAnswerText,
+          optionQuestions: finalOptions,
+        }).questions.length > 0;
       set((prev) => ({
         turns: prev.turns.map((t) =>
           t.id === newTurn.id
             ? {
                 ...t,
-                assistantResponse: accumulated,
+                assistantResponse: finalAnswerText,
                 status: 'done',
+                ...(finalThinkingText ? { thinkingText: finalThinkingText } : {}),
+                ...(finalThinkingText && finalizedThinkingDurationMs
+                  ? { thinkingDurationMs: finalizedThinkingDurationMs }
+                  : {}),
                 ...(finalSteps ? { workSteps: finalSteps } : {}),
                 ...(finalOptions ? { optionQuestions: finalOptions } : {}),
               }
@@ -2594,8 +3154,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           : prev.threads,
       }));
 
-      // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (Ollama 등 단일 동시성 로컬 LLM 큐 충돌 방지)
-      if (shouldAutoSummarizeRoot && provider !== 'demo' && !isCLIProvider(provider)) {
+      // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (API 및 CLI 에이전트 모두 지원, 세션 오염 없음)
+      if (shouldAutoSummarizeRoot && provider !== 'demo') {
         const targetWsId = thread.workspaceId;
         void generateChatTitle({
           userPrompt: displayPrompt,
@@ -2603,13 +3163,32 @@ export const useAppStore = create<AppState>((set, get) => ({
           settings,
           provider,
           modelId,
+          sshHost: effectiveSshHost,
+          cliSessionId: sid,
         }).then(async (generated) => {
-          const finalTitle = generated || summarizeTitle(displayPrompt);
+          const finalTitle = (generated || '').trim();
+          if (!finalTitle) return;
           const currentWs = get().workspaces.find((w) => w.id === targetWsId);
           // 사용자가 수동으로 이름을 바꾼 경우 덮어쓰지 않음
-          if (currentWs && currentWs.title !== initialWsTitleBeforeSend) return;
-          await get().renameWorkspace(targetWsId, finalTitle);
-          await get().renameThread(threadId, finalTitle);
+          if (
+            !currentWs ||
+            (currentWs.title !== initialWsTitleBeforeSend &&
+              currentWs.title !== appliedProvisionalTitle)
+          ) {
+            return;
+          }
+          await Promise.all([
+            db.workspaces.update(targetWsId, { title: finalTitle }),
+            db.threads.update(threadId, { title: finalTitle }),
+          ]);
+          set((prev) => ({
+            workspaces: prev.workspaces.map((w) =>
+              w.id === targetWsId ? { ...w, title: finalTitle } : w
+            ),
+            threads: prev.threads.map((t) =>
+              t.id === threadId ? { ...t, title: finalTitle } : t
+            ),
+          }));
         });
       }
     } catch (err) {
@@ -2623,10 +3202,12 @@ export const useAppStore = create<AppState>((set, get) => ({
         );
       }
       const failedSteps = liveWorkSteps.length > 0 ? liveWorkSteps : undefined;
+      const partialThinking = accumulatedThinking.trim() || undefined;
       const failure = {
         status: 'error' as const,
         errorMessage,
         assistantResponse: visiblePartial,
+        ...(partialThinking ? { thinkingText: partialThinking } : {}),
         ...(failedSteps ? { workSteps: failedSteps } : {}),
       };
       await db.transaction('rw', db.turns, db.threads, async () => {
@@ -2650,16 +3231,57 @@ export const useAppStore = create<AppState>((set, get) => ({
         } else {
           delete nextRunning[runWsId];
         }
-        const nextCompleted = { ...prev.completedWorkspaceIds };
-        if (
-          turnSucceeded &&
-          remainingCount === 0 &&
-          prev.workspaces.some((w) => w.id === runWsId)
-        ) {
-          nextCompleted[runWsId] = true;
+
+        const remainingRootCount = Math.max(0, (prev.runningRootThreadIds[zoneRootId] ?? 1) - 1);
+        const nextRunningRoots = { ...prev.runningRootThreadIds };
+        if (remainingRootCount > 0) {
+          nextRunningRoots[zoneRootId] = remainingRootCount;
+        } else {
+          delete nextRunningRoots[zoneRootId];
         }
+
+        const nextAwaitingRoots = { ...prev.awaitingRootThreadIds };
+        const nextCompletedRoots = { ...prev.completedRootThreadIds };
+        const nextAwaitingWs = { ...prev.awaitingWorkspaceIds };
+        const nextCompleted = { ...prev.completedWorkspaceIds };
+        const wsExists = prev.workspaces.some((w) => w.id === runWsId);
+
+        if (turnSucceeded && wsExists) {
+          if (turnNeedsUserInput) {
+            nextAwaitingRoots[zoneRootId] = true;
+            delete nextCompletedRoots[zoneRootId];
+            nextAwaitingWs[runWsId] = true;
+            delete nextCompleted[runWsId];
+          } else {
+            delete nextAwaitingRoots[zoneRootId];
+            if (remainingRootCount === 0) {
+              nextCompletedRoots[zoneRootId] = true;
+            }
+            const allWsRootIds = Array.from(
+              new Set([
+                ...knownWsRootIds,
+                ...(prev.workspaceMeta[runWsId]?.rootAgents?.map((a) => a.rootThreadId) ?? []),
+              ])
+            );
+            const anyZoneAwaiting = allWsRootIds.some((rid) => Boolean(nextAwaitingRoots[rid]));
+            if (anyZoneAwaiting) {
+              nextAwaitingWs[runWsId] = true;
+              delete nextCompleted[runWsId];
+            } else {
+              delete nextAwaitingWs[runWsId];
+              if (remainingCount === 0) {
+                nextCompleted[runWsId] = true;
+              }
+            }
+          }
+        }
+
         return {
           runningWorkspaceIds: nextRunning,
+          runningRootThreadIds: nextRunningRoots,
+          awaitingRootThreadIds: nextAwaitingRoots,
+          completedRootThreadIds: nextCompletedRoots,
+          awaitingWorkspaceIds: nextAwaitingWs,
           completedWorkspaceIds: nextCompleted,
         };
       });
@@ -2786,33 +3408,45 @@ export const useAppStore = create<AppState>((set, get) => ({
     const nextMode: ViewMode =
       followUpPrompt !== undefined ? 'focus' : get().viewMode;
 
-    set((prev) => ({
-      turns: [...prev.turns, mergeTurn],
-      threads: prev.threads.map((t) =>
+    set((prev) => {
+      const nextThreads = prev.threads.map((t) =>
         t.id === parentThread.id
           ? { ...t, updatedAt: now }
           : isSameZoneDirectParent && t.id === childThread.id
           ? { ...t, collapsedOnCanvas: true }
           : t
-      ),
-      mergeModalThreadId: null,
-      mergeModalTargetThreadId: null,
-      ...(navigateToParent
-        ? {
-            viewMode: nextMode,
-            activeThreadId: parentThread.id,
-            focusedTurnId: mergeTurn.id,
-            splitThreadId:
-              prev.splitThreadId === childThread.id ? null : prev.splitThreadId,
-            ...pushNavSnapshot(prev, {
-              workspaceId: parentThread.workspaceId,
+      );
+      const nextSplitId =
+        prev.splitThreadId === childThread.id ? null : prev.splitThreadId;
+      return {
+        turns: [...prev.turns, mergeTurn],
+        threads: nextThreads,
+        mergeModalThreadId: null,
+        mergeModalTargetThreadId: null,
+        ...(navigateToParent
+          ? {
               viewMode: nextMode,
               activeThreadId: parentThread.id,
               focusedTurnId: mergeTurn.id,
-            }),
-          }
-        : {}),
-    }));
+              splitThreadId: nextSplitId,
+              workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+                workspaceId: parentThread.workspaceId,
+                threads: nextThreads,
+                viewMode: nextMode,
+                activeThreadId: parentThread.id,
+                focusedTurnId: mergeTurn.id,
+                splitThreadId: nextSplitId,
+              }),
+              ...pushNavSnapshot(prev, {
+                workspaceId: parentThread.workspaceId,
+                viewMode: nextMode,
+                activeThreadId: parentThread.id,
+                focusedTurnId: mergeTurn.id,
+              }),
+            }
+          : {}),
+      };
+    });
 
     void get().refreshWorkspaceMeta();
 
@@ -2996,6 +3630,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         turns: remainingTurns,
         activeThreadId: nextActive,
         splitThreadId: nextSplit,
+        workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+          workspaceId: prev.activeWorkspaceId,
+          threads: remainingThreads,
+          viewMode: prev.viewMode,
+          activeThreadId: nextActive,
+          focusedTurnId: prev.focusedTurnId,
+          splitThreadId: nextSplit,
+        }),
       };
     });
     void get().refreshWorkspaceMeta();
@@ -3048,24 +3690,39 @@ export function summarizeTitle(text: string): string {
 
   if (!cleaned) return 'New Chat';
 
-  // Strip common conversational filler prefixes/suffixes for cleaner immediate titles
+  // Strip conversational prefixes & imperative request endings so titles read as concise topic summaries
   cleaned = cleaned
-    .replace(/^(혹시|저기|안녕|안녕하세요|질문 있는데|궁금한 게 있는데|그냥)\s+/i, '')
+    .replace(/^(?:혹시|저기|안녕(?:하세요)?|질문\s*있는데|궁금한\s*게\s*있는데|그냥|일단|먼저)\s+/i, '')
     .replace(
-      /^(can you|could you|please|how do i|how to|what is|what are|explain|tell me about)\s+/i,
+      /^(?:can you|could you|would you|please|help me(?:\s+to)?|i(?:'d|\s+would)\s+like(?:\s+you)?\s+to|i\s+(?:want|need)(?:\s+you)?\s+to|let(?:'s|s)|how\s+(?:do\s+i|can\s+i|to)|what\s+(?:is|are)|explain(?:\s+how\s+to)?|tell\s+me\s+about|show\s+me(?:\s+how\s+to)?|write\s+an?(?:\s+simple|\s+quick)?|create\s+an?(?:\s+simple|\s+quick)?|build\s+an?(?:\s+simple|\s+quick)?|make\s+an?(?:\s+simple|\s+quick)?|generate\s+an?(?:\s+simple|\s+quick)?)\s+/i,
+      ''
+    )
+    .replace(/^아무\s*([가-힣A-Za-z0-9_]+)(?:이?나)\s*(?:하나만?\s*)?/i, '$1 ')
+    .replace(
+      /\s*(?:아무거나|하나만|간단하게|간단히|빠르게|예시로)?\s*(?:에\s*대해(?:서)?\s*)?(?:좀\s*)?(?:만들어|작성해|구현해|고쳐|수정해|추가해|분석해|요약해|정리해|설명해|알려|추천해|비교해|확인해|테스트해|실행해|보여|찾아|골라|던져|짜|써|해|봐)\s*(?:봐(?:줘|주라|주세요|줄래)?|줘|주라|주세요|줄래(?:요)?|볼래(?:요)?|주실래요|줄\s*수\s*있(?:어|나요|을까)\??)?\s*[?!.~]*$/i,
       ''
     )
     .replace(
-      /\s*(에\s*대해(서)?\s*)?(좀\s*)?(알려\s*줘|알려주세요|설명해\s*줘|설명해주세요|정리해\s*줘|정리해주세요|추천해\s*줘|추천해주세요|비교해\s*줘|비교해주세요|어떻게\s*해\??|뭐야\??|인가요\??|할 수 있나\??|궁금해|부탁해)\s*[?!.]*$/i,
+      /\s*(?:어떻게\s*(?:해|하나요|하는지|하면\s*돼|하면\s*될까)|뭐야|뭔가요|무엇인가요|인가요|할\s*수\s*있(?:어|나|나요)|궁금해(?:요)?|부탁(?:해|합니다|드려요))\s*[?!.~]*$/i,
       ''
     )
-    .replace(/[?!.]+$/, '')
+    .replace(/\s+(?:for\s+me|please)\s*[?!.]*$/i, '')
+    .replace(/[?!.~]+$/, '')
     .trim();
 
-  if (!cleaned) {
-    cleaned = firstLine.replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned.length < 2) {
+    cleaned = firstLine
+      .replace(/[`*_#>\[\]]/g, '')
+      .replace(/[?!.~]+$/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
   }
-  return cleaned.length > 34 ? cleaned.slice(0, 34).trimEnd() : cleaned;
+  if (!cleaned) return 'New Chat';
+  // Capitalize leading ASCII letter if lowercase after prefix stripping
+  if (/^[a-z]/.test(cleaned)) {
+    cleaned = cleaned[0].toUpperCase() + cleaned.slice(1);
+  }
+  return cleaned.length > 32 ? cleaned.slice(0, 32).trimEnd() : cleaned;
 }
 
 /**
@@ -3300,6 +3957,9 @@ async function seedStarterWorkspaces(): Promise<void> {
       index: 0,
       kind: 'chat',
       userPrompt: 'Write a simple Python script to count A, T, G, and C in a DNA sequence.',
+      thinkingText:
+        'The user wants a simple Python script to count DNA bases (`A`, `T`, `G`, `C`). Let us add `count_bases()` in `dna_tools.py`, convert the sequence to uppercase so lowercase letters work cleanly, and print a clear count summary.',
+      thinkingDurationMs: 4000,
       assistantResponse:
         'Added `count_bases()` in `dna_tools.py` to count each DNA letter:\n\n| Base | Count |\n| :--- | :--- |\n| `A` | 4 |\n| `T` | 3 |\n| `G` | 2 |\n| `C` | 3 |\n\nRight-click any response to test a side idea in a new branch without cluttering `main`.',
       status: 'done',

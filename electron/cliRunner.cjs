@@ -1317,10 +1317,14 @@ function runCLIStream(opts, sendEvent) {
   let stdoutBuf = '';
   let stderrText = '';
   let emittedText = '';
+  let emittedThinking = '';
   let sessionId = null;
   let errorMessage = null;
   let finished = false;
+  let claudeSawStreamedThinking = false;
   const codexItemLengths = new Map();
+  const codexThinkingLengths = new Map();
+  const agyThoughtLengths = new Map();
   const emittedSteps = new Map();
   const emittedOptionIds = new Set();
   let latestOptionQuestions = [];
@@ -1383,6 +1387,15 @@ function runCLIStream(opts, sendEvent) {
     sendEvent({ type: 'options', questions: fresh });
   };
 
+  const emitThinking = (rawChunk) => {
+    if (typeof rawChunk !== 'string' || rawChunk.length === 0) return;
+    const cleaned = redactSensitiveText(stripAnsi(rawChunk));
+    if (!cleaned) return;
+    if (emittedThinking.length + cleaned.length > 2 * 1024 * 1024) return;
+    emittedThinking += cleaned;
+    sendEvent({ type: 'thinking', text: cleaned });
+  };
+
   const emitDelta = (delta) => {
     if (typeof delta !== 'string' || delta.length === 0) return;
     if (emittedText.length + delta.length > 16 * 1024 * 1024) {
@@ -1425,7 +1438,32 @@ function runCLIStream(opts, sendEvent) {
       if (obj.event === 'step_update' && obj.step_update) {
         const su = obj.step_update;
         const stepType = String(su.step_type || '');
-        if (/^(?:agent_response|planner_response)$/i.test(stepType)) {
+        if (/^(?:thought|thinking)$/i.test(stepType)) {
+          const stepKey = String(su.step_index ?? su.id ?? 'default');
+          const deltaCandidate = su.text_delta ?? su.delta ?? su.thought_delta;
+          if (typeof deltaCandidate === 'string' && deltaCandidate.length > 0) {
+            if (!agyThoughtLengths.has(stepKey) && emittedThinking.length > 0 && !emittedThinking.endsWith('\n')) {
+              emitThinking('\n\n');
+            }
+            agyThoughtLengths.set(stepKey, (agyThoughtLengths.get(stepKey) || 0) + deltaCandidate.length);
+            emitThinking(deltaCandidate);
+          } else {
+            const fullCandidate = su.thought ?? su.text ?? su.content;
+            if (typeof fullCandidate === 'string' && fullCandidate.length > 0) {
+              const prevLen = agyThoughtLengths.get(stepKey) || 0;
+              if (fullCandidate.length > prevLen) {
+                if (prevLen === 0 && emittedThinking.length > 0 && !emittedThinking.endsWith('\n')) {
+                  emitThinking('\n\n');
+                }
+                agyThoughtLengths.set(stepKey, fullCandidate.length);
+                emitThinking(fullCandidate.slice(prevLen));
+              }
+            }
+          }
+        } else if (/^(?:agent_response|planner_response)$/i.test(stepType)) {
+          if (typeof su.thought_delta === 'string' && su.thought_delta.length > 0) {
+            emitThinking(su.thought_delta);
+          }
           const delta = su.text_delta ?? su.delta;
           if (typeof delta === 'string') {
             emitDelta(delta);
@@ -1505,6 +1543,24 @@ function runCLIStream(opts, sendEvent) {
           emitDelta(ev.delta.text);
         } else if (
           ev.type === 'content_block_start' &&
+          ev.content_block?.type === 'thinking'
+        ) {
+          if (emittedThinking.length > 0 && !emittedThinking.endsWith('\n')) {
+            emitThinking('\n\n');
+          }
+          if (typeof ev.content_block.thinking === 'string' && ev.content_block.thinking.length > 0) {
+            claudeSawStreamedThinking = true;
+            emitThinking(ev.content_block.thinking);
+          }
+        } else if (
+          ev.type === 'content_block_delta' &&
+          ev.delta?.type === 'thinking_delta' &&
+          typeof ev.delta.thinking === 'string'
+        ) {
+          claudeSawStreamedThinking = true;
+          emitThinking(ev.delta.thinking);
+        } else if (
+          ev.type === 'content_block_start' &&
           ev.content_block &&
           /^(?:tool_use|server_tool_use|mcp_tool_use)$/i.test(String(ev.content_block.type || ''))
         ) {
@@ -1552,6 +1608,17 @@ function runCLIStream(opts, sendEvent) {
       } else if (obj.type === 'assistant' && Array.isArray(obj.message?.content)) {
         for (const block of obj.message.content) {
           if (
+            !claudeSawStreamedThinking &&
+            block &&
+            block.type === 'thinking' &&
+            typeof block.thinking === 'string' &&
+            block.thinking.trim()
+          ) {
+            if (emittedThinking.length > 0 && !emittedThinking.endsWith('\n')) {
+              emitThinking('\n\n');
+            }
+            emitThinking(block.thinking);
+          } else if (
             block &&
             /^(?:tool_use|server_tool_use|mcp_tool_use)$/i.test(String(block.type || '')) &&
             block.id
@@ -1607,6 +1674,32 @@ function runCLIStream(opts, sendEvent) {
             emitDelta('\n\n');
           }
           emitDelta(piece);
+        }
+      } else if (
+        (obj.type === 'item.started' ||
+          obj.type === 'item.updated' ||
+          obj.type === 'item.completed') &&
+        obj.item?.type === 'reasoning'
+      ) {
+        const item = obj.item;
+        const itemId = item.id || 'reasoning_default';
+        let fullThought = '';
+        if (typeof item.text === 'string' && item.text) {
+          fullThought = item.text;
+        } else if (Array.isArray(item.summary)) {
+          fullThought = item.summary
+            .map((s) => (typeof s === 'string' ? s : typeof s?.text === 'string' ? s.text : ''))
+            .filter(Boolean)
+            .join('\n');
+        }
+        const prevLen = codexThinkingLengths.get(itemId) || 0;
+        if (fullThought.length > prevLen) {
+          const piece = fullThought.slice(prevLen);
+          codexThinkingLengths.set(itemId, fullThought.length);
+          if (prevLen === 0 && emittedThinking.length > 0 && !emittedThinking.endsWith('\n')) {
+            emitThinking('\n\n');
+          }
+          emitThinking(piece);
         }
       } else if (
         (obj.type === 'item.started' ||
@@ -3685,11 +3778,228 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
   }
 }
 
+function cleanGeneratedCliTitle(rawOutput) {
+  let text = stripAnsi(String(rawOutput || ''))
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .trim();
+  if (text.toLowerCase().includes('<think>')) {
+    text = text.replace(/<think>[\s\S]*/gi, '').trim();
+  }
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l.length > 0) || '';
+  const cleaned = firstLine
+    .replace(/^(?:title|summary|topic|제목|요약)\s*[:：\-–—]\s*/i, '')
+    .replace(/^["'`“”‘’*#\-•\s]+/, '')
+    .replace(/["'`“”‘’*.?!:;]+$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 2) return null;
+  return cleaned.length > 34 ? cleaned.slice(0, 34).trimEnd() : cleaned;
+}
+
+function readLocalAgySummaryDbTitle(sessionId) {
+  if (!isSessionId(sessionId)) return null;
+  let DatabaseSync = null;
+  try {
+    DatabaseSync = require('node:sqlite').DatabaseSync;
+  } catch {
+    return null;
+  }
+  const summariesDbPath = path.join(
+    os.homedir(),
+    '.gemini',
+    'antigravity-cli',
+    'conversation_summaries.db'
+  );
+  if (!fs.existsSync(summariesDbPath)) return null;
+  let dbConn = null;
+  try {
+    dbConn = new DatabaseSync(summariesDbPath, { open: true, readOnly: true });
+    const row = dbConn
+      .prepare('SELECT title FROM conversation_summaries WHERE conversation_id = ? LIMIT 1')
+      .get(sessionId);
+    const rawTitle = typeof row?.title === 'string' ? row.title.trim() : '';
+    return cleanGeneratedCliTitle(rawTitle);
+  } catch {
+    return null;
+  } finally {
+    try {
+      dbConn?.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function summarizeCLITitle(opts) {
+  const provider = opts?.provider;
+  if (!validProvider(provider)) return null;
+  const userPrompt = String(opts?.userPrompt || '').trim().slice(0, 600);
+  if (!userPrompt) return null;
+  const assistantSnippet = String(opts?.assistantSnippet || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 320);
+
+  let host = null;
+  if (opts?.sshHost != null && String(opts.sshHost).trim()) {
+    try {
+      host = validateSshHost(opts.sshHost);
+    } catch {
+      return null;
+    }
+  }
+
+  // Fast path for local Antigravity CLI: check conversation_summaries.db first
+  if (provider === 'agy-cli' && !host && isSessionId(opts?.sessionId)) {
+    await new Promise((r) => setTimeout(r, 700));
+    const dbTitle = readLocalAgySummaryDbTitle(opts.sessionId);
+    if (
+      dbTitle &&
+      (userPrompt.length <= 16 || dbTitle.toLowerCase() !== userPrompt.toLowerCase())
+    ) {
+      return dbTitle;
+    }
+  }
+
+  const titleInstruction = [
+    'Summarize the topic of this conversation into a short noun-phrase chat title (2 to 5 words, max 26 characters).',
+    '- Do NOT copy or repeat the user question verbatim; distill the topic.',
+    '- Use the same language as the user question (Korean if Korean, English if English).',
+    '- Output ONLY the plain title with no quotes, no markdown, and no trailing punctuation.',
+    '',
+    `User question: ${userPrompt}`,
+    ...(assistantSnippet ? [`Assistant answer snippet: ${assistantSnippet}`] : []),
+  ].join('\n');
+
+  let parts;
+  if (provider === 'codex-cli') {
+    parts = ['codex', 'exec', '--json', '--ephemeral', '--skip-git-repo-check', '-'];
+  } else if (provider === 'claude-cli') {
+    parts = ['claude', '-p', '--no-session-persistence', '--tools', '', '--model', 'haiku'];
+  } else {
+    parts = [
+      'agy',
+      '-p',
+      '--disable-slash-commands',
+      '--effort',
+      'low',
+      '--settings',
+      '{"showHeadlessSessions":false}',
+    ];
+  }
+
+  let binPath;
+  let spawnArgs;
+  if (host) {
+    binPath = 'ssh';
+    const remoteEnv =
+      provider === 'claude-cli' ? 'CLAUDE_CODE_SKIP_PROMPT_HISTORY=1 ' : '';
+    const script = `${REMOTE_PATH_PREFIX}cd "$HOME" || exit 1; exec ${remoteEnv}${parts
+      .map(shellQuote)
+      .join(' ')}`;
+    spawnArgs = [
+      '-T',
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'LogLevel=ERROR',
+      '-o',
+      'ConnectTimeout=8',
+      '--',
+      host,
+      `bash -lc ${shellQuote(script)}`,
+    ];
+  } else {
+    binPath = resolveBinary(parts[0]);
+    if (!binPath) return null;
+    spawnArgs = parts.slice(1);
+  }
+
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = childProcess.spawn(binPath, spawnArgs, {
+        cwd: os.homedir(),
+        env: {
+          ...buildCliEnv(),
+          ...(provider === 'claude-cli' ? { CLAUDE_CODE_SKIP_PROMPT_HISTORY: '1' } : {}),
+        },
+        detached: processGroups,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    } catch {
+      resolve(null);
+      return;
+    }
+
+    let stdout = '';
+    let settled = false;
+    const finish = (val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
+    };
+
+    const timer = setTimeout(() => {
+      terminate(child);
+      finish(null);
+    }, 18000);
+    timer.unref();
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => {
+      if (stdout.length < 4096) stdout += chunk;
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(titleInstruction);
+
+    child.on('error', () => finish(null));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(null);
+        return;
+      }
+      if (provider === 'codex-cli') {
+        let lastAgentText = '';
+        for (const line of stdout.split(/\r?\n/)) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('{')) continue;
+          try {
+            const obj = JSON.parse(trimmed);
+            if (
+              (obj.type === 'item.completed' || obj.type === 'item.updated') &&
+              obj.item?.type === 'agent_message' &&
+              typeof obj.item.text === 'string' &&
+              obj.item.text.trim()
+            ) {
+              lastAgentText = obj.item.text;
+            }
+          } catch {
+            // ignore non-JSON line
+          }
+        }
+        if (lastAgentText) {
+          finish(cleanGeneratedCliTitle(lastAgentText));
+          return;
+        }
+      }
+      finish(cleanGeneratedCliTitle(stdout));
+    });
+  });
+}
+
 module.exports = {
   detectCLIs,
   detectRemoteCLIs,
   listRemoteDirs,
   scanLocalSlashCommands,
+  summarizeCLITitle,
   checkCLIAuth,
   loginCLIWithApiKey,
   openCLILoginInTerminal,

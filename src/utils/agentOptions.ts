@@ -23,6 +23,82 @@ const MULTI_SELECT_CUE_RE =
 const CIRCLED_NUMS = '①②③④⑤⑥⑦⑧⑨';
 const KEYCAP_DIGIT_RE = /^([1-9])\uFE0F?\u20E3\s+(.+)$/;
 
+const KO_WH_OR_ALT_RE =
+  /(?:무엇|뭐가|뭘|뭔가요|어떻게|어떤|어느|언제|어디|누구|왜|얼마나|몇\s*개|아니면|혹은)/;
+const EN_WH_OR_ALT_RE =
+  /\b(?:what|which|how|why|where|when|who|whose|whom)\b|\s+or\s+/i;
+
+const KO_YES_NO_CONFIRM_RE =
+  /(?:할까요|드릴까요|볼까요|갈까요|될까요|좋을까요|괜찮을까요|맞을까요|맞나요|원하시나요|원하세요|하시겠어요|하시겠습니까)\s*\?["')\]\s😊🙂🤔✨]*$/;
+const EN_YES_NO_CONFIRM_RE =
+  /(?:^(?:should|shall|may|can|could|would|do|did|is|are)\s+(?:i|we|you|this|that|it)\b|would\s+you\s+like\b|do\s+you\s+want\b|ready\s+to\b|proceed\b|sound\s+good|make\s+sense|ok(?:ay)?\s+to\b)[^?]*\?["')\]\s😊🙂🤔✨]*$/i;
+
+function tryExtractYesNoQuestion(
+  nonEmptyLines: SourceLine[],
+  turnId: string
+): AgentOptionQuestion[] {
+  const lastLine = nonEmptyLines[nonEmptyLines.length - 1];
+  if (!lastLine || lastLine.inCodeFence) return [];
+  const cleanedLine = cleanInlineMarkdown(lastLine.trimmed.replace(/^#+\s*/, ''));
+  if (!cleanedLine || cleanedLine.length > 150 || !endsWithQuestionMark(cleanedLine)) {
+    return [];
+  }
+
+  // Isolate the final sentence if the last line contains 2 sentences
+  const sentences = cleanedLine.split(/(?<=[.!])\s+/);
+  const finalSentence = (sentences[sentences.length - 1] || cleanedLine).trim();
+  if (!finalSentence || finalSentence.length > 120) return [];
+
+  const isKorean = /[가-힣]/.test(finalSentence);
+  if (isKorean) {
+    if (KO_WH_OR_ALT_RE.test(finalSentence)) return [];
+    if (!KO_YES_NO_CONFIRM_RE.test(finalSentence)) return [];
+    return [
+      {
+        id: `${turnId}_yn_1`,
+        question: finalSentence,
+        options: [
+          {
+            id: `${turnId}_yn_yes`,
+            key: '1',
+            label: '네, 진행해 주세요',
+            replyText: '네, 진행해 주세요.',
+          },
+          {
+            id: `${turnId}_yn_no`,
+            key: '2',
+            label: '아니요',
+            replyText: '아니요, 잠시만요.',
+          },
+        ],
+      },
+    ];
+  }
+
+  if (EN_WH_OR_ALT_RE.test(finalSentence)) return [];
+  if (!EN_YES_NO_CONFIRM_RE.test(finalSentence)) return [];
+  return [
+    {
+      id: `${turnId}_yn_1`,
+      question: finalSentence,
+      options: [
+        {
+          id: `${turnId}_yn_yes`,
+          key: '1',
+          label: 'Yes, go ahead',
+          replyText: 'Yes, please go ahead.',
+        },
+        {
+          id: `${turnId}_yn_no`,
+          key: '2',
+          label: 'No',
+          replyText: 'No, hold on.',
+        },
+      ],
+    },
+  ];
+}
+
 export function isOtherCustomChoiceLabel(label: string): boolean {
   return OTHER_OPTION_RE.test(String(label || '').trim());
 }
@@ -412,8 +488,12 @@ export function extractMarkdownOptionDisplay(
   const allLines = buildSourceLines(rawText);
   const nonEmpty = allLines.filter((l) => l.trimmed.length > 0);
 
-  if (nonEmpty.length < 3) {
+  if (nonEmpty.length === 0) {
     return { questions: [], displayMarkdown: rawText };
+  }
+  if (nonEmpty.length < 3) {
+    const ynOnly = tryExtractYesNoQuestion(nonEmpty, turnId);
+    return { questions: ynOnly, displayMarkdown: rawText };
   }
 
   const tailOffset = Math.max(0, nonEmpty.length - 42);
@@ -483,7 +563,8 @@ export function extractMarkdownOptionDisplay(
   }
 
   if (!chosenGroup || chosenGroup.length < 2 || chosenGroup.length > 6) {
-    return { questions: [], displayMarkdown: rawText };
+    const yn = tryExtractYesNoQuestion(nonEmpty, turnId);
+    return { questions: yn, displayMarkdown: rawText };
   }
 
   const firstNonEmptyIdx = chosenGroup[0].nonEmptyIdx;
@@ -520,17 +601,20 @@ export function extractMarkdownOptionDisplay(
       trailingLines.some((l) => endsWithQuestionMark(l.trimmed));
     const hasExplicitPick = EXPLICIT_PICK_PROMPT_RE.test(contextText);
     if (!hasQuestionMark && !hasExplicitPick) {
-      return { questions: [], displayMarkdown: rawText };
+      const yn = tryExtractYesNoQuestion(nonEmpty, turnId);
+      return { questions: yn, displayMarkdown: rawText };
     }
   } else if (!CHOICE_CUE_RE.test(contextText)) {
-    return { questions: [], displayMarkdown: rawText };
+    const yn = tryExtractYesNoQuestion(nonEmpty, turnId);
+    return { questions: yn, displayMarkdown: rawText };
   }
 
   if (
     NON_CHOICE_HEADING_RE.test(immediateHeading) &&
     !trailingLines.some((l) => endsWithQuestionMark(l.trimmed) || EXPLICIT_PICK_PROMPT_RE.test(l.trimmed))
   ) {
-    return { questions: [], displayMarkdown: rawText };
+    const yn = tryExtractYesNoQuestion(nonEmpty, turnId);
+    return { questions: yn, displayMarkdown: rawText };
   }
 
   const { text: cleanQuestion, promotedOrigLineIdx } = selectBestQuestionHeader(

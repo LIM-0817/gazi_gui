@@ -13,6 +13,11 @@ import {
   resolveTurnOptionDisplay,
   resolveTurnOptionQuestions,
 } from '../src/utils/agentOptions.ts';
+import {
+  extractInlineThinkTag,
+  formatThoughtDurationLabel,
+  resolveTurnThinking,
+} from '../src/utils/thinking.ts';
 
 async function loadAgentOptionPickerModule() {
   const compDir = path.dirname(
@@ -261,4 +266,64 @@ test('prefers structured CLI optionQuestions, formats multi-select replies, and 
   );
   assert.match(htmlMulti, /Send selection/);
   assert.match(htmlMulti, /Branch with selection/);
+});
+
+test('detects explicit Korean and English Yes/No confirmation questions while ignoring wh/or questions', () => {
+  const koConfirm = extractMarkdownOptionDisplay(
+    '변경 사항을 정리했습니다.\n\n이대로 `dna_tools.py`에 적용할까요?',
+    't_yn_ko'
+  );
+  assert.equal(koConfirm.questions.length, 1);
+  assert.equal(koConfirm.questions[0].options.length, 2);
+  assert.equal(koConfirm.questions[0].options[0].label, '네, 진행해 주세요');
+  assert.equal(koConfirm.questions[0].options[1].label, '아니요');
+
+  const enConfirm = extractMarkdownOptionDisplay(
+    'I prepared the patch for sequence validation.\n\nShould I run the test suite now?',
+    't_yn_en'
+  );
+  assert.equal(enConfirm.questions.length, 1);
+  assert.equal(enConfirm.questions[0].options.length, 2);
+  assert.equal(enConfirm.questions[0].options[0].label, 'Yes, go ahead');
+  assert.equal(enConfirm.questions[0].options[1].label, 'No');
+
+  // Open-ended wh- or "A or B" questions must NOT trigger Yes/No buttons
+  assert.equal(
+    extractMarkdownOptionQuestions('어떤 파일부터 수정할까요?', 't_wh_ko').length,
+    0
+  );
+  assert.equal(
+    extractMarkdownOptionQuestions('Which module should I inspect next?', 't_wh_en').length,
+    0
+  );
+  assert.equal(
+    extractMarkdownOptionQuestions('Should we use SQLite or PostgreSQL?', 't_or_en').length,
+    0
+  );
+});
+
+test('extracts inline <think> tags, combines structured thinking, and formats Thought duration labels', () => {
+  const inline = extractInlineThinkTag(
+    '<think>\nCheck dna_tools.py first and handle lowercase bases.\n</think>\n\nAdded `count_bases()` to `dna_tools.py`.'
+  );
+  assert.equal(inline.inlineThinking, 'Check dna_tools.py first and handle lowercase bases.');
+  assert.equal(inline.cleanMarkdown, 'Added `count_bases()` to `dna_tools.py`.');
+  assert.equal(inline.unclosedThink, false);
+
+  const streamingOpen = extractInlineThinkTag('<think>Inspecting sequence file');
+  assert.equal(streamingOpen.inlineThinking, 'Inspecting sequence file');
+  assert.equal(streamingOpen.cleanMarkdown, '');
+  assert.equal(streamingOpen.unclosedThink, true);
+
+  const combined = resolveTurnThinking({
+    thinkingText: 'Step 1: verify FASTA header format.',
+    assistantResponse: 'Completed FASTA validation.',
+  });
+  assert.equal(combined.thinkingText, 'Step 1: verify FASTA header format.');
+  assert.equal(combined.cleanResponse, 'Completed FASTA validation.');
+
+  assert.equal(formatThoughtDurationLabel(undefined), 'Thought');
+  assert.equal(formatThoughtDurationLabel(1000), 'Thought for 1 second');
+  assert.equal(formatThoughtDurationLabel(8200), 'Thought for 8 seconds');
+  assert.equal(formatThoughtDurationLabel(72000), 'Thought for 1m 12s');
 });

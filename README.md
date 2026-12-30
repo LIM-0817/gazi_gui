@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.2-10B981?style=flat-square" alt="v0.2.2" />
+  <img src="https://img.shields.io/badge/Version-v0.2.3-10B981?style=flat-square" alt="v0.2.3" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -40,7 +40,8 @@ Terminal coding agents (**Codex CLI**, **Claude Code**, **Antigravity CLI**) and
 | **Coding Agents** | Isolated terminal tabs per machine | **Unified GUI for `codex`, `claude`, and `agy`** across local & SSH |
 | **Remote Servers** | Manual `ssh` + separate session tracking | **SSH Spaces** from `~/.ssh/config` with `@ <workspace>` badges & remote **File Explorer** |
 | **Multi-Server Collaboration** | Copy-pasting outputs between terminals | **Multi-Agent Projects** — isolated agent zones on one 2D canvas with **Cross-Agent Squash-Merge** |
-| **Side Investigations** | Tangents pollute the active agent session | **Fork from any turn** into an isolated child branch (native CLI fork/resume) |
+| **Side Investigations** | Tangents pollute the active agent session | **Fork from any turn or option card** into an isolated child branch (native CLI fork/resume) |
+| **Reasoning & Tool Visibility** | Raw stdout logs or hidden internal state | **Collapsible `Thought for X seconds` box**, live redacted **Work Steps**, and clickable **Option Cards** |
 | **Past CLI Sessions** | Trapped in terminal history | **`/resume` Session Picker** loads workspace CLI history into a branchable tree |
 
 ---
@@ -77,6 +78,8 @@ flowchart TD
 ### 1. Native CLI Coding Agents (`Codex`, `Claude Code`, `Antigravity`)
 - **Zero-Wrapper Execution**: Drives your installed `codex`, `claude`, and `agy` binaries directly in your chosen workspace directory—inheriting your agent configs, MCP servers, `AGENTS.md` / `CLAUDE.md`, and skills.
 - **Real Sub-Model & Reasoning Effort Controls**: Switch sub-models and tune reasoning effort (`Auto`, `Low`, `Medium`, `High`, `XHigh`, `Max`) directly from the composer bar.
+- **Collapsible Agent Thinking & Live Work Steps**: Watch live reasoning (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` local/API models.
+- **Interactive Option Cards & One-Click Branch Forking**: When an agent asks a multiple-choice or Yes/No question (via CLI question tools or structured Markdown options), GaziGUI renders interactive option cards (and flags the session with a red waiting indicator in the sidebar). Click any choice to reply in place—or click the **branch icon** next to multiple choices to fork and benchmark each option in its own isolated child branch.
 - **Automatic `/` Slash-Command Palette**: Typing `/` surfaces agent-specific commands (`/resume`, `/review`, `/plan`, `/init`, `/compact`, `/goal`, `/boost`, etc.), discovered workspace skills, and GaziGUI actions (`/branch`, `/merge`, `/canvas`, `/chat`).
 - **Built-In CLI Sign-In Modal**: Detects unauthenticated agents locally or over SSH and guides sign-in via Browser OAuth, Device Code, API Key, or one-click macOS Terminal launch.
 
@@ -133,6 +136,23 @@ Switch between the 2D Canvas and a focused linear chat paired with a collapsible
   </tr>
 </table>
 
+### Interactive Agent Option Cards, Branch Forking & Collapsible Thinking
+
+When **Codex CLI**, **Claude Code**, or **Antigravity CLI** asks a design or confirmation question, GaziGUI surfaces a collapsible **`Thought for X seconds`** reasoning block, live tool **Work Steps**, and an interactive **Option Card**. Click any choice to continue on `main`, or click the **branch icon** beside multiple choices (`sqlite-wal`, `redis-pool`) to fork and explore each answer in its own context-isolated branch simultaneously.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/options-light.png" alt="Interactive Option Cards & Branch Forking — Light Theme" width="100%" />
+      <p align="center"><sub><b>Light Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/options-dark.png" alt="Interactive Option Cards & Branch Forking — Dark Theme" width="100%" />
+      <p align="center"><sub><b>Dark Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
+    </td>
+  </tr>
+</table>
+
 ### Multi-Server Agent Project Canvas
 
 Bundle coding agents across `This computer` and remote SSH servers (`gpu-cluster`, `prod-api`) onto one partitioned 2D Canvas. Vertical dashed dividers isolate each agent's workspace context, while **Cross-Agent Squash-Merge** bridges distilled conclusions from a remote agent branch directly into your local agent thread.
@@ -184,7 +204,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.2-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.3-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -193,7 +213,14 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Live Agent Work Steps, Sidebar & Canvas Navigation *(Latest)*
+### [`v0.2.3`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.3) — Interactive Option Cards, Branch Forking & Collapsible Agent Thinking *(Latest)*
+Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, and sidebar navigation polish:
+- **Collapsible Agent Thinking (`Thought for X seconds`)**: Streams live reasoning deltas across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` / reasoning API models with a live `Thinking · Xs` timer that collapses cleanly into an expandable **`Thought for X seconds`** box once the answer arrives.
+- **Interactive Agent Option Cards & Multi-Option Branch Forking**: Automatically turns CLI question tools (`AskUserQuestion`, `ask_question`, `request_user_input`), structured Markdown choices, and Yes/No confirmation prompts into clickable option cards (with a custom `Other response` input) while deduplicating raw option lists in prose—letting you either reply in place or click the **branch icon** on multiple choices to fork isolated branches for side-by-side comparison.
+- **Waiting-for-Response Status & Ephemeral CLI Title Summarization**: Displays a **red status dot** in the sidebar whenever a session awaits user selection/confirmation (transitioning to emerald green on completion) and distills concise topic titles for new CLI and API chats without polluting CLI `/resume` history.
+- **Expandable Project Agent Sub-Rows & View Memory**: Multi-agent **Project** sessions expand to list each bundled coding agent (`Codex CLI`, `Claude Code`, `Antigravity CLI`) for one-click canvas tree focusing, remember active **Chat** views across session switches, align sidebar rows flush left with right-aligned collapse chevrons, and improve typography legibility across **Sidebar**, **Explorer**, and **Settings**.
+
+### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Live Agent Work Steps, Sidebar & Canvas Navigation
 Refined sidebar navigation, live coding-agent feedback, and canvas ergonomics:
 - **Live Agent Work Steps**: Streams real-time tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) above assistant responses for **Codex CLI**, **Claude Code**, and **Antigravity CLI**—automatically redacting sensitive tokens and collapsing cleanly once the response finishes.
 - **Resizable & Unified Left Sidebar**: Drag the sidebar border to resize width freely (double-click to reset), unified **Project** and **Chat** session rows, and added our frameless gradient **GaziGUI fork icon** for multi-model/multi-agent sessions.
@@ -253,6 +280,7 @@ gazi_gui/
 └── src/
     ├── components/
     │   ├── AgentMarkdown.tsx          # Safe GFM renderer blocking auto-loaded external images
+    │   ├── AgentOptionPicker.tsx      # Interactive single/multi-select option cards & branch forking
     │   ├── CanvasView.tsx             # 2D Git swimlane & multi-agent zone canvas
     │   ├── FocusChatView.tsx          # Focus chat layout + split branch pane
     │   ├── GitBranchTreeSidebar.tsx   # Collapsible commit-style branch graph
@@ -273,10 +301,12 @@ gazi_gui/
     │   ├── useAppStore.ts             # Zustand store, draft settings & navigation history
     │   └── context.ts                 # Strict lineage context builder & merge inputs
     └── utils/
+        ├── agentOptions.ts            # CLI/Markdown option & Yes/No parser with prose deduplication
         ├── attachments.ts             # Sensitive file exclusion, private-key scan & size caps
         ├── branchIdentity.ts          # Branch colors, labels & numbering
         ├── layout.ts                  # Multi-zone top-down Git swimlane auto-layout
-        └── redact.ts                  # Renderer error & diagnostic secret masking
+        ├── redact.ts                  # Renderer error & diagnostic secret masking
+        └── thinking.ts                # Inline <think> extractor & Thought duration formatter
 ```
 
 ---

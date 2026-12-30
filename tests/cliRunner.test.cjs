@@ -132,13 +132,20 @@ test('SSH config handles recursive Includes and Match boundaries', () => {
   assert.deepEqual(listSSHConfigHosts(), [{ alias: 'other', port: 2222 }, { alias: 'server' }]);
 });
 
-test('all three CLI providers emit redacted work steps without exposing raw reasoning', async () => {
-  // 1) Codex CLI: command_execution + file_change, while reasoning is excluded
+test('all three CLI providers emit redacted work steps and thinking events cleanly', async () => {
+  // 1) Codex CLI: command_execution + file_change + redacted reasoning event
   {
     const { child, events } = await run({ provider: 'codex-cli' });
     const lines = [
       { type: 'thread.started', thread_id: 'session-steps-codex' },
-      { type: 'item.completed', item: { id: 'r1', type: 'reasoning', text: 'internal secret thought' } },
+      {
+        type: 'item.completed',
+        item: {
+          id: 'r1',
+          type: 'reasoning',
+          text: 'Inspecting dna_tools.py before running tests (Authorization: Bearer sk-secret1234567890abcdef)',
+        },
+      },
       {
         type: 'item.started',
         item: {
@@ -174,8 +181,11 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
     child.emit('close', 0, null);
 
     const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
+    const thinkingEvents = events.filter((e) => e.type === 'thinking').map((e) => e.text);
     assert.ok(stepEvents.length >= 3);
-    assert.ok(!JSON.stringify(events).includes('internal secret thought'));
+    assert.equal(thinkingEvents.length, 1);
+    assert.match(thinkingEvents[0], /Inspecting dna_tools\.py/);
+    assert.ok(!JSON.stringify(stepEvents).includes('Inspecting dna_tools.py'));
     assert.ok(!JSON.stringify(events).includes('sk-secret1234567890abcdef'));
     assert.equal(stepEvents[0].label, 'Run command');
     assert.equal(stepEvents[0].status, 'running');
@@ -185,7 +195,7 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
     assert.equal(stepEvents[2].detail, 'dna_tools.py');
   }
 
-  // 2) Claude Code CLI: streaming tool_use + input_json_delta + tool_result
+  // 2) Claude Code CLI: thinking_delta + streaming tool_use + input_json_delta + tool_result
   {
     const { child, events } = await run({ provider: 'claude-cli' });
     const lines = [
@@ -194,7 +204,7 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
         event: {
           type: 'content_block_delta',
           index: 0,
-          delta: { type: 'thinking_delta', thinking: 'hidden thinking' },
+          delta: { type: 'thinking_delta', thinking: 'Checking notes.md structure first.' },
         },
       },
       {
@@ -226,20 +236,30 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
     child.emit('close', 0, null);
 
     const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
-    assert.ok(!JSON.stringify(events).includes('hidden thinking'));
+    const thinkingText = events
+      .filter((e) => e.type === 'thinking')
+      .map((e) => e.text)
+      .join('');
+    assert.equal(thinkingText, 'Checking notes.md structure first.');
+    assert.ok(!JSON.stringify(stepEvents).includes('Checking notes.md'));
     assert.equal(stepEvents[0].label, 'Read file');
     assert.equal(stepEvents[0].status, 'running');
     assert.equal(stepEvents[1].detail, 'notes.md');
     assert.equal(stepEvents.at(-1).status, 'done');
   }
 
-  // 3) Antigravity CLI: step_update ACTIVE -> DONE
+  // 3) Antigravity CLI: thinking step_update + tool step_update ACTIVE -> DONE
   {
     const { child, events } = await run({ provider: 'agy-cli' });
     const lines = [
       {
         event: 'step_update',
-        step_update: { step_index: 1, state: 'ACTIVE', step_type: 'thinking', text_delta: 'secret plan' },
+        step_update: {
+          step_index: 1,
+          state: 'ACTIVE',
+          step_type: 'thinking',
+          text_delta: 'Let us count amino acids in insulin.fasta.',
+        },
       },
       {
         event: 'step_update',
@@ -265,7 +285,11 @@ test('all three CLI providers emit redacted work steps without exposing raw reas
     child.emit('close', 0, null);
 
     const stepEvents = events.filter((e) => e.type === 'step').map((e) => e.step);
-    assert.ok(!JSON.stringify(events).includes('secret plan'));
+    const thinkingText = events
+      .filter((e) => e.type === 'thinking')
+      .map((e) => e.text)
+      .join('');
+    assert.equal(thinkingText, 'Let us count amino acids in insulin.fasta.');
     assert.equal(stepEvents.length, 2);
     assert.equal(stepEvents[0].label, 'Read file');
     assert.equal(stepEvents[0].detail, 'insulin.fasta');

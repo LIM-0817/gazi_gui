@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
 import { AgentOptionPicker } from './AgentOptionPicker';
 import { resolveTurnOptionDisplay } from '../utils/agentOptions';
+import { formatThoughtDurationLabel, resolveTurnThinking } from '../utils/thinking';
 import {
   AlertCircle,
   ArrowRight,
+  Brain,
   Check,
   ChevronDown,
   ChevronRight,
@@ -55,6 +57,69 @@ const renderStepKindIcon = (kind?: AgentWorkStep['kind']) => {
     default:
       return <Wrench className="w-3 h-3 text-muted shrink-0" />;
   }
+};
+
+const TurnThoughtBox: React.FC<{
+  thinkingText: string;
+  durationMs?: number;
+  createdAt: number;
+  isStreaming: boolean;
+  hasCleanResponse: boolean;
+}> = ({ thinkingText, durationMs, createdAt, isStreaming, hasCleanResponse }) => {
+  const [manualToggle, setManualToggle] = useState<boolean | null>(null);
+  const isActivelyThinking = isStreaming && !hasCleanResponse && !durationMs;
+  const [elapsedSec, setElapsedSec] = useState<number>(() =>
+    Math.max(1, Math.round((Date.now() - createdAt) / 1000))
+  );
+
+  useEffect(() => {
+    if (!isActivelyThinking) return;
+    setElapsedSec(Math.max(1, Math.round((Date.now() - createdAt) / 1000)));
+    const iv = window.setInterval(() => {
+      setElapsedSec(Math.max(1, Math.round((Date.now() - createdAt) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(iv);
+  }, [isActivelyThinking, createdAt]);
+
+  const trimmed = thinkingText.trim();
+  if (!trimmed) return null;
+
+  const autoExpanded = isActivelyThinking;
+  const isExpanded = manualToggle !== null ? manualToggle : autoExpanded;
+  const headerLabel = isActivelyThinking
+    ? `Thinking · ${elapsedSec}s`
+    : formatThoughtDurationLabel(durationMs);
+
+  return (
+    <div className="flex flex-col gap-1 select-none" data-thought-box="true">
+      <button
+        type="button"
+        onClick={() => setManualToggle((prev) => (prev === null ? !autoExpanded : !prev))}
+        aria-expanded={isExpanded}
+        className="self-start max-w-full inline-flex items-center gap-1.5 px-2.5 py-1 -ml-1 rounded-lg text-xs text-muted hover:text-ink hover:bg-sage-subtle border border-transparent hover:border-sage-hairline transition-colors"
+      >
+        {isActivelyThinking ? (
+          <Loader2 className="w-3.5 h-3.5 text-accent animate-spin shrink-0" />
+        ) : (
+          <Brain className="w-3.5 h-3.5 text-muted shrink-0" />
+        )}
+        <span className="font-medium text-ink-secondary">{headerLabel}</span>
+        {isExpanded ? (
+          <ChevronDown className="w-3.5 h-3.5 text-muted-light shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-muted-light shrink-0" />
+        )}
+      </button>
+
+      {isExpanded && (
+        <div className="ml-2.5 pl-3.5 py-1.5 border-l-2 border-sage-hairline max-h-72 overflow-y-auto select-text text-[12.5px] text-muted leading-relaxed">
+          <div className="markdown-body opacity-85 [&>*]:text-[12.5px] [&>*]:leading-relaxed">
+            <AgentMarkdown text={trimmed} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };
 
 const TurnWorkSteps: React.FC<{
@@ -162,6 +227,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
   const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
+  const acknowledgeTurnOptionsDismissed = useAppStore((s) => s.acknowledgeTurnOptionsDismissed);
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
   const [dismissedOptionTurnIds, setDismissedOptionTurnIds] = useState<Record<string, boolean>>(
@@ -301,6 +367,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     el.scrollTop = el.scrollHeight;
   }, [
     activeStreamingTurn?.id,
+    activeStreamingTurn?.thinkingText,
     activeStreamingTurn?.assistantResponse,
     activeStreamingTurn?.workSteps?.length,
   ]);
@@ -505,17 +572,21 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const latestOwnTurnId = report.ownTurns[report.ownTurns.length - 1]?.id ?? null;
 
   const renderTurnWithBranchEvents = (turn: Turn) => {
+    const { thinkingText, cleanResponse, unclosedThink } = resolveTurnThinking(turn);
+    const hasVisibleAnswer = cleanResponse.trim().length > 0;
     const isLatestOwnTurn = turn.id === latestOwnTurnId;
     const isOptionCardDismissed = Boolean(dismissedOptionTurnIds[turn.id]);
     const optionDisplay =
       isLatestOwnTurn && turn.status === 'done' && !activeStreamingTurn && !isOptionCardDismissed
-        ? resolveTurnOptionDisplay(turn)
-        : { questions: [], displayMarkdown: turn.assistantResponse };
+        ? resolveTurnOptionDisplay({
+            id: turn.id,
+            assistantResponse: cleanResponse,
+            optionQuestions: turn.optionQuestions,
+          })
+        : { questions: [], displayMarkdown: cleanResponse };
     const detectedOptionQuestions = optionDisplay.questions;
     const effectiveAssistantMarkdown =
-      detectedOptionQuestions.length > 0
-        ? optionDisplay.displayMarkdown
-        : turn.assistantResponse;
+      detectedOptionQuestions.length > 0 ? optionDisplay.displayMarkdown : cleanResponse;
     const isBranchingHere = branchComposer?.turnId === turn.id;
     const forkedChildrenHere = childForksByTurnId.byTurn.get(turn.id) ?? [];
     const outgoingMergesHere = outgoingMergesByTurnId.byTurn.get(turn.id) ?? [];
@@ -618,16 +689,25 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
           </section>
 
           <section className="relative flex flex-col gap-3 pr-2 select-text">
+            {thinkingText && (
+              <TurnThoughtBox
+                thinkingText={thinkingText}
+                durationMs={turn.thinkingDurationMs}
+                createdAt={turn.createdAt}
+                isStreaming={turn.status === 'streaming' || unclosedThink}
+                hasCleanResponse={hasVisibleAnswer}
+              />
+            )}
             <TurnWorkSteps
               steps={turn.workSteps}
               isStreaming={turn.status === 'streaming'}
-              hasResponse={Boolean(turn.assistantResponse)}
+              hasResponse={hasVisibleAnswer}
             />
             {turn.status === 'error' ? (
               <>
-                {turn.assistantResponse && (
+                {hasVisibleAnswer && (
                   <div className="markdown-body">
-                    <AgentMarkdown text={turn.assistantResponse} />
+                    <AgentMarkdown text={cleanResponse} />
                   </div>
                 )}
                 <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger flex flex-wrap items-center justify-between gap-2.5">
@@ -656,7 +736,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                     )}
                 </div>
               </>
-            ) : turn.assistantResponse ? (
+            ) : hasVisibleAnswer || detectedOptionQuestions.length > 0 ? (
               <>
                 {effectiveAssistantMarkdown.trim().length > 0 && (
                   <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
@@ -667,9 +747,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                   <AgentOptionPicker
                     key={turn.id}
                     questions={detectedOptionQuestions}
-                    onDismiss={() =>
-                      setDismissedOptionTurnIds((prev) => ({ ...prev, [turn.id]: true }))
-                    }
+                    onDismiss={() => {
+                      setDismissedOptionTurnIds((prev) => ({ ...prev, [turn.id]: true }));
+                      acknowledgeTurnOptionsDismissed(turn.id);
+                    }}
                     onSelectReply={(replyText) => {
                       void sendPromptInThread(thread.id, replyText);
                     }}
@@ -713,7 +794,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                   </div>
                 )}
               </>
-            ) : !turn.workSteps || turn.workSteps.length === 0 ? (
+            ) : !thinkingText && (!turn.workSteps || turn.workSteps.length === 0) ? (
               <div className="flex items-center gap-2 text-xs text-muted py-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-ink" />
                 <span>Working</span>

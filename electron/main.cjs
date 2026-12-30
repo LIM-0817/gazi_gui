@@ -5,6 +5,7 @@ const {
   detectRemoteCLIs,
   listRemoteDirs,
   scanLocalSlashCommands,
+  summarizeCLITitle,
   checkCLIAuth,
   loginCLIWithApiKey,
   openCLILoginInTerminal,
@@ -257,10 +258,38 @@ app.whenReady().then(() => {
     const allowed = Boolean(folder && roots.has(JSON.stringify([null, folder])));
     return scanLocalSlashCommands(provider, allowed ? folder : undefined);
   });
+  handle('cli-summarize-title', opts => {
+    agentOptions(opts);
+    checkHost(opts?.sshHost);
+    return summarizeCLITitle(opts);
+  });
   handle('cli-list-sessions', opts => listCLISessions(authorizeWorkspace(agentOptions(opts), 'cwd')));
   handle('cli-load-session', opts => loadCLISessionTurns(authorizeWorkspace(agentOptions(opts), 'cwd')));
-  handle('workspace-list-entries', opts => listWorkspaceEntries(authorizeWorkspace(opts, 'rootPath')));
-  handle('workspace-read-file', opts => readWorkspaceFilePreview(authorizeWorkspace(opts, 'rootPath')));
+  handle('workspace-list-entries', opts => {
+    try {
+      return listWorkspaceEntries(authorizeWorkspace(opts, 'rootPath'));
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return {
+          ok: false,
+          error: 'Workspace folder was not found on disk.',
+          resolvedPath: '',
+          entries: [],
+        };
+      }
+      throw err;
+    }
+  });
+  handle('workspace-read-file', opts => {
+    try {
+      return readWorkspaceFilePreview(authorizeWorkspace(opts, 'rootPath'));
+    } catch (err) {
+      if (err && err.code === 'ENOENT') {
+        return { ok: false, error: 'Workspace folder was not found on disk.' };
+      }
+      throw err;
+    }
+  });
   handle('pick-folder', async () => {
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(contents), {
       properties: ['openDirectory', 'createDirectory'],
