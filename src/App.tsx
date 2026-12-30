@@ -16,6 +16,7 @@ import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { ContextInspectorDrawer } from './components/ContextInspectorDrawer';
 import { WorkspaceFileExplorer } from './components/WorkspaceFileExplorer';
 import { useAppStore } from './store/useAppStore';
+import { installElasticOverscroll } from './utils/elasticScroll';
 
 export const App: React.FC = () => {
   const workspaceId = useAppStore((s) => s.activeWorkspaceId);
@@ -41,6 +42,10 @@ export const App: React.FC = () => {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    return installElasticOverscroll();
+  }, []);
 
   // Sync Light / Dark / System theme to <html class="dark"> and macOS Electron nativeTheme
   useEffect(() => {

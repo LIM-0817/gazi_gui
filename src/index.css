@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@xyflow/react/dist/style.css";
+@import "katex/dist/katex.min.css";
 
 @theme {
   /* Pure OpenAI / Vercel Monochrome Light Surfaces & Borders */
@@ -229,13 +230,13 @@ html.dark {
 
 /* Open editorial Markdown prose (Light & Dark adaptive) */
 .markdown-body {
-  font-size: 0.875rem;
-  line-height: 1.72;
+  font-size: 0.90625rem;
+  line-height: 1.74;
   color: var(--color-ink);
 }
 .markdown-body p {
-  margin-bottom: 0.75rem;
-  line-height: 1.72;
+  margin-bottom: 0.78rem;
+  line-height: 1.74;
 }
 .markdown-body p:last-child {
   margin-bottom: 0;
@@ -244,23 +245,447 @@ html.dark {
   background: var(--color-sage-subtle);
   border: 1px solid var(--color-sage-hairline);
   border-radius: 0.625rem;
-  padding: 0.85rem 1rem;
+  padding: 0.82rem 0.98rem;
   overflow-x: auto;
   margin: 0.85rem 0;
-  font-size: 0.82rem;
-  line-height: 1.5;
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+  font-size: 0.8rem;
+  line-height: 1.54;
   font-variant-ligatures: none;
   color: var(--color-ink);
 }
+.markdown-body .markdown-code-block {
+  margin: 0.85rem 0;
+  border: 1px solid var(--color-sage-hairline);
+  border-radius: 0.65rem;
+  overflow: hidden;
+  background: var(--color-sage-subtle);
+}
+.markdown-body .markdown-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.38rem 0.78rem;
+  background: var(--color-sage-surface);
+  border-bottom: 1px solid var(--color-sage-hairline);
+  user-select: none;
+}
+.markdown-body .markdown-code-lang {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--color-muted);
+  text-transform: lowercase;
+}
+.markdown-body .markdown-code-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.375rem;
+  font-size: 0.73rem;
+  font-weight: 500;
+  color: var(--color-ink-secondary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.markdown-body .markdown-code-copy:hover {
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.markdown-body .markdown-code-block > pre,
+.markdown-body .markdown-code-block > div > pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.markdown-code-fade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 4.5rem;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 0.6rem;
+  background: linear-gradient(to bottom, transparent 0%, var(--color-sage-subtle) 82%);
+}
+.markdown-code-expand-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.75rem;
+  border-radius: 9999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  background: var(--color-surface);
+  border: 1px solid var(--color-sage-hairline);
+  box-shadow: 0 2px 8px -2px rgba(0, 0, 0, 0.14);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.markdown-code-expand-pill:hover {
+  background: var(--color-sage-surface);
+  border-color: var(--color-muted);
+}
+
+/* VS Code / GitHub IDE Unified Diff Viewer (Light & Dark adaptive) */
+.ide-diff-card {
+  margin: 0.85rem 0;
+  border: 1px solid var(--color-sage-hairline);
+  border-radius: 0.65rem;
+  overflow: hidden;
+  background: var(--color-surface);
+}
+.ide-diff-card-compact {
+  margin: 0.35rem 0 0.2rem;
+}
+.ide-diff-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.75rem;
+  background: var(--color-sage-surface);
+  border-bottom: 1px solid var(--color-sage-hairline);
+  user-select: none;
+}
+.ide-diff-file {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+}
+.ide-diff-filename {
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--color-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ide-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+  font-size: 0.73rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.ide-diff-stat-add {
+  color: #15803d;
+}
+.ide-diff-stat-del {
+  color: #be123c;
+}
+html.dark .ide-diff-stat-add {
+  color: #4ade80;
+}
+html.dark .ide-diff-stat-del {
+  color: #fb7185;
+}
+.ide-diff-scroll {
+  overflow-x: auto;
+}
+.ide-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+  font-size: 0.795rem;
+  line-height: 1.52;
+}
+.ide-diff-table td {
+  padding: 0.08rem 0.5rem;
+  border: 0 !important;
+  vertical-align: top;
+}
+.ide-diff-ln {
+  width: 2.45rem;
+  min-width: 2.45rem;
+  text-align: right;
+  color: var(--color-muted-light);
+  user-select: none;
+  padding-inline: 0.4rem !important;
+  font-size: 0.72rem;
+  border-right: 1px solid var(--color-sage-hairline-light) !important;
+}
+.ide-diff-sign {
+  width: 1.35rem;
+  min-width: 1.35rem;
+  text-align: center;
+  user-select: none;
+  font-weight: 600;
+  padding-inline: 0.25rem !important;
+}
+.ide-diff-code {
+  white-space: pre;
+  color: var(--color-ink);
+  padding-right: 1rem !important;
+}
+.ide-diff-file-sep {
+  padding: 0.3rem 0.75rem !important;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-ink-secondary);
+  background: var(--color-sage-subtle);
+  border-top: 1px solid var(--color-sage-hairline) !important;
+  border-bottom: 1px solid var(--color-sage-hairline) !important;
+}
+.ide-diff-row-hunk {
+  background: rgba(59, 130, 246, 0.07);
+}
+.ide-diff-row-hunk .ide-diff-sign,
+.ide-diff-row-hunk .ide-diff-code {
+  color: #2563eb;
+  font-size: 0.74rem;
+}
+.ide-diff-row-add {
+  background: rgba(22, 163, 74, 0.11);
+}
+.ide-diff-row-add td:first-child {
+  box-shadow: inset 3px 0 0 #22c55e;
+}
+.ide-diff-row-add .ide-diff-sign {
+  color: #15803d;
+}
+.ide-diff-row-add .ide-diff-ln {
+  color: #15803d;
+  background: rgba(22, 163, 74, 0.16);
+}
+.ide-diff-row-del {
+  background: rgba(225, 29, 72, 0.10);
+}
+.ide-diff-row-del td:first-child {
+  box-shadow: inset 3px 0 0 #f43f5e;
+}
+.ide-diff-row-del .ide-diff-sign {
+  color: #be123c;
+}
+.ide-diff-row-del .ide-diff-ln {
+  color: #be123c;
+  background: rgba(225, 29, 72, 0.15);
+}
+.ide-diff-word-add {
+  background: rgba(22, 163, 74, 0.28);
+  border-radius: 0.18rem;
+  padding-inline: 1px;
+}
+.ide-diff-word-del {
+  background: rgba(225, 29, 72, 0.26);
+  border-radius: 0.18rem;
+  padding-inline: 1px;
+}
+html.dark .ide-diff-row-hunk {
+  background: rgba(59, 130, 246, 0.13);
+}
+html.dark .ide-diff-row-hunk .ide-diff-sign,
+html.dark .ide-diff-row-hunk .ide-diff-code {
+  color: #93c5fd;
+}
+html.dark .ide-diff-row-add {
+  background: rgba(34, 197, 94, 0.14);
+}
+html.dark .ide-diff-row-add .ide-diff-sign,
+html.dark .ide-diff-row-add .ide-diff-ln {
+  color: #86efac;
+}
+html.dark .ide-diff-row-add .ide-diff-ln {
+  background: rgba(34, 197, 94, 0.2);
+}
+html.dark .ide-diff-row-del {
+  background: rgba(244, 63, 94, 0.15);
+}
+html.dark .ide-diff-row-del .ide-diff-sign,
+html.dark .ide-diff-row-del .ide-diff-ln {
+  color: #fda4af;
+}
+html.dark .ide-diff-row-del .ide-diff-ln {
+  background: rgba(244, 63, 94, 0.22);
+}
+html.dark .ide-diff-word-add {
+  background: rgba(34, 197, 94, 0.34);
+}
+html.dark .ide-diff-word-del {
+  background: rgba(244, 63, 94, 0.34);
+}
+
+/* Adaptive Light & Dark code syntax tokens */
+.markdown-body .tok-comment {
+  color: #6e7781;
+  font-style: italic;
+}
+.markdown-body .tok-string {
+  color: #0a7b45;
+}
+.markdown-body .tok-keyword {
+  color: #7c3aed;
+  font-weight: 500;
+}
+.markdown-body .tok-number {
+  color: #b45309;
+}
+.markdown-body .tok-fn {
+  color: #0369a1;
+}
+html.dark .markdown-body .tok-comment {
+  color: #71717a;
+}
+html.dark .markdown-body .tok-string {
+  color: #6ee7b7;
+}
+html.dark .markdown-body .tok-keyword {
+  color: #c4b5fd;
+}
+html.dark .markdown-body .tok-number {
+  color: #fcd34d;
+}
+html.dark .markdown-body .tok-fn {
+  color: #7dd3fc;
+}
+
+/* KaTeX inline & display math (Light & Dark adaptive + horizontal overflow safety) */
+.markdown-body .katex {
+  font-size: 1.1em;
+  color: var(--color-ink);
+}
+.markdown-body .katex-display {
+  margin: 0.95rem 0;
+  padding: 0.38rem 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+}
+.markdown-body .katex-display > .katex {
+  font-size: 1.2em;
+  white-space: nowrap;
+}
+
+/* Frameless Mermaid SVG Diagrams — Pretendard + GaziGUI Pastel Green & Lavender Palette */
+.mermaid-svg-container svg,
+.mermaid-svg-container svg text,
+.mermaid-svg-container svg tspan {
+  font-family: "Pretendard", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
+}
+.mermaid-svg-container svg text {
+  font-weight: 500;
+}
+.mermaid-svg-container svg g.node rect,
+.mermaid-svg-container svg g.actor-top rect.actor,
+.mermaid-svg-container svg g.actor-bottom rect.actor {
+  rx: 8px;
+  ry: 8px;
+}
+.mermaid-svg-container svg g.cluster rect {
+  rx: 10px;
+  ry: 10px;
+}
+.mermaid-svg-container svg g.nodes > g.node.default:nth-of-type(even) {
+  --_mb: #f4f0ff;
+  --_nb: #c3b0fb;
+}
+.mermaid-svg-container svg g.participants > g.participant:nth-of-type(even) {
+  --_ab: #f4f0ff;
+  --_ar: #c3b0fb;
+  --_alc: #c3b0fb;
+}
+html.dark .mermaid-svg-container svg g.nodes > g.node.default:nth-of-type(even) {
+  --_mb: #211c34;
+  --_nb: #856be0;
+}
+html.dark .mermaid-svg-container svg g.participants > g.participant:nth-of-type(even) {
+  --_ab: #211c34;
+  --_ar: #856be0;
+  --_alc: #856be0;
+}
+
+/* GitHub-style Callout Alerts (> [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]) */
+.markdown-body .markdown-callout {
+  margin: 0.85rem 0;
+  padding: 0.65rem 0.9rem;
+  border-radius: 0.6rem;
+  border: 1px solid var(--color-sage-hairline);
+  border-left-width: 3px;
+  background: var(--color-sage-subtle);
+}
+.markdown-body .markdown-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.79rem;
+  font-weight: 600;
+  margin-bottom: 0.25rem;
+}
+.markdown-body .markdown-callout-body > p:last-child {
+  margin-bottom: 0;
+}
+.markdown-body .markdown-callout-note {
+  border-left-color: #3b82f6;
+}
+.markdown-body .markdown-callout-note .markdown-callout-title {
+  color: #2563eb;
+}
+.markdown-body .markdown-callout-tip {
+  border-left-color: #10b981;
+}
+.markdown-body .markdown-callout-tip .markdown-callout-title {
+  color: #059669;
+}
+.markdown-body .markdown-callout-important {
+  border-left-color: #8b5cf6;
+}
+.markdown-body .markdown-callout-important .markdown-callout-title {
+  color: #7c3aed;
+}
+.markdown-body .markdown-callout-warning {
+  border-left-color: #f59e0b;
+}
+.markdown-body .markdown-callout-warning .markdown-callout-title {
+  color: #d97706;
+}
+.markdown-body .markdown-callout-caution {
+  border-left-color: #ef4444;
+}
+.markdown-body .markdown-callout-caution .markdown-callout-title {
+  color: #dc2626;
+}
+html.dark .markdown-body .markdown-callout-note .markdown-callout-title {
+  color: #60a5fa;
+}
+html.dark .markdown-body .markdown-callout-tip .markdown-callout-title {
+  color: #34d399;
+}
+html.dark .markdown-body .markdown-callout-important .markdown-callout-title {
+  color: #a78bfa;
+}
+html.dark .markdown-body .markdown-callout-warning .markdown-callout-title {
+  color: #fbbf24;
+}
+html.dark .markdown-body .markdown-callout-caution .markdown-callout-title {
+  color: #f87171;
+}
+.markdown-body input[type="checkbox"] {
+  accent-color: var(--color-leaf-green);
+  margin-right: 0.45rem;
+  vertical-align: middle;
+}
 .markdown-body code {
-  font-family: "Ubuntu Mono", "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.84em;
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Monaco, Consolas, "Ubuntu Mono", monospace;
+}
+.markdown-body pre code {
+  font-size: 1em;
 }
 .markdown-body :not(pre) > code {
+  font-size: 0.845em;
   background: var(--color-sage-surface);
   color: var(--color-ink);
   border: 1px solid var(--color-sage-hairline);
-  padding: 0.12rem 0.38rem;
+  padding: 0.1rem 0.35rem;
   border-radius: 0.3rem;
 }
 .markdown-body ul,
@@ -320,38 +745,38 @@ html.dark {
   border-radius: 0.65rem;
   background: var(--color-surface);
 }
-.markdown-body table {
+.markdown-body .markdown-table-wrap table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.825rem;
-  line-height: 1.55;
+  font-size: 0.86rem;
+  line-height: 1.56;
   text-align: left;
 }
-.markdown-body thead {
+.markdown-body .markdown-table-wrap thead {
   background: var(--color-sage-subtle);
   border-bottom: 1px solid var(--color-sage-hairline);
 }
-.markdown-body th {
+.markdown-body .markdown-table-wrap th {
   padding: 0.6rem 0.875rem;
   font-weight: 600;
   color: var(--color-ink);
   white-space: nowrap;
   border-right: 1px solid var(--color-sage-hairline-light);
 }
-.markdown-body th:last-child {
+.markdown-body .markdown-table-wrap th:last-child {
   border-right: 0;
 }
-.markdown-body td {
+.markdown-body .markdown-table-wrap td {
   padding: 0.56rem 0.875rem;
   color: var(--color-ink);
   vertical-align: top;
   border-top: 1px solid var(--color-sage-hairline-light);
   border-right: 1px solid var(--color-sage-hairline-light);
 }
-.markdown-body td:last-child {
+.markdown-body .markdown-table-wrap td:last-child {
   border-right: 0;
 }
-.markdown-body tbody tr:hover {
+.markdown-body .markdown-table-wrap tbody tr:hover {
   background: var(--color-sage-subtle);
 }
 

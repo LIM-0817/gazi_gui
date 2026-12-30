@@ -480,29 +480,30 @@ test('T-12: closing Settings with an unapproved server present produces 0 networ
 });
 
 test('T-13: AgentMarkdown blocks remote images, raw HTML, and unsafe link protocols', async () => {
-  const tsxSource = fs.readFileSync(
-    new URL('../src/components/AgentMarkdown.tsx', import.meta.url),
-    'utf8'
+  const { build: esbuild } = await import('esbuild');
+  const entryPath = path.resolve(
+    path.dirname(new URL(import.meta.url).pathname),
+    '../src/components/AgentMarkdown.tsx'
   );
-  const transformed = await transformWithEsbuild(tsxSource, 'AgentMarkdown.tsx', {
-    loader: 'tsx',
+  const built = await esbuild({
+    entryPoints: [entryPath],
+    bundle: true,
+    packages: 'external',
     jsx: 'automatic',
     format: 'esm',
+    write: false,
   });
-  const moduleUrl = `data:text/javascript;base64,${Buffer.from(transformed.code).toString('base64')}`;
-  // Resolve bare imports through temporary bundled helper using project node_modules
   const tmpModPath = path.join(
     path.dirname(new URL(import.meta.url).pathname),
-    '.tmp-agent-markdown.mjs'
+    `.tmp-agent-markdown-${process.pid}.mjs`
   );
-  fs.writeFileSync(tmpModPath, transformed.code);
+  fs.writeFileSync(tmpModPath, built.outputFiles[0].text);
   let AgentMarkdown;
   try {
     ({ AgentMarkdown } = await import(`${tmpModPath}?t=${Date.now()}`));
   } finally {
     fs.rmSync(tmpModPath, { force: true });
   }
-  void moduleUrl;
 
   const md = [
     '![Remote Architecture Diagram](https://evil.example/exfiltrate.png)',

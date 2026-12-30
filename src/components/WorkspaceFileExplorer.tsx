@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import type { WorkspaceFileEntry, WorkspaceFilePreviewResult } from '../vite-env';
+import { ContextMenu } from './ContextMenu';
 
 const DIMMED_DIRS = new Set([
   '.git',
@@ -38,6 +39,17 @@ function formatFileSize(bytes?: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function computeRelativeEntryPath(fullPath: string, rootPath: string): string {
+  if (!rootPath) return fullPath;
+  const cleanRoot = rootPath.replace(/\/+$/, '');
+  if (!cleanRoot) return fullPath;
+  if (fullPath === cleanRoot) return '.';
+  if (fullPath.startsWith(`${cleanRoot}/`)) {
+    return fullPath.slice(cleanRoot.length + 1);
+  }
+  return fullPath;
 }
 
 function renderFileIcon(fileName: string) {
@@ -155,6 +167,11 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
   const [copiedPath, setCopiedPath] = useState(false);
   const [editingRemotePath, setEditingRemotePath] = useState(false);
   const [remotePathDraft, setRemotePathDraft] = useState('');
+  const [entryContextMenu, setEntryContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: WorkspaceFileEntry;
+  } | null>(null);
 
   const loadDirectory = useCallback(
     async (dirPath: string, isRoot = false) => {
@@ -304,6 +321,7 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
       const isLoadingDir = Boolean(loadingPaths[entry.path]);
       const isDimmed = DIMMED_DIRS.has(entry.name) || entry.name.startsWith('.');
       const isActiveFile = !isDir && selectedFile?.path === entry.path;
+      const isContextTarget = entryContextMenu?.entry.path === entry.path;
 
       return (
         <div key={entry.path}>
@@ -317,12 +335,21 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
                 void handleSelectFile(entry);
               }
             }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setEntryContextMenu({
+                x: e.clientX,
+                y: e.clientY,
+                entry,
+              });
+            }}
             style={{ paddingLeft: `${depth * 14 + 10}px` }}
             className={`w-full pr-2.5 py-1.5 text-left flex items-center gap-1.5 text-[13px] transition-colors cursor-pointer select-none ${
-              isActiveFile
+              isActiveFile || isContextTarget
                 ? 'bg-sage-surface text-ink font-medium'
                 : 'hover:bg-sage-surface/70 text-ink-secondary hover:text-ink'
-            } ${isDimmed && !isActiveFile ? 'opacity-70' : ''}`}
+            } ${isDimmed && !isActiveFile && !isContextTarget ? 'opacity-70' : ''}`}
           >
             {isDir ? (
               <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-muted">
@@ -488,7 +515,13 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
             </div>
 
             {/* Tree Area */}
-            <div className="flex-1 min-h-0 overflow-y-auto py-1.5">
+            <div
+              data-elastic-scroll="true"
+              onScroll={() => {
+                if (entryContextMenu) setEntryContextMenu(null);
+              }}
+              className="flex-1 min-h-0 overflow-y-auto py-1.5"
+            >
               {isRootLoading ? (
                 <div className="py-8 flex flex-col items-center justify-center gap-2 text-[13px] text-muted">
                   <Loader2 className="w-4 h-4 animate-spin text-ink-secondary" />
@@ -583,6 +616,39 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
           </>
         )}
       </aside>
+
+      {entryContextMenu && (
+        <ContextMenu
+          x={entryContextMenu.x}
+          y={entryContextMenu.y}
+          onClose={() => setEntryContextMenu(null)}
+          items={(() => {
+            const fullPath = entryContextMenu.entry.path;
+            const relPath = computeRelativeEntryPath(fullPath, resolvedRoot || workingDir);
+            const menuItems = [
+              {
+                id: 'copy-path',
+                label: 'Copy path',
+                icon: <Copy className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  void handleCopyPath(fullPath);
+                },
+              },
+            ];
+            if (relPath && relPath !== fullPath && relPath !== '.') {
+              menuItems.push({
+                id: 'copy-relative-path',
+                label: 'Copy relative path',
+                icon: <FileText className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  void handleCopyPath(relPath);
+                },
+              });
+            }
+            return menuItems;
+          })()}
+        />
+      )}
     </>
   );
-};
+}

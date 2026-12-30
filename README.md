@@ -41,7 +41,8 @@ Terminal coding agents (**Codex CLI**, **Claude Code**, **Antigravity CLI**) and
 | **Remote Servers** | Manual `ssh` + separate session tracking | **SSH Spaces** from `~/.ssh/config` with `@ <workspace>` badges & remote **File Explorer** |
 | **Multi-Server Collaboration** | Copy-pasting outputs between terminals | **Multi-Agent Projects** — isolated agent zones on one 2D canvas with **Cross-Agent Squash-Merge** |
 | **Side Investigations** | Tangents pollute the active agent session | **Fork from any turn or option card** into an isolated child branch (native CLI fork/resume) |
-| **Reasoning & Tool Visibility** | Raw stdout logs or hidden internal state | **Collapsible `Thought for X seconds` box**, live redacted **Work Steps**, and clickable **Option Cards** |
+| **Reasoning & Tool Visibility** | Raw stdout logs or hidden internal state | **Collapsible `Thought for X seconds` box**, live **Work Steps with IDE Diffs**, and clickable **Option Cards** |
+| **Rich Scientific & Code Output** | Raw LaTeX/Mermaid strings & uncolored patches | **KaTeX + `mhchem` math**, live **Mermaid SVG diagrams**, **VS Code-style `+`/`-` IDE Diffs**, and **50+ line folding** |
 | **Past CLI Sessions** | Trapped in terminal history | **`/resume` Session Picker** loads workspace CLI history into a branchable tree |
 
 ---
@@ -78,7 +79,8 @@ flowchart TD
 ### 1. Native CLI Coding Agents (`Codex`, `Claude Code`, `Antigravity`)
 - **Zero-Wrapper Execution**: Drives your installed `codex`, `claude`, and `agy` binaries directly in your chosen workspace directory—inheriting your agent configs, MCP servers, `AGENTS.md` / `CLAUDE.md`, and skills.
 - **Real Sub-Model & Reasoning Effort Controls**: Switch sub-models and tune reasoning effort (`Auto`, `Low`, `Medium`, `High`, `XHigh`, `Max`) directly from the composer bar.
-- **Collapsible Agent Thinking & Live Work Steps**: Watch live reasoning (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` local/API models.
+- **Collapsible Agent Thinking & Live Work Steps with IDE Diffs**: Watch live reasoning (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` local/API models—complete with `+N / -M` change badges and expandable **VS Code-style IDE Diffs** on file edits and proposed patch blocks.
+- **Rich Technical Output (KaTeX, Mermaid, Code Folding & One-Click Copy)**: Renders inline/display **LaTeX & `mhchem` chemical equations** via KaTeX, frameless **Mermaid SVG diagrams** in `Pretendard` with GaziGUI's soft pastel green & lavender palette, syntax-highlighted code blocks, GitHub `[!NOTE]`/`[!WARNING]` callouts, collapsible **50+ line code/diff blocks** and **long user prompts**, **one-click full Markdown response copy**, and smooth spring-damped scroll suspension.
 - **Interactive Option Cards & One-Click Branch Forking**: When an agent asks a multiple-choice or Yes/No question (via CLI question tools or structured Markdown options), GaziGUI renders interactive option cards (and flags the session with a red waiting indicator in the sidebar). Click any choice to reply in place—or click the **branch icon** next to multiple choices to fork and benchmark each option in its own isolated child branch.
 - **Automatic `/` Slash-Command Palette**: Typing `/` surfaces agent-specific commands (`/resume`, `/review`, `/plan`, `/init`, `/compact`, `/goal`, `/boost`, etc.), discovered workspace skills, and GaziGUI actions (`/branch`, `/merge`, `/canvas`, `/chat`).
 - **Built-In CLI Sign-In Modal**: Detects unauthenticated agents locally or over SSH and guides sign-in via Browser OAuth, Device Code, API Key, or one-click macOS Terminal launch.
@@ -87,7 +89,7 @@ flowchart TD
 - **Herdr-Style `SPACES`**: Organize chats under **`This computer`** and remote servers imported directly from `~/.ssh/config`. Every chat displays its **`@ <workspace>`** folder badge on the right.
 - **Collapsible Workspace File Explorer**: Click the top-right folder-tree button (separated by a vertical divider to the right of the `Canvas | Chat` switcher) to open or collapse the right-hand **Explorer** panel:
   - Lazy-loads directory trees and file sizes on both **`This computer`** and **remote SSH servers**.
-  - Includes instant file filtering, one-click full-path copy, and an **inline read-only code preview pane** when clicking any source file.
+  - Includes instant file filtering, right-click **`Copy path` / `Copy relative path`** on any folder or file, and an **inline read-only code preview pane** when clicking any source file.
   - Automatically follows whichever server agent lane you select inside a Multi-Server Project.
 
 ### 3. Workspace `/resume` & Non-Destructive Deletion
@@ -213,9 +215,11 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Collapsible Thinking, Interactive Option Cards, Work Steps & Sidebar Navigation *(Latest)*
-Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, live tool work steps, and sidebar/canvas ergonomics:
+### [`v0.2.2`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.2) — Collapsible Thinking, Option Cards, IDE Diffs, KaTeX & Mermaid *(Latest)*
+Added interactive choice cards with one-click branch forking, collapsible agent reasoning blocks, VS Code-style IDE diffs, rich scientific/diagram rendering, and sidebar/canvas ergonomics:
 - **Collapsible Agent Thinking (`Thought for X seconds`) & Live Work Steps**: Streams live reasoning deltas (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and real-time redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search code`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` / reasoning API models.
+- **VS Code-Style IDE Diff Viewer**: Renders both proposed Markdown diff/patch blocks (including Codex `*** Begin Patch` and unified git diffs shown alongside Yes/No prompts) and CLI file-edit work steps (`Edit`, `MultiEdit`, `Write`, `edit_file`, `file_change`) with green `+` / red `-` row highlights, dual line-number gutters, intra-line character change highlights, and `+N / -M` change stats.
+- **LaTeX / KaTeX (`mhchem`), Mermaid Diagrams, Folding & Full-Response Copy**: Supports `$...$`, `$$...$$`, `\(...\)`, `\[...\]`, bare `\begin{...}`, and `\ce{...}` chemistry equations via KaTeX; renders ` ```mermaid ` blocks as frameless SVG diagrams styled with `Pretendard` and GaziGUI's pastel green & lavender palette; adds code syntax highlighting, GitHub callout alerts, **50+ line code/diff auto-folding**, **long user prompt folding** (`Show more` / `Show less`), **one-click full Markdown response copy**, and spring-damped scroll suspension.
 - **Interactive Agent Option Cards & Multi-Option Branch Forking**: Automatically turns CLI question tools (`AskUserQuestion`, `ask_question`, `request_user_input`), structured Markdown choices, and Yes/No confirmation prompts into clickable option cards (with a custom `Other response` input) while deduplicating raw option lists in prose—letting you either reply in place or click the **branch icon** on multiple choices to fork isolated branches for side-by-side comparison.
 - **Live Session Status Indicators & Ephemeral CLI Title Summarization**: Active sessions display a spinning indicator while working, a **red dot** when awaiting user selection/confirmation, and an **emerald green dot** upon completion—while distilling concise topic titles for new CLI and API chats without polluting CLI `/resume` history.
 - **Resizable Left Sidebar, Expandable Project Agents & Canvas Jump-to-Latest**: Drag the sidebar border to resize width freely (double-click to reset), align rows flush left with right-aligned collapse chevrons and our frameless gradient **GaziGUI fork icon**, expand multi-agent **Project** sessions to focus individual coding agents on the 2D Canvas, remember active **Chat** views across session switches, and jump straight to the latest question via the Canvas `LocateFixed` control.
@@ -245,7 +249,7 @@ Foundational macOS desktop release introducing Git-style context isolation for L
 
 ## Tech Stack
 
-- **Frontend**: React 18, TypeScript 5.6, Vite 6, Tailwind CSS v4
+- **Frontend**: React 18, TypeScript 5.6, Vite 6, Tailwind CSS v4, KaTeX (`mhchem`), Mermaid v13
 - **Graph & Layout**: `@xyflow/react` v12, `@dagrejs/dagre`
 - **State & Persistence**: Zustand v5, Dexie v4 (IndexedDB)
 - **Desktop & Agent Bridge**: Electron 45, Node `child_process` & `node:sqlite`, OpenSSH (`~/.ssh/config`), `electron-builder`
@@ -272,7 +276,9 @@ gazi_gui/
 │   └── afterSign.cjs                  # Bundle signature inspection & deep ad-hoc verification
 └── src/
     ├── components/
-    │   ├── AgentMarkdown.tsx          # Safe GFM renderer blocking auto-loaded external images
+    │   ├── AgentMarkdown.tsx          # Safe GFM, KaTeX (mhchem), syntax highlight, callouts & 50+ line folding
+    │   ├── IdeDiffView.tsx            # VS Code-style unified & Codex patch +/- diff viewer
+    │   ├── MermaidDiagramBlock.tsx    # Frameless Pretendard pastel-green/lavender Mermaid SVG renderer
     │   ├── AgentOptionPicker.tsx      # Interactive single/multi-select option cards & branch forking
     │   ├── CanvasView.tsx             # 2D Git swimlane & multi-agent zone canvas
     │   ├── FocusChatView.tsx          # Focus chat layout + split branch pane
@@ -297,6 +303,7 @@ gazi_gui/
         ├── agentOptions.ts            # CLI/Markdown option & Yes/No parser with prose deduplication
         ├── attachments.ts             # Sensitive file exclusion, private-key scan & size caps
         ├── branchIdentity.ts          # Branch colors, labels & numbering
+        ├── elasticScroll.ts           # Spring-damped overscroll suspension for inner scroll containers
         ├── layout.ts                  # Multi-zone top-down Git swimlane auto-layout
         ├── redact.ts                  # Renderer error & diagnostic secret masking
         └── thinking.ts                # Inline <think> extractor & Thought duration formatter

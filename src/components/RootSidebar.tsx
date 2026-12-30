@@ -626,7 +626,11 @@ export const RootSidebar: React.FC = () => {
           <span>New Chat</span>
         </button>
 
-        <nav aria-label="Projects and Spaces" className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-7">
+        <nav
+          aria-label="Projects and Spaces"
+          data-elastic-scroll="true"
+          className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-7"
+        >
           {/* PROJECTS Section (Multi-Server Agent Bundles) */}
           <div className="flex flex-col gap-1">
             <div className="flex items-center justify-between px-2 pt-0.5">

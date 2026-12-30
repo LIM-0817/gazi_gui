@@ -1027,6 +1027,178 @@ function shortenDisplayPath(rawPath, cwd) {
   return sanitizeStepText(p, 96);
 }
 
+function computeCompactUnifiedDiff(oldRaw, newRaw, fileLabel = '') {
+  const oldStr = String(oldRaw ?? '').replace(/\r\n/g, '\n');
+  const newStr = String(newRaw ?? '').replace(/\r\n/g, '\n');
+  if (oldStr === newStr && !newStr) return null;
+
+  const oldLines = oldStr ? oldStr.split('\n') : [];
+  const newLines = newStr ? newStr.split('\n') : [];
+  if (oldLines.length > 0 && oldLines[oldLines.length - 1] === '') oldLines.pop();
+  if (newLines.length > 0 && newLines[newLines.length - 1] === '') newLines.pop();
+
+  let prefix = 0;
+  const minLen = Math.min(oldLines.length, newLines.length);
+  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
+    prefix += 1;
+  }
+  let oldEnd = oldLines.length;
+  let newEnd = newLines.length;
+  while (
+    oldEnd > prefix &&
+    newEnd > prefix &&
+    oldLines[oldEnd - 1] === newLines[newEnd - 1]
+  ) {
+    oldEnd -= 1;
+    newEnd -= 1;
+  }
+
+  const midOld = oldLines.slice(prefix, oldEnd);
+  const midNew = newLines.slice(prefix, newEnd);
+  if (midOld.length === 0 && midNew.length === 0) return null;
+
+  const ops = [];
+  if (midOld.length * midNew.length <= 25000) {
+    const m = midOld.length;
+    const n = midNew.length;
+    const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+    for (let i = m - 1; i >= 0; i--) {
+      for (let j = n - 1; j >= 0; j--) {
+        dp[i][j] =
+          midOld[i] === midNew[j]
+            ? dp[i + 1][j + 1] + 1
+            : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midOld[i] === midNew[j]) {
+        ops.push({ type: 'ctx', text: midOld[i] });
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        ops.push({ type: 'del', text: midOld[i++] });
+      } else {
+        ops.push({ type: 'add', text: midNew[j++] });
+      }
+    }
+    while (i < m) ops.push({ type: 'del', text: midOld[i++] });
+    while (j < n) ops.push({ type: 'add', text: midNew[j++] });
+  } else {
+    for (const l of midOld) ops.push({ type: 'del', text: l });
+    for (const l of midNew) ops.push({ type: 'add', text: l });
+  }
+
+  const ctxBefore = oldLines.slice(Math.max(0, prefix - 3), prefix);
+  const ctxAfter = oldLines.slice(oldEnd, Math.min(oldLines.length, oldEnd + 3));
+
+  let additions = 0;
+  let deletions = 0;
+  for (const op of ops) {
+    if (op.type === 'add') additions += 1;
+    else if (op.type === 'del') deletions += 1;
+  }
+
+  const oldStart = Math.max(1, prefix - ctxBefore.length + 1);
+  const newStart = Math.max(1, prefix - ctxBefore.length + 1);
+  const oldCount = ctxBefore.length + midOld.length + ctxAfter.length;
+  const newCount = ctxBefore.length + midNew.length + ctxAfter.length;
+
+  const out = [];
+  if (fileLabel) {
+    out.push(`--- a/${fileLabel}`, `+++ b/${fileLabel}`);
+  }
+  out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`);
+  for (const l of ctxBefore) out.push(` ${l}`);
+  const MAX_DIFF_LINES = 180;
+  const slicedOps = ops.slice(0, MAX_DIFF_LINES);
+  for (const op of slicedOps) {
+    const sign = op.type === 'add' ? '+' : op.type === 'del' ? '-' : ' ';
+    out.push(`${sign}${op.text}`);
+  }
+  for (const l of ctxAfter) out.push(` ${l}`);
+
+  const safeDiff = redactSensitiveText(out.join('\n')).slice(0, 16384);
+  return { diff: safeDiff, additions, deletions };
+}
+
+function buildEditStepDiffMeta(lower, args, displayPath) {
+  if (typeof args.diff === 'string' && args.diff.trim()) {
+    let raw = args.diff.trim();
+    if (
+      displayPath &&
+      !/^(?:diff --git\s|---\s|\*\*\*\s+(?:Begin Patch|Update File:|Add File:|Delete File:))/m.test(
+        raw
+      )
+    ) {
+      raw = `--- a/${displayPath}\n+++ b/${displayPath}\n${raw}`;
+    }
+    const safe = redactSensitiveText(raw).slice(0, 16384);
+    const lines = safe.split(/\r?\n/);
+    let additions = 0;
+    let deletions = 0;
+    for (const l of lines) {
+      if (l.startsWith('+') && !l.startsWith('+++ ')) additions += 1;
+      else if (l.startsWith('-') && !l.startsWith('--- ')) deletions += 1;
+    }
+    return { diff: safe, additions, deletions };
+  }
+
+  const chunks = [];
+  if (typeof args.old_string === 'string' || typeof args.new_string === 'string') {
+    chunks.push([args.old_string ?? '', args.new_string ?? '']);
+  } else if (typeof args.Target === 'string' || typeof args.Replacement === 'string') {
+    chunks.push([args.Target ?? '', args.Replacement ?? '']);
+  } else if (typeof args.TargetContent === 'string' || typeof args.ReplacementContent === 'string') {
+    chunks.push([args.TargetContent ?? '', args.ReplacementContent ?? '']);
+  } else if (Array.isArray(args.edits)) {
+    for (const ed of args.edits.slice(0, 8)) {
+      if (ed && (typeof ed.old_string === 'string' || typeof ed.new_string === 'string')) {
+        chunks.push([ed.old_string ?? '', ed.new_string ?? '']);
+      }
+    }
+  } else if (Array.isArray(args.Edits)) {
+    for (const ed of args.Edits.slice(0, 8)) {
+      if (ed && (typeof ed.Target === 'string' || typeof ed.Replacement === 'string')) {
+        chunks.push([ed.Target ?? '', ed.Replacement ?? '']);
+      }
+    }
+  } else if (Array.isArray(args.ReplacementChunks)) {
+    for (const ch of args.ReplacementChunks.slice(0, 8)) {
+      if (ch && (typeof ch.TargetContent === 'string' || typeof ch.ReplacementContent === 'string')) {
+        chunks.push([ch.TargetContent ?? '', ch.ReplacementContent ?? '']);
+      }
+    }
+  } else if (
+    /^(?:write|write_file|write_to_file|create_file)$/i.test(lower) &&
+    typeof (args.content ?? args.Content ?? args.CodeContent) === 'string'
+  ) {
+    chunks.push(['', String(args.content ?? args.Content ?? args.CodeContent)]);
+  }
+
+  if (chunks.length === 0) return null;
+
+  let totalAdditions = 0;
+  let totalDeletions = 0;
+  const diffBlocks = [];
+  chunks.forEach(([oldText, newText], idx) => {
+    const res = computeCompactUnifiedDiff(oldText, newText, idx === 0 ? displayPath : '');
+    if (res) {
+      totalAdditions += res.additions;
+      totalDeletions += res.deletions;
+      diffBlocks.push(res.diff);
+    }
+  });
+
+  if (diffBlocks.length === 0) return null;
+  return {
+    diff: diffBlocks.join('\n').slice(0, 16384),
+    additions: totalAdditions,
+    deletions: totalDeletions,
+  };
+}
+
 function describeToolStep(rawName, rawArgs, cwd) {
   const name = String(rawName || '').trim();
   const lower = name.toLowerCase();
@@ -1062,17 +1234,23 @@ function describeToolStep(rawName, rawArgs, cwd) {
       lower
     )
   ) {
+    const detail = shortenDisplayPath(pickPath(), cwd);
+    const diffMeta = buildEditStepDiffMeta(lower, args, detail);
     return {
       kind: 'edit',
       label: 'Edit file',
-      detail: shortenDisplayPath(pickPath(), cwd),
+      detail,
+      ...(diffMeta || {}),
     };
   }
   if (/^(?:write|write_file|write_to_file|create_file)$/i.test(lower)) {
+    const detail = shortenDisplayPath(pickPath(), cwd);
+    const diffMeta = buildEditStepDiffMeta(lower, args, detail);
     return {
       kind: 'edit',
       label: 'Write file',
-      detail: shortenDisplayPath(pickPath(), cwd),
+      detail,
+      ...(diffMeta || {}),
     };
   }
   if (/^(?:bash|run_command|execute_command|shell)$/i.test(lower)) {
@@ -1344,6 +1522,14 @@ function runCLIStream(opts, sendEvent) {
     const label = sanitizeStepText(patch.label || prev?.label || 'Run step', 64) || 'Run step';
     const rawDetail = patch.detail !== undefined ? patch.detail : prev?.detail;
     const detail = rawDetail ? sanitizeStepText(rawDetail, 110) : undefined;
+    const diff =
+      typeof patch.diff === 'string' && patch.diff
+        ? patch.diff
+        : prev?.diff;
+    const additions =
+      typeof patch.additions === 'number' ? patch.additions : prev?.additions;
+    const deletions =
+      typeof patch.deletions === 'number' ? patch.deletions : prev?.deletions;
     const status =
       patch.status === 'done' || patch.status === 'error' || patch.status === 'running'
         ? patch.status
@@ -1354,6 +1540,9 @@ function runCLIStream(opts, sendEvent) {
       prev.kind === kind &&
       prev.label === label &&
       prev.detail === detail &&
+      prev.diff === diff &&
+      prev.additions === additions &&
+      prev.deletions === deletions &&
       prev.status === status
     ) {
       return;
@@ -1364,6 +1553,9 @@ function runCLIStream(opts, sendEvent) {
       kind,
       label,
       ...(detail ? { detail } : {}),
+      ...(diff ? { diff } : {}),
+      ...(typeof additions === 'number' ? { additions } : {}),
+      ...(typeof deletions === 'number' ? { deletions } : {}),
       status,
     };
     emittedSteps.set(patch.id, next);
@@ -1583,7 +1775,7 @@ function runCLIStream(opts, sendEvent) {
           typeof ev.delta.partial_json === 'string'
         ) {
           const tracked = claudeToolBlocks.get(ev.index);
-          if (tracked && tracked.jsonBuf.length < 16384) {
+          if (tracked && tracked.jsonBuf.length < 131072) {
             tracked.jsonBuf += ev.delta.partial_json;
           }
         } else if (ev.type === 'content_block_stop' && typeof ev.index === 'number') {
@@ -1742,11 +1934,63 @@ function runCLIStream(opts, sendEvent) {
             paths.length <= 3
               ? paths.join(', ')
               : `${paths.slice(0, 3).join(', ')} (+${paths.length - 3})`;
+          let totalAdd = 0;
+          let totalDel = 0;
+          const diffChunks = [];
+          for (const ch of changes.slice(0, 6)) {
+            const p = shortenDisplayPath(ch?.path || '', opts.cwd);
+            const rawPatch = ch?.diff || ch?.patch || ch?.unified_diff;
+            if (typeof rawPatch === 'string' && rawPatch.trim()) {
+              const meta = buildEditStepDiffMeta('edit', { diff: rawPatch }, p);
+              if (meta) {
+                totalAdd += meta.additions;
+                totalDel += meta.deletions;
+                diffChunks.push(meta.diff);
+              }
+            } else if (
+              typeof ch?.old_text === 'string' ||
+              typeof ch?.new_text === 'string' ||
+              typeof ch?.content === 'string'
+            ) {
+              const res = computeCompactUnifiedDiff(
+                ch?.old_text ?? '',
+                ch?.new_text ?? ch?.content ?? '',
+                p
+              );
+              if (res) {
+                totalAdd += res.additions;
+                totalDel += res.deletions;
+                diffChunks.push(res.diff);
+              }
+            }
+          }
+          if (
+            diffChunks.length === 0 &&
+            typeof (item.diff || item.patch || item.unified_diff) === 'string'
+          ) {
+            const meta = buildEditStepDiffMeta(
+              'edit',
+              { diff: item.diff || item.patch || item.unified_diff },
+              paths[0] || ''
+            );
+            if (meta) {
+              totalAdd += meta.additions;
+              totalDel += meta.deletions;
+              diffChunks.push(meta.diff);
+            }
+          }
           emitStep({
             id: stepId,
             kind: 'edit',
             label,
             detail,
+            ...(diffChunks.length > 0
+              ? {
+                  diff: diffChunks.join('\n').slice(0, 16384),
+                  additions: totalAdd,
+                  deletions: totalDel,
+                }
+              : {}),
             status: stepStatus,
           });
         } else if (item.type === 'mcp_tool_call') {

@@ -11,7 +11,10 @@ release/
 .env.*
 !.env.example
 
-# Stitch & OS files
+# Stitch, local coding-agent state & OS files
 .stitch/
 .stitch.json
+.claude/
+.codex/
+.gemini/
 .DS_Store

@@ -92,6 +92,9 @@ export interface CLIWorkStepPayload {
   kind?: 'read' | 'edit' | 'command' | 'search' | 'tool';
   label: string;
   detail?: string;
+  diff?: string;
+  additions?: number;
+  deletions?: number;
   status: 'running' | 'done' | 'error';
 }
 

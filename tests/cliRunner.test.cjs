@@ -407,3 +407,105 @@ test('all three CLI providers emit structured interactive option questions clean
     assert.equal(events.at(-1).type, 'done');
   }
 });
+
+test('all three CLI providers emit redacted unified diffs and +/- stats on file edit work steps', async () => {
+  // 1) Claude Code Edit tool with old_string -> new_string
+  {
+    const { child, events } = await run({ provider: 'claude-cli' });
+    const editInput = {
+      file_path: '~/work/dna.py',
+      old_string: 'MAX_LEN = 100\nAPI_KEY = "sk-proj-1234567890abcdefghijklmnop"\n',
+      new_string: 'MAX_LEN = 250\nAPI_KEY = os.environ["OPENAI_API_KEY"]\n',
+    };
+    const lines = [
+      {
+        type: 'assistant',
+        message: {
+          content: [{ type: 'tool_use', id: 'toolu_edit_1', name: 'Edit', input: editInput }],
+        },
+      },
+      {
+        type: 'user',
+        message: {
+          content: [{ type: 'tool_result', tool_use_id: 'toolu_edit_1', content: 'Updated', is_error: false }],
+        },
+      },
+      { type: 'result', subtype: 'success', result: 'Updated dna.py.' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const editStep = events.filter((e) => e.type === 'step').map((e) => e.step).at(-1);
+    assert.equal(editStep.kind, 'edit');
+    assert.equal(editStep.detail, 'dna.py');
+    assert.equal(editStep.additions, 2);
+    assert.equal(editStep.deletions, 2);
+    assert.ok(editStep.diff.includes('--- a/dna.py'));
+    assert.ok(editStep.diff.includes('-MAX_LEN = 100'));
+    assert.ok(editStep.diff.includes('+MAX_LEN = 250'));
+    assert.ok(!editStep.diff.includes('sk-proj-1234567890'), 'Diff must redact secret tokens');
+  }
+
+  // 2) Antigravity CLI edit_file with Target -> Replacement
+  {
+    const { child, events } = await run({ provider: 'agy-cli' });
+    const lines = [
+      {
+        event: 'step_update',
+        step_update: {
+          step_index: 3,
+          state: 'DONE',
+          step_type: 'edit_file',
+          args: {
+            Path: '~/work/fold.py',
+            Target: 'temp = 300\n',
+            Replacement: 'temp = 310\npressure = 1.0\n',
+          },
+        },
+      },
+      { event: 'result', result: { status: 'SUCCESS', response: 'Done.' } },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const editStep = events.filter((e) => e.type === 'step').map((e) => e.step).at(-1);
+    assert.equal(editStep.kind, 'edit');
+    assert.equal(editStep.detail, 'fold.py');
+    assert.equal(editStep.additions, 2);
+    assert.equal(editStep.deletions, 1);
+    assert.ok(editStep.diff.includes('+pressure = 1.0'));
+  }
+
+  // 3) Codex CLI file_change item with patch
+  {
+    const { child, events } = await run({ provider: 'codex-cli' });
+    const lines = [
+      { type: 'thread.started', thread_id: 'session-diff-codex' },
+      {
+        type: 'item.completed',
+        item: {
+          id: 'fc_1',
+          type: 'file_change',
+          changes: [
+            {
+              path: '~/work/seq.py',
+              kind: 'update',
+              diff: '@@ -1,2 +1,2 @@\n-bases = "ATCG"\n+bases = "AUCG"',
+            },
+          ],
+        },
+      },
+      { type: 'turn.completed' },
+    ];
+    child.stdout.write(lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    child.emit('close', 0, null);
+
+    const editStep = events.filter((e) => e.type === 'step').map((e) => e.step).at(-1);
+    assert.equal(editStep.kind, 'edit');
+    assert.equal(editStep.detail, 'seq.py');
+    assert.equal(editStep.additions, 1);
+    assert.equal(editStep.deletions, 1);
+    assert.ok(editStep.diff.includes('--- a/seq.py'));
+    assert.ok(editStep.diff.includes('+bases = "AUCG"'));
+  }
+});

@@ -56,7 +56,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({ x, y, items, onClose }
       role="menu"
       style={{ left: `${clampedX}px`, top: `${clampedY}px`, width: `${menuWidth}px` }}
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-50 rounded-menu bg-surface border border-sage-hairline shadow-lg py-1.5 flex flex-col select-none"
+      className="fixed z-[70] rounded-menu bg-surface border border-sage-hairline shadow-lg py-1.5 flex flex-col select-none"
     >
       {items.map((item) => (
         <React.Fragment key={item.id}>

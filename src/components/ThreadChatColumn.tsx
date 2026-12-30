@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
 import { AgentOptionPicker } from './AgentOptionPicker';
+import { IdeDiffView } from './IdeDiffView';
 import { resolveTurnOptionDisplay } from '../utils/agentOptions';
 import { formatThoughtDurationLabel, resolveTurnThinking } from '../utils/thinking';
 import {
@@ -12,6 +13,7 @@ import {
   ChevronRight,
   ChevronUp,
   Columns2,
+  Copy,
   Eye,
   EyeOff,
   FileCode2,
@@ -122,17 +124,115 @@ const TurnThoughtBox: React.FC<{
   );
 };
 
+const LONG_USER_PROMPT_LINE_THRESHOLD = 8;
+const LONG_USER_PROMPT_CHAR_THRESHOLD = 380;
+
+const CollapsibleUserPrompt: React.FC<{ prompt: string }> = ({ prompt }) => {
+  const lineCount = useMemo(() => prompt.split(/\r?\n/).length, [prompt]);
+  const isLong =
+    lineCount >= LONG_USER_PROMPT_LINE_THRESHOLD ||
+    prompt.length >= LONG_USER_PROMPT_CHAR_THRESHOLD;
+  const [manualCollapsed, setManualCollapsed] = useState<boolean | null>(null);
+  const isCollapsed = isLong && (manualCollapsed ?? true);
+
+  return (
+    <div
+      className="max-w-[39rem] px-4 py-3 rounded-composer bg-sage-surface border border-sage-hairline-light flex flex-col gap-1.5"
+      data-user-prompt-bubble="true"
+    >
+      <div
+        className={
+          isCollapsed ? 'max-h-[152px] overflow-hidden relative' : ''
+        }
+      >
+        <p className="text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
+          {prompt}
+        </p>
+        {isCollapsed && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-11 bg-gradient-to-b from-transparent to-sage-surface"
+          />
+        )}
+      </div>
+
+      {isLong && (
+        <button
+          type="button"
+          onClick={() => setManualCollapsed(!isCollapsed)}
+          aria-expanded={!isCollapsed}
+          className="self-end inline-flex items-center gap-1 text-xs font-medium text-muted hover:text-ink transition-colors cursor-pointer pt-0.5"
+        >
+          {isCollapsed ? (
+            <>
+              <ChevronDown className="w-3.5 h-3.5" />
+              <span>Show more</span>
+            </>
+          ) : (
+            <>
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span>Show less</span>
+            </>
+          )}
+        </button>
+      )}
+    </div>
+  );
+};
+
+const CopyTurnMarkdownButton: React.FC<{ markdown: string }> = ({ markdown }) => {
+  const [copied, setCopied] = useState(false);
+  if (!markdown.trim()) return null;
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(markdown);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1600);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-1.5 pt-0.5 select-none">
+      <button
+        type="button"
+        onClick={() => void handleCopy()}
+        title="Copy full Markdown response"
+        aria-label="Copy response"
+        className="inline-flex items-center gap-1.5 px-2 py-1 -ml-2 rounded-md text-xs text-muted hover:text-ink hover:bg-sage-subtle transition-colors cursor-pointer"
+      >
+        {copied ? (
+          <>
+            <Check className="w-3.5 h-3.5 text-emerald-500" />
+            <span className="text-emerald-600 dark:text-emerald-400 font-medium">Copied</span>
+          </>
+        ) : (
+          <>
+            <Copy className="w-3.5 h-3.5" />
+            <span>Copy</span>
+          </>
+        )}
+      </button>
+    </div>
+  );
+};
+
 const TurnWorkSteps: React.FC<{
   steps?: AgentWorkStep[];
   isStreaming: boolean;
   hasResponse: boolean;
 }> = ({ steps, isStreaming, hasResponse }) => {
   const [manualToggle, setManualToggle] = useState<boolean | null>(null);
+  const [expandedDiffStepIds, setExpandedDiffStepIds] = useState<Record<string, boolean>>({});
 
   if (!steps || steps.length === 0) return null;
 
   const runningStep = [...steps].reverse().find((s) => s.status === 'running') ?? null;
   const hasError = steps.some((s) => s.status === 'error');
+  const totalAdditions = steps.reduce((acc, s) => acc + (s.additions ?? 0), 0);
+  const totalDeletions = steps.reduce((acc, s) => acc + (s.deletions ?? 0), 0);
   const autoExpanded = isStreaming && !hasResponse;
   const isExpanded = manualToggle !== null ? manualToggle : autoExpanded;
   const showHeaderSpinner = Boolean(runningStep) || (isStreaming && !hasResponse);
@@ -162,6 +262,12 @@ const TurnWorkSteps: React.FC<{
         <span className="truncate font-medium text-ink-secondary max-w-[440px]">
           {summaryText}
         </span>
+        {(totalAdditions > 0 || totalDeletions > 0) && (
+          <span className="ide-diff-stats pl-0.5">
+            {totalAdditions > 0 && <span className="ide-diff-stat-add">+{totalAdditions}</span>}
+            {totalDeletions > 0 && <span className="ide-diff-stat-del">-{totalDeletions}</span>}
+          </span>
+        )}
         {runningStep && steps.length > 1 && (
           <span className="text-[11px] text-muted-light shrink-0">({steps.length})</span>
         )}
@@ -174,27 +280,62 @@ const TurnWorkSteps: React.FC<{
 
       {isExpanded && (
         <div className="ml-2.5 pl-3 py-1 border-l border-sage-hairline flex flex-col gap-1.5">
-          {steps.map((step) => (
-            <div key={step.id} className="flex items-center gap-2 text-xs min-w-0">
-              {step.status === 'running' ? (
-                <Loader2 className="w-3 h-3 text-accent animate-spin shrink-0" />
-              ) : step.status === 'error' ? (
-                <AlertCircle className="w-3 h-3 text-danger shrink-0" />
-              ) : (
-                <Check className="w-3 h-3 text-emerald-500 shrink-0" />
-              )}
-              {renderStepKindIcon(step.kind)}
-              <span className="text-ink-secondary font-medium shrink-0">{step.label}</span>
-              {step.detail && (
-                <span
-                  title={step.detail}
-                  className="font-mono text-[11.5px] text-muted truncate min-w-0"
-                >
-                  {step.detail}
-                </span>
-              )}
-            </div>
-          ))}
+          {steps.map((step) => {
+            const hasDiff = Boolean(step.diff);
+            const isDiffOpen = expandedDiffStepIds[step.id] ?? true;
+            return (
+              <div key={step.id} className="flex flex-col gap-1 min-w-0">
+                <div className="flex items-center gap-2 text-xs min-w-0">
+                  {step.status === 'running' ? (
+                    <Loader2 className="w-3 h-3 text-accent animate-spin shrink-0" />
+                  ) : step.status === 'error' ? (
+                    <AlertCircle className="w-3 h-3 text-danger shrink-0" />
+                  ) : (
+                    <Check className="w-3 h-3 text-emerald-500 shrink-0" />
+                  )}
+                  {renderStepKindIcon(step.kind)}
+                  <span className="text-ink-secondary font-medium shrink-0">{step.label}</span>
+                  {step.detail && (
+                    <span
+                      title={step.detail}
+                      className="font-mono text-[11.5px] text-muted truncate min-w-0"
+                    >
+                      {step.detail}
+                    </span>
+                  )}
+                  {((step.additions ?? 0) > 0 || (step.deletions ?? 0) > 0) && (
+                    <span className="ide-diff-stats shrink-0">
+                      {(step.additions ?? 0) > 0 && (
+                        <span className="ide-diff-stat-add">+{step.additions}</span>
+                      )}
+                      {(step.deletions ?? 0) > 0 && (
+                        <span className="ide-diff-stat-del">-{step.deletions}</span>
+                      )}
+                    </span>
+                  )}
+                  {hasDiff && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedDiffStepIds((prev) => ({
+                          ...prev,
+                          [step.id]: !isDiffOpen,
+                        }))
+                      }
+                      className="px-1.5 py-0.5 rounded text-[11px] font-medium text-muted hover:text-ink hover:bg-sage-subtle transition-colors cursor-pointer shrink-0"
+                    >
+                      {isDiffOpen ? 'Hide diff' : 'View diff'}
+                    </button>
+                  )}
+                </div>
+                {hasDiff && isDiffOpen && step.diff && (
+                  <div className="pr-2 select-text">
+                    <IdeDiffView diffText={step.diff} fileName={step.detail} compact />
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -659,7 +800,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
         >
           <section className="flex flex-col items-end gap-1.5">
             {turn.attachments && turn.attachments.length > 0 && (
-              <div className="flex flex-wrap justify-end gap-1.5 max-w-xl">
+              <div className="flex flex-wrap justify-end gap-1.5 max-w-[39rem]">
                 {turn.attachments.map((att) => (
                   <span
                     key={att.id}
@@ -678,11 +819,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 ))}
               </div>
             )}
-            <div className="max-w-xl px-4 py-3 rounded-composer bg-sage-surface border border-sage-hairline-light">
-              <p className="text-sm text-ink whitespace-pre-wrap break-words leading-relaxed">
-                {turn.userPrompt}
-              </p>
-            </div>
+            <CollapsibleUserPrompt prompt={turn.userPrompt} />
             {turn.excludedFromContext && (
               <span className="text-[11px] text-muted-light px-1">Excluded from context</span>
             )}
@@ -763,6 +900,9 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                       });
                     }}
                   />
+                )}
+                {turn.status === 'done' && hasVisibleAnswer && (
+                  <CopyTurnMarkdownButton markdown={cleanResponse} />
                 )}
                 {turn.status === 'done' && (
                   <div className="flex md:hidden items-center gap-1.5 pt-1">
@@ -892,13 +1032,17 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       {/* Scrollable Open Reading Stream */}
       <div
         ref={scrollContainerRef}
+        data-elastic-scroll="true"
         onScroll={(e) => {
           const el = e.currentTarget;
           stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
         }}
         className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8"
       >
-        <div className="max-w-2xl mx-auto flex flex-col gap-6 sm:gap-8">
+        <div
+          data-chat-stream-inner="true"
+          className="max-w-3xl mx-auto flex flex-col gap-6 sm:gap-8"
+        >
           {/* If this is a child branch (e.g. branch-3 forked from branch-2), show Branched: branch-2 → branch-3 in parent's color */}
           {parentThread &&
             renderBranchLog(
@@ -946,7 +1090,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
       {/* AGY / Codex 2-Tier Bottom Prompt Composer with Top-Left Branch Tag */}
       <div className="px-4 sm:px-8 pb-6 pt-5 bg-surface shrink-0">
-        <div className="max-w-2xl mx-auto">
+        <div className="max-w-3xl mx-auto">
           <ChatComposer
             threadId={thread.id}
             placeholder="Ask anything"
