@@ -136,23 +136,6 @@ Switch between the 2D Canvas and a focused linear chat paired with a collapsible
   </tr>
 </table>
 
-### Interactive Agent Option Cards, Branch Forking & Collapsible Thinking
-
-When **Codex CLI**, **Claude Code**, or **Antigravity CLI** asks a design or confirmation question, GaziGUI surfaces a collapsible **`Thought for X seconds`** reasoning block, live tool **Work Steps**, and an interactive **Option Card**. Click any choice to continue on `main`, or click the **branch icon** beside multiple choices (`sqlite-wal`, `redis-pool`) to fork and explore each answer in its own context-isolated branch simultaneously.
-
-<table>
-  <tr>
-    <td width="50%">
-      <img src="docs/images/options-light.png" alt="Interactive Option Cards & Branch Forking — Light Theme" width="100%" />
-      <p align="center"><sub><b>Light Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
-    </td>
-    <td width="50%">
-      <img src="docs/images/options-dark.png" alt="Interactive Option Cards & Branch Forking — Dark Theme" width="100%" />
-      <p align="center"><sub><b>Dark Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
-    </td>
-  </tr>
-</table>
-
 ### Multi-Server Agent Project Canvas
 
 Bundle coding agents across `This computer` and remote SSH servers (`gpu-cluster`, `prod-api`) onto one partitioned 2D Canvas. Vertical dashed dividers isolate each agent's workspace context, while **Cross-Agent Squash-Merge** bridges distilled conclusions from a remote agent branch directly into your local agent thread.
@@ -183,6 +166,23 @@ Toggle the right-hand **Explorer** drawer from the top-right toolbar button (sep
     <td width="50%">
       <img src="docs/images/explorer-dark.png" alt="Workspace File Explorer — Dark Theme" width="100%" />
       <p align="center"><sub><b>Dark Theme</b> — Remote SSH Workspace File Explorer & Inline Code Preview</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Interactive Agent Option Cards, Branch Forking & Collapsible Thinking
+
+When **Codex CLI**, **Claude Code**, or **Antigravity CLI** asks a design or confirmation question, GaziGUI surfaces a collapsible **`Thought for X seconds`** reasoning block, live tool **Work Steps**, and an interactive **Option Card**. Click any choice to continue on `main`, or click the **branch icon** beside multiple choices (`sqlite-wal`, `redis-pool`) to fork and explore each answer in its own context-isolated branch simultaneously.
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/images/options-light.png" alt="Interactive Option Cards & Branch Forking — Light Theme" width="100%" />
+      <p align="center"><sub><b>Light Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
+    </td>
+    <td width="50%">
+      <img src="docs/images/options-dark.png" alt="Interactive Option Cards & Branch Forking — Dark Theme" width="100%" />
+      <p align="center"><sub><b>Dark Theme</b> — Collapsible Thinking, Option Cards & Multi-Option Branch Forking</sub></p>
     </td>
   </tr>
 </table>
