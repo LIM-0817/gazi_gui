@@ -99,29 +99,49 @@ function renderFileIcon(fileName: string) {
   return <File className="w-4 h-4 text-muted shrink-0" />;
 }
 
-export const WorkspaceFileExplorer: React.FC = () => {
-  const isOpen = useAppStore((s) => s.isFileExplorerOpen);
+export interface WorkspaceFileExplorerProps {
+  workspaceIdOverride?: string | null;
+  threadIdOverride?: string | null;
+  isOpenOverride?: boolean;
+  onCloseOverride?: () => void;
+}
+
+export const WorkspaceFileExplorer: React.FC<WorkspaceFileExplorerProps> = ({
+  workspaceIdOverride = null,
+  threadIdOverride = null,
+  isOpenOverride,
+  onCloseOverride,
+}) => {
+  const storeIsOpen = useAppStore((s) => s.isFileExplorerOpen);
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
   const workspaces = useAppStore((s) => s.workspaces);
-  const threads = useAppStore((s) => s.threads);
-  const turns = useAppStore((s) => s.turns);
+  const useSplitStore = Boolean(workspaceIdOverride && workspaceIdOverride !== activeWorkspaceId);
+  const effectiveWorkspaceId = workspaceIdOverride ?? activeWorkspaceId;
+  const effectiveThreadId = threadIdOverride !== null ? threadIdOverride : activeThreadId;
+  const threads = useAppStore((s) => (useSplitStore ? s.splitThreads : s.threads));
+  const turns = useAppStore((s) => (useSplitStore ? s.splitTurns : s.turns));
   const settings = useAppStore((s) => s.settings);
   const toggleFileExplorer = useAppStore((s) => s.toggleFileExplorer);
   const updateWorkspaceWorkingDir = useAppStore((s) => s.updateWorkspaceWorkingDir);
 
+  const isOpen = isOpenOverride !== undefined ? isOpenOverride : storeIsOpen;
+  const handleToggle = onCloseOverride
+    ? () => onCloseOverride()
+    : toggleFileExplorer;
+
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
 
   const activeWs = useMemo(
-    () => workspaces.find((w) => w.id === activeWorkspaceId),
-    [workspaces, activeWorkspaceId]
+    () => workspaces.find((w) => w.id === effectiveWorkspaceId),
+    [workspaces, effectiveWorkspaceId]
   );
 
   const targetThread = useMemo(
-    () => activeThreadId
-      ? threads.find(t => t.id === activeThreadId)
+    () => effectiveThreadId
+      ? threads.find(t => t.id === effectiveThreadId)
       : threads.find(t => t.parentThreadId === null),
-    [threads, activeThreadId]
+    [threads, effectiveThreadId]
   );
 
   const threadTarget = useMemo(
@@ -132,15 +152,15 @@ export const WorkspaceFileExplorer: React.FC = () => {
   const sshHost = threadTarget.sshHost;
   const workingDir = threadTarget.workingDir || (sshHost ? '~' : '');
 
-  if (!isOpen || !activeWorkspaceId || targetThread?.workspaceId !== activeWorkspaceId) return null;
+  if (!isOpen || !effectiveWorkspaceId || targetThread?.workspaceId !== effectiveWorkspaceId) return null;
   return (
     <FileTree
-      key={JSON.stringify([activeWorkspaceId, targetThread.id, sshHost, workingDir])}
+      key={JSON.stringify([effectiveWorkspaceId, targetThread.id, sshHost, workingDir])}
       sshHost={sshHost}
       workingDir={workingDir}
       isDesktopApp={isDesktopApp}
-      toggleFileExplorer={toggleFileExplorer}
-      updateFolder={path => updateWorkspaceWorkingDir(activeWorkspaceId, path, targetThread.id)}
+      toggleFileExplorer={handleToggle}
+      updateFolder={path => updateWorkspaceWorkingDir(effectiveWorkspaceId, path, targetThread.id)}
     />
   );
 };

@@ -43,6 +43,7 @@ export interface StreamOptions {
     resumeSessionId?: string;
     forkSessionId?: string;
     pendingMergedBlocks?: string[];
+    ephemeral?: boolean;
     onSessionId?: (sessionId: string) => void;
   };
   signal: AbortSignal;
@@ -333,7 +334,28 @@ function buildCliPromptFromMessages(
   const chat = messages.filter(m => m.role !== 'system');
   const last = chat.at(-1);
   if (last?.role !== 'user' || !last.content.trim()) throw new Error('Missing user request.');
-  const context = hasNativeSessionContext ? pendingMergedBlocks ?? [] : chat.slice(0, -1);
+  const rawHistory = chat.slice(0, -1);
+  const normalizedHistory: ChatMessagePayload[] = [];
+  for (let i = 0; i < rawHistory.length; i += 1) {
+    const cur = rawHistory[i];
+    const next = rawHistory[i + 1];
+    if (
+      cur.role === 'user' &&
+      (cur.content === '[Compacted conversation summary]' ||
+        cur.content === '[Merged branch conclusion]') &&
+      next?.role === 'assistant' &&
+      next.content.trim()
+    ) {
+      normalizedHistory.push({
+        role: 'assistant',
+        content: `${cur.content}\n\n${next.content}`,
+      });
+      i += 1;
+      continue;
+    }
+    normalizedHistory.push(cur);
+  }
+  const context = hasNativeSessionContext ? pendingMergedBlocks ?? [] : normalizedHistory;
   if (!context.length) return last.content;
   // Preserve the current-request delimiter understood by the session importer.
   // Encode untrusted historical data so embedded role headings cannot end it.
@@ -387,7 +409,8 @@ async function streamCLI(opts: StreamOptions): Promise<void> {
         modelId: modelId || 'default',
         effort: opts.effort || settings.reasoningEffort || 'default',
         prompt,
-        enableOptionCards: true,
+        enableOptionCards: !cliSession?.ephemeral,
+        ephemeral: Boolean(cliSession?.ephemeral),
         cwd: cliSession ? cliSession.cwd : settings.cliWorkingDir.trim() || undefined,
         sshHost: cliSession?.sshHost,
         resumeSessionId: cliSession?.resumeSessionId,

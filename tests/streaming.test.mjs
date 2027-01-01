@@ -93,3 +93,22 @@ test('incomplete streams and cancelled requests are not successful turns', async
     settings:{...settings,openaiApiKey:'',openaiBaseUrl:'http://localhost:11434/v1'}}),/before completion/);
   await assert.rejects(streamLLMResponse({...options,provider:'codex-cli',signal:AbortSignal.abort()}),{name:'AbortError'});
 });
+
+test('CLI compacted summary embeds real summary text without bare placeholder user message and forwards ephemeral flag', async () => {
+  sent = null;
+  await streamLLMResponse({
+    ...options,
+    provider: 'codex-cli',
+    messages: [
+      { role: 'user', content: '[Compacted conversation summary]' },
+      { role: 'assistant', content: '- Goal: fix auth\n- Modified: auth.ts' },
+      { role: 'user', content: 'continue from the summary' },
+    ],
+    cliSession: { cwd: '/project', ephemeral: true },
+  });
+  assert.equal(sent.ephemeral, true);
+  assert.equal(sent.enableOptionCards, false);
+  assert.ok(!sent.prompt.includes('{"role":"user","content":"[Compacted conversation summary]"}'));
+  assert.ok(sent.prompt.includes('[Compacted conversation summary]\\n\\n- Goal: fix auth'));
+  assert.ok(sent.prompt.endsWith('continue from the summary'));
+});

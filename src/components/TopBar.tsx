@@ -23,6 +23,7 @@ function formatMegabytes(bytes?: number): string {
 export const TopBar: React.FC = () => {
   const viewMode = useAppStore((s) => s.viewMode);
   const activeThreadId = useAppStore((s) => s.activeThreadId);
+  const splitThreadId = useAppStore((s) => s.splitThreadId);
   const threads = useAppStore((s) => s.threads);
   const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
   const isGitGraphOpen = useAppStore((s) => s.isGitGraphOpen);
@@ -73,6 +74,8 @@ export const TopBar: React.FC = () => {
 
   const canGoBack = navIndex > 0;
   const canGoForward = navIndex >= 0 && navIndex < navHistoryLength - 1;
+
+  const isSplitViewActive = viewMode === 'focus' && Boolean(splitThreadId);
 
   const isMacElectron =
     typeof window !== 'undefined' &&
@@ -269,76 +272,80 @@ export const TopBar: React.FC = () => {
           </div>
         )}
 
-        {viewMode === 'focus' && (
-          <button
-            type="button"
-            onClick={() => toggleGitGraph()}
-            title={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
-            aria-label={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
-            className={`p-1.5 rounded-pill border transition-colors ${
-              isGitGraphOpen
-                ? 'bg-sage-surface border-sage-hairline text-ink'
-                : 'bg-surface border-transparent text-muted hover:text-ink hover:bg-sage-surface'
-            }`}
-          >
-            <GitBranch className="w-4 h-4" />
-          </button>
+        {!isSplitViewActive && (
+          <>
+            {viewMode === 'focus' && (
+              <button
+                type="button"
+                onClick={() => toggleGitGraph()}
+                title={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
+                aria-label={isGitGraphOpen ? 'Collapse graph' : 'Expand graph'}
+                className={`p-1.5 rounded-pill border transition-colors ${
+                  isGitGraphOpen
+                    ? 'bg-sage-surface border-sage-hairline text-ink'
+                    : 'bg-surface border-transparent text-muted hover:text-ink hover:bg-sage-surface'
+                }`}
+              >
+                <GitBranch className="w-4 h-4" />
+              </button>
+            )}
+
+            <nav
+              aria-label="Switch view"
+              className="flex items-center gap-0.5 p-0.5 rounded-pill bg-sage-surface border border-sage-hairline"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('canvas')}
+                title="Canvas"
+                aria-label="Canvas view"
+                className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors ${
+                  viewMode === 'canvas'
+                    ? 'bg-accent text-on-accent shadow-2xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                <Workflow className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={threads.length === 0}
+                onClick={() => {
+                  if (!activeThreadId && threads[0]) {
+                    useAppStore.getState().enterThreadFocus(threads[0].id);
+                  } else {
+                    setViewMode('focus');
+                  }
+                }}
+                title="Chat"
+                aria-label="Chat view"
+                className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors disabled:opacity-40 ${
+                  viewMode === 'focus'
+                    ? 'bg-accent text-on-accent shadow-2xs'
+                    : 'text-muted hover:text-ink'
+                }`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+              </button>
+            </nav>
+
+            <div className="w-px h-4 bg-sage-hairline mx-0.5" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => toggleFileExplorer()}
+              title={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
+              aria-label={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
+              className={`p-1.5 rounded-pill border transition-colors ${
+                isFileExplorerOpen
+                  ? 'bg-sage-surface border-sage-hairline text-ink'
+                  : 'bg-surface border-transparent text-ink-secondary hover:text-ink hover:bg-sage-surface'
+              }`}
+            >
+              <FolderTree className="w-4 h-4" />
+            </button>
+          </>
         )}
-
-        <nav
-          aria-label="Switch view"
-          className="flex items-center gap-0.5 p-0.5 rounded-pill bg-sage-surface border border-sage-hairline"
-        >
-          <button
-            type="button"
-            onClick={() => setViewMode('canvas')}
-            title="Canvas"
-            aria-label="Canvas view"
-            className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors ${
-              viewMode === 'canvas'
-                ? 'bg-accent text-on-accent shadow-2xs'
-                : 'text-muted hover:text-ink'
-            }`}
-          >
-            <Workflow className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={threads.length === 0}
-            onClick={() => {
-              if (!activeThreadId && threads[0]) {
-                useAppStore.getState().enterThreadFocus(threads[0].id);
-              } else {
-                setViewMode('focus');
-              }
-            }}
-            title="Chat"
-            aria-label="Chat view"
-            className={`px-2.5 py-1 rounded-md flex items-center justify-center transition-colors disabled:opacity-40 ${
-              viewMode === 'focus'
-                ? 'bg-accent text-on-accent shadow-2xs'
-                : 'text-muted hover:text-ink'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5" />
-          </button>
-        </nav>
-
-        <div className="w-px h-4 bg-sage-hairline mx-0.5" aria-hidden="true" />
-
-        <button
-          type="button"
-          onClick={() => toggleFileExplorer()}
-          title={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
-          aria-label={isFileExplorerOpen ? 'Collapse workspace files' : 'Expand workspace files'}
-          className={`p-1.5 rounded-pill border transition-colors ${
-            isFileExplorerOpen
-              ? 'bg-sage-surface border-sage-hairline text-ink'
-              : 'bg-surface border-transparent text-ink-secondary hover:text-ink hover:bg-sage-surface'
-          }`}
-        >
-          <FolderTree className="w-4 h-4" />
-        </button>
       </div>
       </div>
     </header>

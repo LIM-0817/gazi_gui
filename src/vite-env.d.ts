@@ -81,6 +81,7 @@ export interface LocalCLIStreamRequest {
   effort?: string;
   prompt: string;
   enableOptionCards?: boolean;
+  ephemeral?: boolean;
   cwd?: string;
   sshHost?: string;
   resumeSessionId?: string;

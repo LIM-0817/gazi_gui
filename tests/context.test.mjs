@@ -148,3 +148,33 @@ test('compact turn supersedes compacted turns and merges while preserving pre-co
     ['a', 'm']
   );
 });
+
+test('detached cross-agent merge remains valid after source agent removal', () => {
+  const detachedMerge = {
+    ...a,
+    id: 'm_detached',
+    kind: 'merge',
+    index: 1,
+    sourceTurnIds: [],
+    mergedFromThreadId: undefined,
+    mergedFromTurnId: undefined,
+    mergedFromBranchName: 'main',
+    mergedFromAgentLabel: 'Codex CLI · removed',
+    assistantResponse: 'Standalone preserved conclusion from removed agent',
+    attachments: undefined,
+  };
+  const afterDetached = {
+    ...a,
+    id: 'after_detached',
+    index: 2,
+    userPrompt: 'continue using preserved conclusion',
+    assistantResponse: 'continued answer',
+    sourceTurnIds: ['a', 'm_detached'],
+    attachments: undefined,
+  };
+  const report = ctx(root, [a, detachedMerge, afterDetached]);
+  assert.deepEqual(
+    report.effectiveTurns.map((t) => t.turn.id),
+    ['a', 'm_detached', 'after_detached']
+  );
+});

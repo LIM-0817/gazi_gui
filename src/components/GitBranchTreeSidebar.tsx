@@ -31,12 +31,26 @@ const PAD_X = 16;
 
 interface GitBranchTreeSidebarProps {
   currentThreadId: string;
+  workspaceIdOverride?: string | null;
+  isSplitGraph?: boolean;
+  headerLabel?: string;
+  compactWidth?: boolean;
+  onCloseGraphOverride?: () => void;
 }
 
-export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ currentThreadId }) => {
-  const threads = useAppStore((s) => s.threads);
-  const turns = useAppStore((s) => s.turns);
-  const focusedTurnId = useAppStore((s) => s.focusedTurnId);
+export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({
+  currentThreadId,
+  workspaceIdOverride = null,
+  isSplitGraph = false,
+  headerLabel,
+  compactWidth = false,
+  onCloseGraphOverride,
+}) => {
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const useSplitStore = Boolean(workspaceIdOverride && workspaceIdOverride !== activeWorkspaceId);
+  const threads = useAppStore((s) => (useSplitStore ? s.splitThreads : s.threads));
+  const turns = useAppStore((s) => (useSplitStore ? s.splitTurns : s.turns));
+  const focusedTurnId = useAppStore((s) => (isSplitGraph ? null : s.focusedTurnId));
   const splitThreadId = useAppStore((s) => s.splitThreadId);
 
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
@@ -63,13 +77,18 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   const { treeThreads, branchIdentityMap, hasOtherAgentZones } = useMemo(() => {
     const { orderedThreads, identityMap } = computeWorkspaceBranchIdentities(threads);
     const currentZoneRootId = getRootAncestorId(currentThreadId, threads);
-    const sameZone = orderedThreads.filter(
+    // Always keep each Graph strictly scoped to its own agent zone so Squad split panes have two distinct graphs
+    const visibleZoneThreads = orderedThreads.filter(
       (t) => getRootAncestorId(t.id, threads) === currentZoneRootId
     );
     const otherZones = orderedThreads.some(
       (t) => t.parentThreadId === null && t.id !== currentZoneRootId
     );
-    return { treeThreads: sameZone, branchIdentityMap: identityMap, hasOtherAgentZones: otherZones };
+    return {
+      treeThreads: visibleZoneThreads,
+      branchIdentityMap: identityMap,
+      hasOtherAgentZones: otherZones,
+    };
   }, [threads, currentThreadId]);
 
   const activeContextTurnIds = useMemo(() => {
@@ -240,29 +259,40 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
   const svgWidth = Math.max(44, PAD_X * 2 + (laneCount - 1) * LANE_W);
   const svgHeight = Math.max(ROW_H, rows.length * ROW_H);
 
+  const closeGraph = () => {
+    if (onCloseGraphOverride) {
+      onCloseGraphOverride();
+    } else {
+      toggleGitGraph(false);
+    }
+  };
+
   const closeGraphOnMobile = () => {
     if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      toggleGitGraph(false);
+      closeGraph();
     }
   };
 
   return (
     <>
       <div
-        onClick={() => toggleGitGraph(false)}
+        onClick={closeGraph}
         aria-hidden="true"
         className="fixed inset-0 z-30 bg-black/35 backdrop-blur-2xs md:hidden"
       />
-      <aside className="fixed inset-y-0 left-0 z-40 w-72 max-w-[84vw] shadow-2xl md:static md:inset-auto md:z-auto md:w-64 md:shadow-none shrink-0 h-full bg-surface border-r border-sage-hairline flex flex-col select-none">
+      <aside className={`fixed inset-y-0 left-0 z-40 w-72 max-w-[84vw] shadow-2xl md:static md:inset-auto md:z-auto ${compactWidth ? 'md:w-48' : onCloseGraphOverride ? 'md:w-52' : 'md:w-64'} md:shadow-none shrink-0 h-full bg-surface border-r border-sage-hairline flex flex-col select-none`}>
       {/* Minimal Header & Branch Chips */}
-      <div className="px-4 py-3 border-b border-sage-hairline-light flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-ink-secondary tracking-tight">
-            Graph
+      <div className="px-3.5 py-3 border-b border-sage-hairline-light flex flex-col gap-2.5">
+        <div className="flex items-center justify-between gap-1.5">
+          <span
+            title={headerLabel || 'Graph'}
+            className="text-xs font-semibold text-ink-secondary tracking-tight truncate"
+          >
+            {headerLabel || 'Graph'}
           </span>
           <button
             type="button"
-            onClick={() => toggleGitGraph(false)}
+            onClick={closeGraph}
             title="Collapse graph"
             aria-label="Collapse graph"
             className="p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-colors"
@@ -483,7 +513,11 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({ curr
               <div
                 key={row.id}
                 onClick={() => {
-                  setActiveThreadId(row.threadId, row.isDraft ? null : row.id);
+                  if (isSplitGraph) {
+                    setSplitThreadId(row.threadId);
+                  } else {
+                    setActiveThreadId(row.threadId, row.isDraft ? null : row.id);
+                  }
                   closeGraphOnMobile();
                 }}
                 onContextMenu={(e) => {

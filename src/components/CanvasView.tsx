@@ -6,6 +6,7 @@ import {
   Panel,
   Position,
   ReactFlow,
+  ReactFlowProvider,
   type Edge,
   type EdgeTypes,
   type Node,
@@ -15,6 +16,7 @@ import {
 } from '@xyflow/react';
 import {
   ArrowRight,
+  Columns2,
   Eye,
   EyeOff,
   GitBranch,
@@ -99,17 +101,38 @@ interface TimelineCommitItem {
   createdAt: number;
 }
 
-export const CanvasView: React.FC = () => {
+export interface CanvasViewProps {
+  workspaceIdOverride?: string | null;
+  onOpenThreadOverride?: (threadId: string, turnId: string | null) => void;
+}
+
+const CanvasViewInner: React.FC<CanvasViewProps> = ({
+  workspaceIdOverride = null,
+  onOpenThreadOverride,
+}) => {
   const workspaces = useAppStore((s) => s.workspaces);
-  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
-  const threads = useAppStore((s) => s.threads);
-  const turns = useAppStore((s) => s.turns);
+  const storeActiveWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const useSplitStore = Boolean(workspaceIdOverride && workspaceIdOverride !== storeActiveWorkspaceId);
+  const activeWorkspaceId = workspaceIdOverride ?? storeActiveWorkspaceId;
+  const threads = useAppStore((s) => (useSplitStore ? s.splitThreads : s.threads));
+  const turns = useAppStore((s) => (useSplitStore ? s.splitTurns : s.turns));
   const settings = useAppStore((s) => s.settings);
-  const activeThreadId = useAppStore((s) => s.activeThreadId);
-  const focusedTurnId = useAppStore((s) => s.focusedTurnId);
+  const activeThreadId = useAppStore((s) => (useSplitStore ? s.splitThreadId : s.activeThreadId));
+  const focusedTurnId = useAppStore((s) => (useSplitStore ? null : s.focusedTurnId));
   const canvasFocusZoneRequest = useAppStore((s) => s.canvasFocusZoneRequest);
 
-  const enterThreadFocus = useAppStore((s) => s.enterThreadFocus);
+  const storeEnterThreadFocus = useAppStore((s) => s.enterThreadFocus);
+  const enterThreadFocus = useCallback(
+    (threadId: string, turnId: string | null = null) => {
+      if (onOpenThreadOverride) {
+        onOpenThreadOverride(threadId, turnId);
+      } else {
+        storeEnterThreadFocus(threadId, turnId);
+      }
+    },
+    [onOpenThreadOverride, storeEnterThreadFocus]
+  );
+  const openInSplitView = useAppStore((s) => s.openInSplitView);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
   const compactThread = useAppStore((s) => s.compactThread);
@@ -122,9 +145,10 @@ export const CanvasView: React.FC = () => {
   const toggleThreadCollapsed = useAppStore((s) => s.toggleThreadCollapsed);
   const setAllBranchesCollapsed = useAppStore((s) => s.setAllBranchesCollapsed);
   const requestDeleteThreadSubtree = useAppStore((s) => s.requestDeleteThreadSubtree);
+  const requestRemoveSquadAgent = useAppStore((s) => s.requestRemoveSquadAgent);
 
   const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
-  const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
+  const [inspectedCompactTurnId, setInspectedCompactTurnId] = useState<string | null>(null);
   const [rfInstance, setRfInstance] = useState<ReactFlowInstance | null>(null);
   const [compactTipForeverDismissed, setCompactTipForeverDismissed] = useState<boolean>(() => {
     try {
@@ -146,6 +170,11 @@ export const CanvasView: React.FC = () => {
     x: number;
     y: number;
     threadId: string;
+  } | null>(null);
+  const [zoneHeaderMenu, setZoneHeaderMenu] = useState<{
+    x: number;
+    y: number;
+    rootThreadId: string;
   } | null>(null);
   const [paneMenu, setPaneMenu] = useState<{ x: number; y: number } | null>(null);
 
@@ -277,7 +306,6 @@ export const CanvasView: React.FC = () => {
           turn.kind === 'compact' &&
           turn.status === 'done' &&
           !turn.excludedFromContext &&
-          !expandedCompactIds[turn.id] &&
           Array.isArray(turn.compactedTurnIds)
         ) {
           for (const cid of turn.compactedTurnIds) {
@@ -391,7 +419,7 @@ export const CanvasView: React.FC = () => {
               : turn.userPrompt,
             isMergeCommit: isMerge,
             isCompactCommit: isCompact,
-            isCompactExpanded: Boolean(expandedCompactIds[turn.id]),
+            isCompactExpanded: inspectedCompactTurnId === turn.id,
             mergedFromThreadId: turn.mergedFromThreadId,
             isDraft: false,
             isStreaming: turn.status === 'streaming',
@@ -674,7 +702,7 @@ export const CanvasView: React.FC = () => {
     isMultiAgentCanvas,
     branchIdentityMap,
     turnsByThread,
-    expandedCompactIds,
+    inspectedCompactTurnId,
   ]);
 
   // 4) Active branch lineage highlight (within its agent zone)
@@ -728,22 +756,97 @@ export const CanvasView: React.FC = () => {
   );
 
   const handleToggleCompactExpand = useCallback((turnId: string) => {
-    setExpandedCompactIds((prev) => ({
-      ...prev,
-      [turnId]: !prev[turnId],
-    }));
+    setInspectedCompactTurnId((prev) => (prev === turnId ? null : turnId));
   }, []);
+
+  useEffect(() => {
+    setInspectedCompactTurnId(null);
+  }, [activeWorkspaceId]);
+
+  useEffect(() => {
+    if (!inspectedCompactTurnId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setInspectedCompactTurnId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectedCompactTurnId]);
+
+  const inspectedCompactData = useMemo(() => {
+    if (!inspectedCompactTurnId) return null;
+    const compactTurn = turns.find(
+      (t) => t.id === inspectedCompactTurnId && t.kind === 'compact'
+    );
+    if (!compactTurn) return null;
+
+    const threadTurns = turnsByThread.get(compactTurn.threadId) ?? [];
+    const compactedSet = new Set(compactTurn.compactedTurnIds ?? []);
+    const items: Array<{ turn: Turn; label: string; text: string }> = [];
+    let qCounter = 0;
+    for (const t of threadTurns) {
+      const isMerge = t.kind === 'merge';
+      const isCompact = t.kind === 'compact';
+      if (!isMerge && !isCompact) qCounter += 1;
+      if (!compactedSet.has(t.id)) continue;
+      const fromLabel = t.mergedFromBranchName || t.mergedFromTitle || 'branch';
+      items.push({
+        turn: t,
+        label: isMerge ? 'merge' : isCompact ? 'compact' : `Q${qCounter}`,
+        text: isMerge
+          ? `Merged from ${fromLabel}${
+              t.mergedFromAgentLabel ? ` (${t.mergedFromAgentLabel})` : ''
+            }`
+          : isCompact
+          ? `Compacted · ${t.compactedCount ?? t.compactedTurnIds?.length ?? 0} turns`
+          : t.userPrompt,
+      });
+    }
+
+    const branchIdent = branchIdentityMap.get(compactTurn.threadId);
+    const compactedCount = compactTurn.compactedCount ?? items.length;
+    const mergeCount = compactTurn.compactedMergeCount ?? 0;
+    const countParts = [`${compactedCount} ${compactedCount === 1 ? 'turn' : 'turns'}`];
+    if (mergeCount > 0) {
+      countParts.push(`${mergeCount} ${mergeCount === 1 ? 'merge' : 'merges'}`);
+    }
+
+    return {
+      compactTurn,
+      items,
+      branchName: branchIdent?.name ?? 'main',
+      branchColor: branchIdent?.color ?? LANE_COLORS[0],
+      headerSummary: `Compacted · ${countParts.join(' · ')}`,
+    };
+  }, [inspectedCompactTurnId, turns, turnsByThread, branchIdentityMap]);
 
   const handleContextMenuOpen = useCallback(
     (e: React.MouseEvent, threadId: string, turnId: string | null) => {
       setPaneMenu(null);
       setBranchTagMenu(null);
+      setZoneHeaderMenu(null);
       setActiveThreadId(threadId, turnId);
       setContextMenu({
         x: e.clientX,
         y: e.clientY,
         threadId,
         turnId,
+      });
+    },
+    [setActiveThreadId]
+  );
+
+  const handleZoneHeaderContextMenuOpen = useCallback(
+    (e: React.MouseEvent, rootThreadId: string) => {
+      setPaneMenu(null);
+      setBranchTagMenu(null);
+      setContextMenu(null);
+      setActiveThreadId(rootThreadId, null);
+      setZoneHeaderMenu({
+        x: e.clientX,
+        y: e.clientY,
+        rootThreadId,
       });
     },
     [setActiveThreadId]
@@ -815,6 +918,7 @@ export const CanvasView: React.FC = () => {
         isActiveZone: activeZoneRootId === hdr.zoneRoot.id,
         onSelectZone: (rid) => handleSelectCommit(rid, null),
         onEnterZoneFocus: (rid) => handleEnterCommitFocus(rid, null),
+        onContextMenuOpen: handleZoneHeaderContextMenuOpen,
       };
       list.push({
         id: `zone_hdr_${hdr.zoneRoot.id}`,
@@ -824,8 +928,9 @@ export const CanvasView: React.FC = () => {
         height: ZONE_HEADER_H,
         measured: { width: hdr.width, height: ZONE_HEADER_H },
         handles: EMPTY_HANDLES,
-        selectable: false,
+        selectable: true,
         draggable: false,
+        style: { pointerEvents: 'all' },
         zIndex: 15,
         data: hdrData,
       });
@@ -918,6 +1023,7 @@ export const CanvasView: React.FC = () => {
     handleToggleCollapse,
     handleToggleCompactExpand,
     handleContextMenuOpen,
+    handleZoneHeaderContextMenuOpen,
     handleBranchContextMenuOpen,
     handleHoverEnter,
     handleHoverLeave,
@@ -1208,15 +1314,26 @@ export const CanvasView: React.FC = () => {
             handleEnterCommitFocus(d.rootThreadId, null);
           }
         }}
+        onNodeContextMenu={(e, node) => {
+          if (node.type === 'agentZoneHeader') {
+            e.preventDefault();
+            e.stopPropagation();
+            const d = node.data as AgentZoneHeaderNodeData;
+            handleZoneHeaderContextMenuOpen(e, d.rootThreadId);
+          }
+        }}
         onPaneClick={() => {
           setContextMenu(null);
           setBranchTagMenu(null);
+          setZoneHeaderMenu(null);
           setPaneMenu(null);
+          setInspectedCompactTurnId(null);
         }}
         onPaneContextMenu={(e) => {
           e.preventDefault();
           setContextMenu(null);
           setBranchTagMenu(null);
+          setZoneHeaderMenu(null);
           setPaneMenu({ x: e.clientX, y: e.clientY });
         }}
         fitView
@@ -1304,6 +1421,114 @@ export const CanvasView: React.FC = () => {
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
 
+      {/* Floating Compacted History Inspector Panel (keeps Canvas tree compact) */}
+      {inspectedCompactData && (
+        <aside
+          data-compact-floating-panel="true"
+          onClick={(e) => e.stopPropagation()}
+          className="absolute top-4 right-4 z-30 w-[348px] max-w-[calc(100%-32px)] max-h-[calc(100%-32px)] flex flex-col rounded-2xl border border-sage-hairline bg-surface/95 backdrop-blur-md shadow-[0_14px_38px_-12px_rgba(0,0,0,0.3)] overflow-hidden"
+        >
+          <div className="px-3.5 py-2.5 border-b border-sage-hairline bg-sage-subtle/80 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Minimize2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span className="text-xs font-semibold text-ink truncate">
+                {inspectedCompactData.headerSummary}
+              </span>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-surface border border-sage-hairline font-branch text-[11px] text-ink-secondary shrink-0">
+                <span
+                  style={{ backgroundColor: inspectedCompactData.branchColor }}
+                  className="w-1.5 h-1.5 rounded-full"
+                />
+                <span>{inspectedCompactData.branchName}</span>
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInspectedCompactTurnId(null)}
+              title="Close"
+              aria-label="Close compacted turns panel"
+              className="p-1 rounded-full text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="flex-1 overflow-y-auto divide-y divide-sage-hairline/60">
+            {inspectedCompactData.items.length === 0 ? (
+              <div className="px-4 py-6 text-xs text-muted text-center">
+                No compacted turns recorded
+              </div>
+            ) : (
+              inspectedCompactData.items.map((item) => (
+                <div
+                  key={item.turn.id}
+                  className="group flex items-start gap-2 px-3.5 py-2.5 hover:bg-sage-subtle/80 transition-colors"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectedCompactTurnId(null);
+                      enterThreadFocus(inspectedCompactData.compactTurn.threadId, item.turn.id);
+                    }}
+                    className="flex-1 min-w-0 text-left flex items-start gap-2 cursor-pointer"
+                  >
+                    <span
+                      className={`mt-0.5 px-1.5 py-0.5 rounded font-mono text-[10.5px] font-semibold shrink-0 ${
+                        item.turn.kind === 'merge'
+                          ? 'bg-purple-500/10 text-purple-600 dark:text-purple-400'
+                          : item.turn.kind === 'compact'
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : 'bg-sage-surface text-muted'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                    <span className="text-xs text-ink leading-snug line-clamp-2 break-words">
+                      {item.text}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    title="Branch from here"
+                    aria-label={`Branch from ${item.label}`}
+                    onClick={() => {
+                      setInspectedCompactTurnId(null);
+                      void branchFromTurnAndAsk({
+                        parentThreadId: inspectedCompactData.compactTurn.threadId,
+                        forkFromTurnId: item.turn.id,
+                        prompt: '',
+                        openMode: 'focus',
+                      });
+                    }}
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded-md text-muted hover:text-ink hover:bg-sage-surface transition-all cursor-pointer shrink-0 mt-0.5"
+                  >
+                    <GitBranch className="w-3.5 h-3.5 text-leaf-green" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="px-3.5 py-2 border-t border-sage-hairline bg-sage-subtle/60 flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[11px] text-muted">Click any turn to open in Chat</span>
+            <button
+              type="button"
+              onClick={() => {
+                setInspectedCompactTurnId(null);
+                enterThreadFocus(
+                  inspectedCompactData.compactTurn.threadId,
+                  inspectedCompactData.compactTurn.id
+                );
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-sage-hairline bg-surface hover:bg-sage-surface text-[11px] font-medium text-ink transition-colors cursor-pointer"
+            >
+              <span>Open summary</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        </aside>
+      )}
+
       {/* Bottom Floating Composer when selected branch on Canvas has 0 turns */}
       {showEmptyBranchComposer && selectedCanvasThread && (
         <div className="absolute bottom-7 left-1/2 -translate-x-1/2 z-20 w-full max-w-xl px-4">
@@ -1340,6 +1565,16 @@ export const CanvasView: React.FC = () => {
               label: 'Open',
               icon: <ArrowRight className="w-4 h-4 text-muted" />,
               onClick: () => handleEnterCommitFocus(menuThread.id, contextMenu.turnId),
+            },
+            {
+              id: 'open-split',
+              label: 'Open in split view',
+              icon: <Columns2 className="w-4 h-4 text-muted" />,
+              onClick: () => {
+                if (activeWorkspaceId) {
+                  void openInSplitView(activeWorkspaceId, menuThread.id);
+                }
+              },
             },
             {
               id: 'branch',
@@ -1445,6 +1680,45 @@ export const CanvasView: React.FC = () => {
         />
       )}
 
+      {/* Agent Zone Header Right-Click Menu */}
+      {zoneHeaderMenu && (
+        <ContextMenu
+          x={zoneHeaderMenu.x}
+          y={zoneHeaderMenu.y}
+          onClose={() => setZoneHeaderMenu(null)}
+          items={[
+            {
+              id: 'open-agent-zone',
+              label: 'Open agent',
+              icon: <ArrowRight className="w-4 h-4 text-muted" />,
+              onClick: () => handleEnterCommitFocus(zoneHeaderMenu.rootThreadId, null),
+            },
+            {
+              id: 'open-agent-zone-split',
+              label: 'Open in split view',
+              icon: <Columns2 className="w-4 h-4 text-muted" />,
+              onClick: () => {
+                if (activeWorkspaceId) {
+                  void openInSplitView(activeWorkspaceId, zoneHeaderMenu.rootThreadId);
+                }
+              },
+            },
+            {
+              id: 'remove-agent-zone',
+              label: isMultiAgentCanvas ? 'Remove agent' : 'Delete squad',
+              danger: true,
+              dividerBefore: true,
+              icon: <Trash2 className="w-4 h-4 text-danger" />,
+              onClick: () => {
+                if (activeWorkspaceId) {
+                  void requestRemoveSquadAgent(activeWorkspaceId, zoneHeaderMenu.rootThreadId);
+                }
+              },
+            },
+          ]}
+        />
+      )}
+
       {/* Branch Name Right-Click Menu */}
       {branchTagMenu && (
         <ContextMenu
@@ -1490,16 +1764,30 @@ export const CanvasView: React.FC = () => {
               icon: <Maximize2 className="w-4 h-4 text-muted" />,
               onClick: () => void setAllBranchesCollapsed({ collapsed: false }),
             },
-            {
-              id: 'new-conversation',
-              label: 'New Chat',
-              dividerBefore: true,
-              icon: <Plus className="w-4 h-4 text-ink" />,
-              onClick: () => openNewChatModal(null),
-            },
+            (activeWs?.kind === 'squad' || isMultiAgentCanvas) && activeWorkspaceId
+              ? {
+                  id: 'add-agent-to-squad',
+                  label: 'Add agent',
+                  dividerBefore: true,
+                  icon: <Plus className="w-4 h-4 text-ink" />,
+                  onClick: () => openAddAgentToSquadModal(activeWorkspaceId),
+                }
+              : {
+                  id: 'new-conversation',
+                  label: 'New Chat',
+                  dividerBefore: true,
+                  icon: <Plus className="w-4 h-4 text-ink" />,
+                  onClick: () => openNewChatModal(null),
+                },
           ]}
         />
       )}
     </div>
   );
 };
+
+export const CanvasView: React.FC<CanvasViewProps> = (props) => (
+  <ReactFlowProvider>
+    <CanvasViewInner {...props} />
+  </ReactFlowProvider>
+);

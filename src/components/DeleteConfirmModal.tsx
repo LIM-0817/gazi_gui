@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HardDrive, Loader2, Trash2, X } from 'lucide-react';
+import { GitMerge, HardDrive, Loader2, Trash2, X } from 'lucide-react';
 import { useAppStore } from '../store/useAppStore';
 import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
@@ -34,11 +34,18 @@ export const DeleteConfirmModal: React.FC = () => {
 
   if (!target) return null;
 
+  const isSquadAgent = target.kind === 'squad-agent';
+  const detachedMergeCount =
+    target.kind === 'squad-agent' || target.kind === 'thread'
+      ? target.detachedMergeCount ?? 0
+      : 0;
   const noun =
     target.kind === 'project'
       ? 'Project'
       : target.kind === 'thread'
       ? 'Branch'
+      : isSquadAgent
+      ? 'Agent'
       : 'Chat';
 
   const handleConfirm = async () => {
@@ -64,7 +71,7 @@ export const DeleteConfirmModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <Trash2 className="w-4 h-4 text-danger shrink-0" />
             <h2 className="text-sm font-semibold text-ink">
-              Delete {noun} from GaziGUI
+              {isSquadAgent ? 'Remove Agent from Squad' : `Delete ${noun} from GaziGUI`}
             </h2>
           </div>
           <button
@@ -79,9 +86,26 @@ export const DeleteConfirmModal: React.FC = () => {
 
         <div className="p-5 space-y-4 bg-surface">
           <p className="text-xs text-ink leading-relaxed">
-            Remove <span className="font-semibold">&ldquo;{target.title}&rdquo;</span> from
-            GaziGUI?
+            Remove <span className="font-semibold">&ldquo;{target.title}&rdquo;</span> from{' '}
+            {isSquadAgent ? 'this Squad' : 'GaziGUI'}?
           </p>
+
+          {detachedMergeCount > 0 && (
+            <div className="p-3.5 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/30 flex items-start gap-2.5">
+              <GitMerge className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs leading-relaxed">
+                <div className="font-semibold text-ink">
+                  {detachedMergeCount}{' '}
+                  {detachedMergeCount === 1 ? 'merged conclusion' : 'merged conclusions'} preserved
+                </div>
+                <p className="text-ink-secondary">
+                  Summaries already merged into other {isSquadAgent ? 'agents' : 'branches'} will
+                  remain intact as standalone notes, and their conversation context will stay
+                  unaffected.
+                </p>
+              </div>
+            </div>
+          )}
 
           <div className="p-3.5 rounded-xl bg-sage-subtle border border-sage-hairline flex items-start gap-2.5">
             <HardDrive className="w-4 h-4 text-ink-secondary shrink-0 mt-0.5" />
@@ -121,7 +145,7 @@ export const DeleteConfirmModal: React.FC = () => {
               ) : (
                 <Trash2 className="w-3.5 h-3.5" />
               )}
-              <span>Delete from GaziGUI</span>
+              <span>{isSquadAgent ? 'Remove Agent' : 'Delete from GaziGUI'}</span>
             </button>
           </div>
         </div>

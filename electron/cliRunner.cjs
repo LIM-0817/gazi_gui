@@ -835,7 +835,7 @@ function attachOptionCardsNote(rawPrompt, enabled) {
 // Keep prompts out of argv and the SSH command, including attached source files.
 // Sending a single turn on stdin also prevents leading '-' from becoming flags.
 function buildCliCommand(opts) {
-  const { provider, modelId, effort, prompt, enableOptionCards, resumeSessionId, forkSessionId } = opts;
+  const { provider, modelId, effort, prompt, enableOptionCards, resumeSessionId, forkSessionId, ephemeral } = opts;
   if (!validProvider(provider)) throw new Error('Unsupported CLI provider.');
   if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 16 * 1024 * 1024) {
     throw new Error('Missing or oversized agent prompt.');
@@ -869,6 +869,7 @@ function buildCliCommand(opts) {
   }
   if (provider === 'claude-cli') {
     const parts = ['claude', '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages'];
+    if (ephemeral && !sessionId) parts.push('--no-session-persistence');
     if (model) parts.push('--model', model.replace(/^claude-(sonnet|opus|haiku|fable)$/i, '$1'));
     if (useEffort) parts.push('--effort', useEffort);
     if (sessionId) parts.push('--resume', sessionId);
@@ -880,6 +881,7 @@ function buildCliCommand(opts) {
   if (review) parts.push('review');
   else if (sessionId) parts.push(forkSessionId ? 'fork' : 'resume');
   parts.push('--json', '--skip-git-repo-check');
+  if (ephemeral && !sessionId && !review) parts.push('--ephemeral');
   if (model) parts.push('-m', model);
   if (useEffort) parts.push('--effort', useEffort);
   if (sessionId) parts.push(sessionId);
@@ -2513,7 +2515,7 @@ function unwrapGaziPromptText(rawText) {
     text = text.slice(currentReqIdx + '\n[Current User Request]\n'.length).trim();
   } else if (text.startsWith('[Isolated Branch Context') || text.startsWith('[Merged Conclusions')) {
     const altMatch = text.match(/\[Current User Request\]\s*([\s\S]*)$/i);
-    if (altMatch) text = altMatch[1].trim();
+    text = altMatch ? altMatch[1].trim() : '';
   }
   if (text.startsWith('[Attached Context]')) {
     const attachIdx = text.lastIndexOf('\n[User Request]\n');
@@ -3254,8 +3256,7 @@ def unwrap_prompt(raw):
         t = t[idx + len("\\n[Current User Request]\\n"):].strip()
     elif t.startswith("[Isolated Branch Context") or t.startswith("[Merged Conclusions"):
         m2 = re.search(r"\\[Current User Request\\]\\s*([\\s\\S]*)$", t, re.I)
-        if m2:
-            t = m2.group(1).strip()
+        t = m2.group(1).strip() if m2 else ""
     if t.startswith("[Attached Context]"):
         aidx = t.rfind("\\n[User Request]\\n")
         if aidx != -1:

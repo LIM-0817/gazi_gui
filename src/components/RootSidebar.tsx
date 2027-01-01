@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
   ChevronRight,
+  Columns2,
   Folder,
   FolderOpen,
   FolderOutput,
@@ -79,9 +80,11 @@ export const RootSidebar: React.FC = () => {
   const toggleSpaceCollapsed = useAppStore((s) => s.toggleSpaceCollapsed);
   const selectWorkspace = useAppStore((s) => s.selectWorkspace);
   const selectProjectAgentZone = useAppStore((s) => s.selectProjectAgentZone);
+  const openInSplitView = useAppStore((s) => s.openInSplitView);
   const renameWorkspace = useAppStore((s) => s.renameWorkspace);
   const updateWorkspaceWorkingDir = useAppStore((s) => s.updateWorkspaceWorkingDir);
   const requestDeleteWorkspace = useAppStore((s) => s.requestDeleteWorkspace);
+  const requestRemoveSquadAgent = useAppStore((s) => s.requestRemoveSquadAgent);
   const detectLocalCLIs = useAppStore((s) => s.detectLocalCLIs);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
@@ -203,6 +206,13 @@ export const RootSidebar: React.FC = () => {
     x: number;
     y: number;
     project: Project;
+  } | null>(null);
+  const [agentMenu, setAgentMenu] = useState<{
+    x: number;
+    y: number;
+    workspace: Workspace;
+    rootThreadId: string;
+    rootCount: number;
   } | null>(null);
 
   const activeZoneRootId = useMemo(() => {
@@ -534,6 +544,7 @@ export const RootSidebar: React.FC = () => {
             e.stopPropagation();
             setSpaceMenu(null);
             setProjectMenu(null);
+            setAgentMenu(null);
             setProjectAddPopover(null);
             setChatMenu({
               x: e.clientX,
@@ -653,10 +664,33 @@ export const RootSidebar: React.FC = () => {
                 <button
                   key={agent.rootThreadId}
                   type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    e.stopPropagation();
+                    e.dataTransfer.setData('application/x-gazi-workspace-id', ws.id);
+                    e.dataTransfer.setData('application/x-gazi-thread-id', agent.rootThreadId);
+                    e.dataTransfer.setData('text/plain', ws.id);
+                    e.dataTransfer.effectAllowed = 'move';
+                  }}
                   data-sub-agent-row="true"
                   onClick={() => {
                     void selectProjectAgentZone(ws.id, agent.rootThreadId);
                     closeDrawerOnMobile();
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setChatMenu(null);
+                    setSpaceMenu(null);
+                    setProjectMenu(null);
+                    setProjectAddPopover(null);
+                    setAgentMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      workspace: ws,
+                      rootThreadId: agent.rootThreadId,
+                      rootCount: rootAgents.length,
+                    });
                   }}
                   title={
                     agent.sshHost
@@ -1276,6 +1310,15 @@ export const RootSidebar: React.FC = () => {
             onClose={() => setChatMenu(null)}
             items={[
               {
+                id: 'open-in-split',
+                label: 'Open in split view',
+                icon: <Columns2 className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  void openInSplitView(chatMenu.workspace.id);
+                  closeDrawerOnMobile();
+                },
+              },
+              {
                 id: 'add-agent-to-squad',
                 label: 'Add agent',
                 icon: <Plus className="w-3.5 h-3.5 text-ink" />,
@@ -1320,6 +1363,48 @@ export const RootSidebar: React.FC = () => {
                 icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
                 onClick: () => {
                   requestDeleteWorkspace(chatMenu.workspace.id);
+                },
+              },
+            ]}
+          />
+        )}
+
+        {agentMenu && (
+          <ContextMenu
+            x={agentMenu.x}
+            y={agentMenu.y}
+            onClose={() => setAgentMenu(null)}
+            items={[
+              {
+                id: 'open-agent',
+                label: 'Open agent',
+                icon: <FolderOpen className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  void selectProjectAgentZone(agentMenu.workspace.id, agentMenu.rootThreadId);
+                  closeDrawerOnMobile();
+                },
+              },
+              {
+                id: 'open-agent-split',
+                label: 'Open in split view',
+                icon: <Columns2 className="w-3.5 h-3.5 text-muted" />,
+                onClick: () => {
+                  void openInSplitView(agentMenu.workspace.id, agentMenu.rootThreadId);
+                  closeDrawerOnMobile();
+                },
+              },
+              {
+                id: 'remove-agent',
+                label: agentMenu.rootCount > 1 ? 'Remove agent' : 'Delete squad',
+                danger: true,
+                dividerBefore: true,
+                icon: <Trash2 className="w-3.5 h-3.5 text-danger" />,
+                onClick: () => {
+                  if (agentMenu.rootCount > 1) {
+                    void requestRemoveSquadAgent(agentMenu.workspace.id, agentMenu.rootThreadId);
+                  } else {
+                    requestDeleteWorkspace(agentMenu.workspace.id);
+                  }
                 },
               },
             ]}

@@ -420,7 +420,14 @@ export interface NavSnapshot {
 
 export type DeleteConfirmTarget =
   | { kind: 'workspace'; workspaceId: string; title: string }
-  | { kind: 'thread'; threadId: string; title: string }
+  | { kind: 'thread'; threadId: string; title: string; detachedMergeCount?: number }
+  | {
+      kind: 'squad-agent';
+      workspaceId: string;
+      rootThreadId: string;
+      title: string;
+      detachedMergeCount: number;
+    }
   | { kind: 'project'; projectId: string; title: string };
 
 function pushNavSnapshot(
@@ -550,6 +557,9 @@ interface AppState {
   activeThreadId: string | null;
   focusedTurnId: string | null;
   splitThreadId: string | null;
+  splitWorkspaceId: string | null;
+  splitThreads: ThreadNode[];
+  splitTurns: Turn[];
   hoveredThreadId: string | null;
 
   navHistory: NavSnapshot[];
@@ -634,6 +644,8 @@ interface AppState {
   deleteWorkspace: (workspaceId: string) => Promise<void>;
   requestDeleteWorkspace: (workspaceId: string) => void;
   requestDeleteThreadSubtree: (threadId: string) => void;
+  requestRemoveSquadAgent: (workspaceId: string, rootThreadId: string) => Promise<void>;
+  removeSquadAgent: (workspaceId: string, rootThreadId: string) => Promise<void>;
   requestDeleteProject: (projectId: string) => void;
   closeDeleteConfirm: () => void;
   confirmPendingDelete: () => Promise<void>;
@@ -689,6 +701,9 @@ interface AppState {
   enterThreadFocus: (threadId: string, turnId?: string | null) => void;
   setActiveThreadId: (threadId: string | null, turnId?: string | null) => void;
   setSplitThreadId: (threadId: string | null) => void;
+  openInSplitView: (workspaceId: string, threadId?: string | null) => Promise<void>;
+  closeSplitView: () => void;
+  promoteSplitToPrimary: () => Promise<void>;
   setHoveredThreadId: (threadId: string | null) => void;
   setMergeModalThreadId: (threadId: string | null, targetThreadId?: string | null) => void;
   setRenameBranchModalThreadId: (threadId: string | null) => void;
@@ -784,6 +799,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeThreadId: null,
   focusedTurnId: null,
   splitThreadId: null,
+  splitWorkspaceId: null,
+  splitThreads: [],
+  splitTurns: [],
   hoveredThreadId: null,
   navHistory: [],
   navIndex: -1,
@@ -997,6 +1015,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else {
         // 마이그레이션: 기존 워크스페이스 안에 여러 독립 Root 스레드가 있었다면 각각 별도 좌측 Root 대화 항목으로 분리
         await migrateMultiRootWorkspaces();
+        await seedDefaultSquadExampleIfMissing();
       }
 
       workspaces = await db.workspaces.orderBy('updatedAt').reverse().toArray();
@@ -1737,17 +1756,126 @@ export const useAppStore = create<AppState>((set, get) => ({
         : {}),
     })),
   setSplitThreadId: (threadId) =>
+    set((state) => {
+      if (threadId === null) {
+        return {
+          splitThreadId: null,
+          splitWorkspaceId: null,
+          splitThreads: [],
+          splitTurns: [],
+          workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+            workspaceId: state.activeWorkspaceId,
+            threads: state.threads,
+            viewMode: state.viewMode,
+            activeThreadId: state.activeThreadId,
+            focusedTurnId: state.focusedTurnId,
+            splitThreadId: null,
+          }),
+        };
+      }
+      const isInSplitWs =
+        Boolean(state.splitWorkspaceId && state.splitWorkspaceId !== state.activeWorkspaceId) &&
+        state.splitThreads.some((t) => t.id === threadId);
+      return {
+        splitThreadId: threadId,
+        ...(isInSplitWs ? {} : { splitWorkspaceId: null, splitThreads: [], splitTurns: [] }),
+        workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
+          workspaceId: state.activeWorkspaceId,
+          threads: state.threads,
+          viewMode: state.viewMode,
+          activeThreadId: state.activeThreadId,
+          focusedTurnId: state.focusedTurnId,
+          splitThreadId: isInSplitWs ? state.splitThreadId : threadId,
+        }),
+      };
+    }),
+
+  openInSplitView: async (workspaceId, threadId = null) => {
+    const state = get();
+    if (!state.activeWorkspaceId) {
+      await get().selectWorkspace(workspaceId);
+      return;
+    }
+
+    // Same workspace / same Squad: open another agent or branch side-by-side sharing the Graph
+    if (workspaceId === state.activeWorkspaceId) {
+      const currentActive = state.activeThreadId ?? state.threads[0]?.id ?? null;
+      let targetThreadId =
+        threadId && state.threads.some((t) => t.id === threadId) ? threadId : null;
+      if (!targetThreadId || targetThreadId === currentActive) {
+        targetThreadId =
+          state.threads.find((t) => t.parentThreadId === null && t.id !== currentActive)?.id ??
+          state.threads.find((t) => t.id !== currentActive)?.id ??
+          null;
+      }
+      if (!targetThreadId || targetThreadId === currentActive) {
+        set({ viewMode: 'focus' });
+        return;
+      }
+      set((prev) => ({
+        viewMode: 'focus',
+        splitWorkspaceId: null,
+        splitThreads: [],
+        splitTurns: [],
+        splitThreadId: targetThreadId,
+        workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+          workspaceId: prev.activeWorkspaceId,
+          threads: prev.threads,
+          viewMode: 'focus',
+          activeThreadId: prev.activeThreadId,
+          focusedTurnId: prev.focusedTurnId,
+          splitThreadId: targetThreadId,
+        }),
+      }));
+      return;
+    }
+
+    // Independent second chat/workspace: load its threads & turns so both panes show Graph + Chat
+    const { threads: loadedThreads, turns: loadedTurns } = await loadWorkspace(workspaceId);
+    const targetThreadId =
+      (threadId && loadedThreads.some((t) => t.id === threadId) ? threadId : null) ??
+      loadedThreads.find((t) => t.parentThreadId === null)?.id ??
+      loadedThreads[0]?.id ??
+      null;
+    if (!targetThreadId) return;
+
+    set({
+      viewMode: 'focus',
+      splitWorkspaceId: workspaceId,
+      splitThreads: loadedThreads,
+      splitTurns: loadedTurns,
+      splitThreadId: targetThreadId,
+    });
+  },
+
+  closeSplitView: () =>
     set((state) => ({
-      splitThreadId: threadId,
+      splitThreadId: null,
+      splitWorkspaceId: null,
+      splitThreads: [],
+      splitTurns: [],
       workspaceViewStates: recordWorkspaceViewState(state.workspaceViewStates, {
         workspaceId: state.activeWorkspaceId,
         threads: state.threads,
         viewMode: state.viewMode,
         activeThreadId: state.activeThreadId,
         focusedTurnId: state.focusedTurnId,
-        splitThreadId: threadId,
+        splitThreadId: null,
       }),
     })),
+
+  promoteSplitToPrimary: async () => {
+    const state = get();
+    const { splitWorkspaceId, splitThreadId, activeWorkspaceId } = state;
+    if (!splitThreadId) return;
+    if (splitWorkspaceId && splitWorkspaceId !== activeWorkspaceId) {
+      set({ splitWorkspaceId: null, splitThreads: [], splitTurns: [], splitThreadId: null });
+      await get().selectWorkspace(splitWorkspaceId);
+      set({ activeThreadId: splitThreadId, viewMode: 'focus' });
+    } else {
+      set({ activeThreadId: splitThreadId, splitThreadId: null, viewMode: 'focus' });
+    }
+  },
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
   setMergeModalThreadId: (threadId, targetThreadId = null) =>
     set({
@@ -2608,19 +2736,216 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!target) return;
     if (target.parentThreadId === null) {
       const rootCount = get().threads.filter((t) => t.parentThreadId === null).length;
-      if (rootCount > 1) return;
+      if (rootCount > 1) {
+        void get().requestRemoveSquadAgent(target.workspaceId, target.id);
+        return;
+      }
       get().requestDeleteWorkspace(target.workspaceId);
       return;
     }
-    const { identityMap } = computeWorkspaceBranchIdentities(get().threads);
+    const allThreads = get().threads;
+    const toDelete = new Set<string>([threadId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const t of allThreads) {
+        if (t.parentThreadId && toDelete.has(t.parentThreadId) && !toDelete.has(t.id)) {
+          toDelete.add(t.id);
+          added = true;
+        }
+      }
+    }
+    const allTurns = get().turns;
+    const deletedTurnIds = new Set(allTurns.filter((t) => toDelete.has(t.threadId)).map((t) => t.id));
+    const detachedMergeCount = allTurns.filter(
+      (t) =>
+        t.kind === 'merge' &&
+        !toDelete.has(t.threadId) &&
+        ((t.mergedFromThreadId && toDelete.has(t.mergedFromThreadId)) ||
+          Boolean(t.sourceTurnIds?.some((id) => deletedTurnIds.has(id))))
+    ).length;
+
+    const { identityMap } = computeWorkspaceBranchIdentities(allThreads);
     const branchLabel = identityMap.get(threadId)?.name ?? target.title;
     set({
       deleteConfirmTarget: {
         kind: 'thread',
         threadId: target.id,
         title: branchLabel,
+        detachedMergeCount,
       },
     });
+  },
+
+  requestRemoveSquadAgent: async (workspaceId, rootThreadId) => {
+    const state = get();
+    const ws = state.workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return;
+
+    const isActive = state.activeWorkspaceId === workspaceId;
+    const wsThreads = isActive
+      ? state.threads
+      : await db.threads.where('workspaceId').equals(workspaceId).toArray();
+    const wsTurns = isActive
+      ? state.turns
+      : await db.turns.where('workspaceId').equals(workspaceId).toArray();
+
+    const target = wsThreads.find((t) => t.id === rootThreadId && t.parentThreadId === null);
+    if (!target) return;
+
+    const rootCount = wsThreads.filter((t) => t.parentThreadId === null).length;
+    if (rootCount <= 1) {
+      get().requestDeleteWorkspace(workspaceId);
+      return;
+    }
+
+    const toDelete = new Set<string>([rootThreadId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const t of wsThreads) {
+        if (t.parentThreadId && toDelete.has(t.parentThreadId) && !toDelete.has(t.id)) {
+          toDelete.add(t.id);
+          added = true;
+        }
+      }
+    }
+
+    const deletedTurnIds = new Set(wsTurns.filter((t) => toDelete.has(t.threadId)).map((t) => t.id));
+    const detachedMergeCount = wsTurns.filter(
+      (t) =>
+        t.kind === 'merge' &&
+        !toDelete.has(t.threadId) &&
+        ((t.mergedFromThreadId && toDelete.has(t.mergedFromThreadId)) ||
+          Boolean(t.sourceTurnIds?.some((id) => deletedTurnIds.has(id))))
+    ).length;
+
+    const resolved = resolveThreadTarget(target, ws, wsTurns, state.settings);
+    const agentLabel = PROVIDER_MODELS[resolved.provider]?.label ?? resolved.provider;
+    const hostLabel = resolved.sshHost || 'This computer';
+    const title = `${agentLabel} @ ${hostLabel}`;
+
+    set({
+      deleteConfirmTarget: {
+        kind: 'squad-agent',
+        workspaceId,
+        rootThreadId,
+        title,
+        detachedMergeCount,
+      },
+    });
+  },
+
+  removeSquadAgent: async (workspaceId, rootThreadId) => {
+    const wsThreads = await db.threads.where('workspaceId').equals(workspaceId).toArray();
+    const target = wsThreads.find((t) => t.id === rootThreadId && t.parentThreadId === null);
+    if (!target) return;
+
+    const rootCount = wsThreads.filter((t) => t.parentThreadId === null).length;
+    if (rootCount <= 1) {
+      await get().deleteWorkspace(workspaceId);
+      return;
+    }
+
+    const toDelete = new Set<string>([rootThreadId]);
+    let added = true;
+    while (added) {
+      added = false;
+      for (const t of wsThreads) {
+        if (t.parentThreadId && toDelete.has(t.parentThreadId) && !toDelete.has(t.id)) {
+          toDelete.add(t.id);
+          added = true;
+        }
+      }
+    }
+
+    const wsTurns = await db.turns.where('workspaceId').equals(workspaceId).toArray();
+    const deletedTurnIds = new Set(wsTurns.filter((t) => toDelete.has(t.threadId)).map((t) => t.id));
+
+    // Preserve any merged conclusions already delivered to surviving agents as standalone snapshots
+    const detachedPatches = new Map<
+      string,
+      {
+        sourceTurnIds: string[];
+        mergedFromThreadId: undefined;
+        mergedFromTurnId: undefined;
+        mergedFromAgentLabel: string;
+      }
+    >();
+    for (const turn of wsTurns) {
+      if (turn.kind !== 'merge' || toDelete.has(turn.threadId)) continue;
+      const referencesDeleted =
+        (turn.mergedFromThreadId && toDelete.has(turn.mergedFromThreadId)) ||
+        Boolean(turn.sourceTurnIds?.some((id) => deletedTurnIds.has(id)));
+      if (!referencesDeleted) continue;
+
+      const nextSourceTurnIds = (turn.sourceTurnIds ?? []).filter((id) => !deletedTurnIds.has(id));
+      const baseLabel = turn.mergedFromAgentLabel?.trim() || '';
+      const nextAgentLabel = baseLabel
+        ? baseLabel.endsWith('· removed')
+          ? baseLabel
+          : `${baseLabel} · removed`
+        : 'removed';
+
+      detachedPatches.set(turn.id, {
+        sourceTurnIds: nextSourceTurnIds,
+        mergedFromThreadId: undefined,
+        mergedFromTurnId: undefined,
+        mergedFromAgentLabel: nextAgentLabel,
+      });
+    }
+
+    const deleteIds = Array.from(toDelete);
+    stopMatchingRuns((run) => toDelete.has(run.threadId));
+
+    await db.transaction('rw', db.threads, db.turns, async () => {
+      for (const [turnId, patch] of detachedPatches.entries()) {
+        await db.turns.update(turnId, patch);
+      }
+      for (const id of deleteIds) {
+        await db.turns.where('threadId').equals(id).delete();
+        await db.threads.delete(id);
+      }
+    });
+
+    if (get().activeWorkspaceId === workspaceId) {
+      set((prev) => {
+        const remainingThreads = prev.threads.filter((t) => !toDelete.has(t.id));
+        const remainingTurns = prev.turns
+          .filter((t) => !toDelete.has(t.threadId))
+          .map((t) => {
+            const patch = detachedPatches.get(t.id);
+            return patch ? { ...t, ...patch } : t;
+          });
+        const nextActive =
+          prev.activeThreadId && toDelete.has(prev.activeThreadId)
+            ? remainingThreads.find((t) => t.parentThreadId === null)?.id ??
+              remainingThreads[0]?.id ??
+              null
+            : prev.activeThreadId;
+        const nextSplit =
+          prev.splitThreadId && toDelete.has(prev.splitThreadId) ? null : prev.splitThreadId;
+        const nextFocused =
+          prev.focusedTurnId && deletedTurnIds.has(prev.focusedTurnId) ? null : prev.focusedTurnId;
+        return {
+          threads: remainingThreads,
+          turns: remainingTurns,
+          activeThreadId: nextActive,
+          focusedTurnId: nextFocused,
+          splitThreadId: nextSplit,
+          workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+            workspaceId: prev.activeWorkspaceId,
+            threads: remainingThreads,
+            viewMode: prev.viewMode,
+            activeThreadId: nextActive,
+            focusedTurnId: nextFocused,
+            splitThreadId: nextSplit,
+          }),
+        };
+      });
+    }
+
+    void get().refreshWorkspaceMeta();
   },
 
   requestDeleteProject: (projectId) => {
@@ -2645,6 +2970,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       await get().deleteWorkspace(pending.workspaceId);
     } else if (pending.kind === 'thread') {
       await get().deleteThreadSubtree(pending.threadId);
+    } else if (pending.kind === 'squad-agent') {
+      await get().removeSquadAgent(pending.workspaceId, pending.rootThreadId);
     } else if (pending.kind === 'project') {
       await get().deleteProject(pending.projectId);
     }
@@ -2895,10 +3222,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     openMode = 'split',
   }) => {
     const state = get();
-    const wsId = state.activeWorkspaceId;
+    const inSplit =
+      !state.threads.some((t) => t.id === parentThreadId) &&
+      state.splitThreads.some((t) => t.id === parentThreadId);
+    const wsId = inSplit ? state.splitWorkspaceId : state.activeWorkspaceId;
+    const poolThreads = inSplit ? state.splitThreads : state.threads;
+    const poolTurns = inSplit ? state.splitTurns : state.turns;
     if (!wsId) throw new Error('No active session.');
 
-    const parentThread = state.threads.find((t) => t.id === parentThreadId);
+    const parentThread = poolThreads.find((t) => t.id === parentThreadId);
     const report = state.buildContextReport(parentThreadId);
     if (!parentThread || !report) return '';
     const fork = report.ownTurns.find(t => t.id === forkFromTurnId);
@@ -2906,7 +3238,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (forkFromTurnId !== null && !fork) return '';
     if (prefix !== undefined && !fork?.assistantResponse.startsWith(prefix)) return '';
     if (anchorSnippet && !fork) return '';
-    const siblings = state.threads.filter((t) => t.parentThreadId === parentThreadId);
+    const siblings = poolThreads.filter((t) => t.parentThreadId === parentThreadId);
     const now = Date.now();
 
     const basePos = parentThread?.position ?? { x: 310, y: 56 };
@@ -2916,7 +3248,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
 
     const wsForFork = state.workspaces.find((w) => w.id === wsId);
-    const parentTarget = resolveThreadTarget(parentThread, wsForFork, state.turns, state.settings);
+    const parentTarget = resolveThreadTarget(parentThread, wsForFork, poolTurns, state.settings);
 
     const newThread: ThreadNode = {
       id: uid('th'),
@@ -2926,7 +3258,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       forkFromTurnId,
       forkSnapshot: prefix,
       anchorSnippet: anchorSnippet?.trim() || undefined,
-      colorAccent: ACCENTS[(state.threads.length + 1) % ACCENTS.length],
+      colorAccent: ACCENTS[(poolThreads.length + 1) % ACCENTS.length],
       position: initialPos,
       hasManualPosition: false,
       sshHost: parentTarget.sshHost,
@@ -2957,7 +3289,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return '';
     }
 
-    const nextThreads = [...state.threads, newThread];
+    const nextThreads = [...poolThreads, newThread];
     const layoutMap = computeAutoLayout(nextThreads, 'TB', true);
     const positionedThreads = nextThreads.map((t) => {
       const p = layoutMap.get(t.id);
@@ -2968,8 +3300,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       positionedThreads.map((t) => db.threads.update(t.id, { position: t.position }))
     );
 
-    if (get().activeWorkspaceId !== wsId || !get().buildContextReport(parentThreadId)) return newThread.id;
+    const curAfter = get();
+    const isActiveTarget = curAfter.activeWorkspaceId === wsId;
+    const isSplitTarget = curAfter.splitWorkspaceId === wsId && curAfter.splitWorkspaceId !== curAfter.activeWorkspaceId;
+    if ((!isActiveTarget && !isSplitTarget) || !curAfter.buildContextReport(parentThreadId)) return newThread.id;
+
     set((prev) => {
+      if (isSplitTarget && prev.splitWorkspaceId === wsId) {
+        const updatedSplitThreads = [
+          ...prev.splitThreads.map((t) => {
+            const position = layoutMap.get(t.id);
+            return position && !t.hasManualPosition ? { ...t, position } : t;
+          }),
+          positionedThreads[positionedThreads.length - 1],
+        ];
+        return {
+          splitThreads: updatedSplitThreads,
+          ...(openMode === 'focus' || openMode === 'split' ? { splitThreadId: newThread.id } : {}),
+        };
+      }
       const updatedThreads = [
         ...prev.threads.map((t) => {
           const position = layoutMap.get(t.id);
@@ -3049,10 +3398,15 @@ export const useAppStore = create<AppState>((set, get) => ({
       `Analyze attached context (${attachments!.map((a) => a.name).join(', ')})`;
 
     const state = get();
-    const thread = state.threads.find((t) => t.id === threadId);
+    const inSplit =
+      !state.threads.some((t) => t.id === threadId) &&
+      state.splitThreads.some((t) => t.id === threadId);
+    const poolThreads = inSplit ? state.splitThreads : state.threads;
+    const poolTurns = inSplit ? state.splitTurns : state.turns;
+    const thread = poolThreads.find((t) => t.id === threadId);
     if (!thread) return;
 
-    const threadTurns = state.turns
+    const threadTurns = poolTurns
       .filter((t) => t.threadId === threadId)
       .sort((a, b) => a.index - b.index);
 
@@ -3060,12 +3414,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!report || report.ownTurns.length !== threadTurns.length) return contextChanged();
     const settings = get().settings;
     const wsObj = state.workspaces.find((w) => w.id === thread.workspaceId);
-    const threadTarget = resolveThreadTarget(thread, wsObj, state.turns, settings);
+    const threadTarget = resolveThreadTarget(thread, wsObj, poolTurns, settings);
     const provider = threadTarget.provider;
     const modelId = threadTarget.modelId;
 
     const isMultiAgentProjectWs = Boolean(
-      wsObj?.projectId && state.threads.filter((t) => t.parentThreadId === null).length > 1
+      wsObj?.projectId && poolThreads.filter((t) => t.parentThreadId === null).length > 1
     );
 
     // 첫 질문이면 스레드(및 단일 에이전트 대화인 경우 좌측 대화 제목) 자동 요약 업데이트 대상 판별
@@ -3156,9 +3510,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         : {}),
     });
 
-    set((prev) => prev.activeWorkspaceId !== thread.workspaceId ? {} : ({
-      turns: [...prev.turns, newTurn],
-      threads: prev.threads.map((t) =>
+    set((prev) => {
+      const isActiveWs = prev.activeWorkspaceId === thread.workspaceId;
+      const isSplitWs = prev.splitWorkspaceId === thread.workspaceId;
+      if (!isActiveWs && !isSplitWs) return {};
+      const patchThread = (t: ThreadNode) =>
         t.id === threadId
           ? {
               ...t,
@@ -3166,36 +3522,43 @@ export const useAppStore = create<AppState>((set, get) => ({
               agentProvider: provider,
               agentModelId: modelId,
               agentEffort: activeEffort,
-              ...(isCLIProvider(provider) ? {cliSessions: inactiveSessions(t)} : {}),
+              ...(isCLIProvider(provider) ? { cliSessions: inactiveSessions(t) } : {}),
             }
-          : t
-      ),
-      workspaces: prev.workspaces
-        .map((w) =>
-          w.id === thread.workspaceId
-            ? {
-                ...w,
-                updatedAt: now,
-                ...(!isMultiAgentProjectWs
-                  ? {
-                      defaultProvider: provider,
-                      defaultModelId: modelId,
-                      defaultEffort: activeEffort,
-                    }
-                  : {}),
-              }
-            : w
-        )
-        .sort((a, b) => b.updatedAt - a.updatedAt),
-    }));
+          : t;
+      return {
+        ...(isActiveWs
+          ? { turns: [...prev.turns, newTurn], threads: prev.threads.map(patchThread) }
+          : {}),
+        ...(isSplitWs
+          ? { splitTurns: [...prev.splitTurns, newTurn], splitThreads: prev.splitThreads.map(patchThread) }
+          : {}),
+        workspaces: prev.workspaces
+          .map((w) =>
+            w.id === thread.workspaceId
+              ? {
+                  ...w,
+                  updatedAt: now,
+                  ...(!isMultiAgentProjectWs
+                    ? {
+                        defaultProvider: provider,
+                        defaultModelId: modelId,
+                        defaultEffort: activeEffort,
+                      }
+                    : {}),
+                }
+              : w
+          )
+          .sort((a, b) => b.updatedAt - a.updatedAt),
+      };
+    });
     void get().refreshWorkspaceMeta();
 
     const controller = new AbortController();
     const runWsId = thread.workspaceId;
-    const zoneRootId = getRootAncestorId(threadId, state.threads);
+    const zoneRootId = getRootAncestorId(threadId, poolThreads);
     const knownWsRootIds = Array.from(
       new Set([
-        ...state.threads
+        ...poolThreads
           .filter((t) => t.workspaceId === runWsId && t.parentThreadId === null)
           .map((t) => t.id),
         ...(state.workspaceMeta[runWsId]?.rootAgents?.map((a) => a.rootThreadId) ?? []),
@@ -3251,6 +3614,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       onUpdate: (displayed) => {
         set((prev) => ({
           turns: prev.turns.map((t) =>
+            t.id === newTurn.id ? { ...t, assistantResponse: displayed } : t
+          ),
+          splitTurns: prev.splitTurns.map((t) =>
             t.id === newTurn.id ? { ...t, assistantResponse: displayed } : t
           ),
         }));
@@ -3440,13 +3806,13 @@ export const useAppStore = create<AppState>((set, get) => ({
           assistantResponse: finalAnswerText,
           optionQuestions: finalOptions,
         }).questions.length > 0;
-      set((prev) => ({
-        turns: prev.turns.map((t) =>
+      set((prev) => {
+        const patchDone = (t: Turn) =>
           t.id === newTurn.id
             ? {
                 ...t,
                 assistantResponse: finalAnswerText,
-                status: 'done',
+                status: 'done' as const,
                 ...(finalThinkingText ? { thinkingText: finalThinkingText } : {}),
                 ...(finalThinkingText && finalizedThinkingDurationMs
                   ? { thinkingDurationMs: finalizedThinkingDurationMs }
@@ -3454,12 +3820,16 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ...(finalSteps ? { workSteps: finalSteps } : {}),
                 ...(finalOptions ? { optionQuestions: finalOptions } : {}),
               }
-            : t
-        ),
-        threads: isCLIProvider(provider)
-          ? prev.threads.map(t => t.id === threadId ? {...t, cliSessions: nextCliSessions} : t)
-          : prev.threads,
-      }));
+            : t;
+        const patchThread = (t: ThreadNode) =>
+          t.id === threadId ? { ...t, cliSessions: nextCliSessions } : t;
+        return {
+          turns: prev.turns.map(patchDone),
+          splitTurns: prev.splitTurns.map(patchDone),
+          threads: isCLIProvider(provider) ? prev.threads.map(patchThread) : prev.threads,
+          splitThreads: isCLIProvider(provider) ? prev.splitThreads.map(patchThread) : prev.splitThreads,
+        };
+      });
 
       // 메인 답변이 끝난 뒤 LLM 제목 요약 실행 (API 및 CLI 에이전트 모두 지원, 세션 오염 없음)
       if (shouldAutoSummarizeRoot && provider !== 'demo') {
@@ -3524,9 +3894,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       });
       set(prev => ({
         turns: prev.turns.map(t => t.id === newTurn.id ? {...t, ...failure} : t),
+        splitTurns: prev.splitTurns.map(t => t.id === newTurn.id ? {...t, ...failure} : t),
         threads: isCLIProvider(provider)
           ? prev.threads.map(t => t.id === threadId ? {...t, cliSessions: undefined} : t)
           : prev.threads,
+        splitThreads: isCLIProvider(provider)
+          ? prev.splitThreads.map(t => t.id === threadId ? {...t, cliSessions: undefined} : t)
+          : prev.splitThreads,
       }));
     } finally {
       activeRuns.delete(newTurn.id);
@@ -3674,18 +4048,73 @@ export const useAppStore = create<AppState>((set, get) => ({
       threadId,
     });
 
-    const messages: ChatMessagePayload[] = [];
-    for (const t of ownEffective) {
-      messages.push({ role: 'user', content: t.userPrompt });
-      messages.push({ role: 'assistant', content: t.assistantResponse });
+    // Budget the transcript so large branches (e.g. 40+ turns) never exceed CLI stdin/prompt truncation limits.
+    // Instructions go at the top of a single user message so they can never be clipped at the tail.
+    const MAX_COMPACT_TRANSCRIPT_CHARS = 44000;
+    const excerptText = (text: string, maxChars: number): string => {
+      const trimmed = text.trim();
+      if (trimmed.length <= maxChars) return trimmed;
+      const headLen = Math.max(80, Math.floor(maxChars * 0.62));
+      const tailLen = Math.max(60, maxChars - headLen - 28);
+      return `${trimmed.slice(0, headLen)}\n[omitted middle section]\n${trimmed.slice(-tailLen)}`;
+    };
+
+    const turnCount = ownEffective.length;
+    const basePerTurnBudget = Math.max(
+      360,
+      Math.floor(MAX_COMPACT_TRANSCRIPT_CHARS / Math.max(1, turnCount))
+    );
+    const historyBlocks: string[] = [];
+    let usedChars = 0;
+
+    for (let i = 0; i < turnCount; i += 1) {
+      const t = ownEffective[i];
+      const remainingTurns = turnCount - i;
+      const remainingBudget = Math.max(0, MAX_COMPACT_TRANSCRIPT_CHARS - usedChars);
+      if (remainingBudget < 160) break;
+
+      // Give recent turns and merged/compact checkpoints slightly more room
+      const isRecent = i >= turnCount - 6;
+      const isPriority = t.kind === 'merge' || t.kind === 'compact' || isRecent;
+      const targetBudget = Math.min(
+        remainingBudget,
+        Math.max(
+          260,
+          Math.floor((isPriority ? basePerTurnBudget * 1.25 : basePerTurnBudget * 0.85))
+        ),
+        Math.floor(remainingBudget / Math.max(1, remainingTurns)) + (isPriority ? 600 : 0)
+      );
+
+      let block = '';
+      if (t.kind === 'merge') {
+        const from = t.mergedFromBranchName || t.mergedFromTitle || 'branch';
+        block = `### [Merged conclusion from ${from}]\n${excerptText(t.assistantResponse, targetBudget)}`;
+      } else if (t.kind === 'compact') {
+        block = `### [Previous compacted summary]\n${excerptText(t.assistantResponse, targetBudget)}`;
+      } else {
+        const userMax = Math.min(900, Math.max(160, Math.floor(targetBudget * 0.35)));
+        const userText = excerptText(formatPromptForLLM(t.userPrompt, t.attachments), userMax);
+        const answerMax = Math.max(160, targetBudget - userText.length - 40);
+        const answerText = excerptText(t.assistantResponse, answerMax);
+        block = `### [Turn ${i + 1}]\nUser: ${userText}\nAssistant: ${answerText}`;
+      }
+
+      historyBlocks.push(block);
+      usedChars += block.length + 2;
     }
+
     const compactPrompt = [
-      'Compact all earlier conversation turns and merged branch conclusions above into a concise, self-contained summary checkpoint.',
-      'Preserve: (1) key goals and decisions, (2) modified files/functions and technical details, (3) merged conclusions from other branches/agents, and (4) any open tasks or next steps.',
+      `Compact the ${turnCount} conversation turn(s) below into a concise, self-contained summary checkpoint.`,
+      'Do NOT run shell commands or edit files. Summarize strictly from the provided history.',
+      'Preserve: (1) key goals and decisions, (2) modified files/functions, parameters, and quantitative results, (3) merged conclusions from other branches/agents, and (4) open tasks or next steps.',
       'Write clean Markdown bullets without preamble.',
       ...(cleanInstruction ? [`Additional focus from user: ${cleanInstruction}`] : []),
+      '',
+      '[Conversation History]',
+      historyBlocks.join('\n\n'),
     ].join('\n');
-    messages.push({ role: 'user', content: compactPrompt });
+
+    const messages: ChatMessagePayload[] = [{ role: 'user', content: compactPrompt }];
 
     let fullAnswer = '';
     let turnSucceeded = false;
@@ -3712,6 +4141,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         cliSession: {
           cwd: target.workingDir ?? undefined,
           sshHost: target.sshHost ?? undefined,
+          ephemeral: true,
         },
         messages,
         signal: controller.signal,
@@ -3998,11 +4428,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   toggleTurnContextMute: async (turnId) => {
-    const turn = get().turns.find((t) => t.id === turnId);
+    const state = get();
+    const turn =
+      state.turns.find((t) => t.id === turnId) ??
+      state.splitTurns.find((t) => t.id === turnId);
     if (!turn) return;
     const nextMuted = !turn.excludedFromContext;
     set((prev) => ({
       turns: prev.turns.map((t) =>
+        t.id === turnId ? { ...t, excludedFromContext: nextMuted } : t
+      ),
+      splitTurns: prev.splitTurns.map((t) =>
         t.id === turnId ? { ...t, excludedFromContext: nextMuted } : t
       ),
     }));
@@ -4119,10 +4555,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     const target = get().threads.find((t) => t.id === threadId);
     if (!target) return;
 
-    // Root 스레드를 삭제하려는 경우: 멀티 에이전트 Project 캔버스라면 개별 에이전트 레인 삭제 대신 전체 워크스페이스 삭제 방지
+    // Root 스레드를 삭제하려는 경우: 멀티 에이전트 Squad 캔버스라면 해당 에이전트 레인만 안전하게 제거
     if (target.parentThreadId === null) {
       const rootCount = get().threads.filter((t) => t.parentThreadId === null).length;
-      if (rootCount > 1) return;
+      if (rootCount > 1) {
+        await get().removeSquadAgent(target.workspaceId, target.id);
+        return;
+      }
       await get().deleteWorkspace(target.workspaceId);
       return;
     }
@@ -4140,9 +4579,46 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
+    const allTurns = get().turns;
+    const deletedTurnIds = new Set(allTurns.filter((t) => toDelete.has(t.threadId)).map((t) => t.id));
+    const detachedPatches = new Map<
+      string,
+      {
+        sourceTurnIds: string[];
+        mergedFromThreadId: undefined;
+        mergedFromTurnId: undefined;
+        mergedFromAgentLabel?: string;
+      }
+    >();
+    for (const turn of allTurns) {
+      if (turn.kind !== 'merge' || toDelete.has(turn.threadId)) continue;
+      const referencesDeleted =
+        (turn.mergedFromThreadId && toDelete.has(turn.mergedFromThreadId)) ||
+        Boolean(turn.sourceTurnIds?.some((id) => deletedTurnIds.has(id)));
+      if (!referencesDeleted) continue;
+
+      const nextSourceTurnIds = (turn.sourceTurnIds ?? []).filter((id) => !deletedTurnIds.has(id));
+      const baseLabel = turn.mergedFromAgentLabel?.trim();
+      detachedPatches.set(turn.id, {
+        sourceTurnIds: nextSourceTurnIds,
+        mergedFromThreadId: undefined,
+        mergedFromTurnId: undefined,
+        ...(baseLabel
+          ? {
+              mergedFromAgentLabel: baseLabel.endsWith('· removed')
+                ? baseLabel
+                : `${baseLabel} · removed`,
+            }
+          : {}),
+      });
+    }
+
     const deleteIds = Array.from(toDelete);
     stopMatchingRuns(run => toDelete.has(run.threadId));
     await db.transaction('rw', db.threads, db.turns, async () => {
+      for (const [turnId, patch] of detachedPatches.entries()) {
+        await db.turns.update(turnId, patch);
+      }
       for (const id of deleteIds) {
         await db.turns.where('threadId').equals(id).delete();
         await db.threads.delete(id);
@@ -4151,7 +4627,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     set((prev) => {
       const remainingThreads = prev.threads.filter((t) => !toDelete.has(t.id));
-      const remainingTurns = prev.turns.filter((t) => !toDelete.has(t.threadId));
+      const remainingTurns = prev.turns
+        .filter((t) => !toDelete.has(t.threadId))
+        .map((t) => {
+          const patch = detachedPatches.get(t.id);
+          return patch ? { ...t, ...patch } : t;
+        });
       const nextActive =
         prev.activeThreadId && toDelete.has(prev.activeThreadId)
           ? remainingThreads[0]?.id ?? null
@@ -4205,7 +4686,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   buildContextReport: (threadId) => {
-    const { activeWorkspaceId, threads, turns } = get();
+    const { activeWorkspaceId, threads, turns, splitWorkspaceId, splitThreads, splitTurns } = get();
+    if (threads.some((t) => t.id === threadId)) {
+      return contextFor(activeWorkspaceId, threads, turns, threadId);
+    }
+    if (splitWorkspaceId && splitThreads.some((t) => t.id === threadId)) {
+      return contextFor(splitWorkspaceId, splitThreads, splitTurns, threadId);
+    }
     return contextFor(activeWorkspaceId, threads, turns, threadId);
   },
 }));
@@ -4313,6 +4800,195 @@ async function migrateMultiRootWorkspaces(): Promise<void> {
         }
       });
     }
+  }
+}
+
+async function seedDefaultSquadExampleIfMissing(): Promise<void> {
+  const SEED_KEY = 'gazi_default_squad_seeded_v1';
+  try {
+    if (window.localStorage.getItem(SEED_KEY) === '1') return;
+  } catch {
+    // ignore storage errors
+  }
+
+  const existingWorkspaces = await db.workspaces.toArray();
+  const hasSquad = existingWorkspaces.some((w) => w.kind === 'squad');
+  if (hasSquad) {
+    try {
+      window.localStorage.setItem(SEED_KEY, '1');
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const now = Date.now();
+  const squadWsId = uid('ws');
+  const squadWs: Workspace = {
+    id: squadWsId,
+    title: 'Example: DNA & Protein Squad',
+    kind: 'squad',
+    projectId: null,
+    sshHost: null,
+    workingDir: '~/lab-notes',
+    defaultProvider: 'codex-cli',
+    defaultModelId: 'gpt-6.3-astra',
+    defaultEffort: 'medium',
+    createdAt: now - 4800,
+    updatedAt: now - 2000,
+  };
+
+  const z1MainId = uid('th');
+  const z2MainId = uid('th');
+  const z2BranchId = uid('th');
+
+  const tZ1_1 = uid('turn');
+  const tZ2_1 = uid('turn');
+  const tZ2_B1 = uid('turn');
+  const tCrossMerge = uid('turn');
+  const tZ1_2 = uid('turn');
+
+  const threads: ThreadNode[] = [
+    {
+      id: z1MainId,
+      workspaceId: squadWsId,
+      title: 'Codex CLI (Local)',
+      parentThreadId: null,
+      forkFromTurnId: null,
+      colorAccent: 'emerald',
+      position: { x: 120, y: 56 },
+      sshHost: null,
+      workingDir: '~/lab-notes',
+      agentProvider: 'codex-cli',
+      agentModelId: 'gpt-6.3-astra',
+      agentEffort: 'medium',
+      createdAt: now - 4800,
+      updatedAt: now - 2000,
+    },
+    {
+      id: z2MainId,
+      workspaceId: squadWsId,
+      title: 'Claude Code (lab-server)',
+      parentThreadId: null,
+      forkFromTurnId: null,
+      colorAccent: 'indigo',
+      position: { x: 520, y: 56 },
+      sshHost: 'lab-server',
+      workingDir: '~/data-analysis',
+      agentProvider: 'claude-cli',
+      agentModelId: 'claude-sonnet',
+      agentEffort: 'medium',
+      createdAt: now - 4700,
+      updatedAt: now - 2400,
+    },
+    {
+      id: z2BranchId,
+      workspaceId: squadWsId,
+      title: 'Find start codon',
+      customBranchName: 'start-codon',
+      parentThreadId: z2MainId,
+      forkFromTurnId: tZ2_1,
+      colorAccent: 'amber',
+      position: { x: 860, y: 220 },
+      sshHost: 'lab-server',
+      workingDir: '~/data-analysis',
+      agentProvider: 'claude-cli',
+      agentModelId: 'claude-sonnet',
+      agentEffort: 'medium',
+      createdAt: now - 4400,
+      updatedAt: now - 2800,
+    },
+  ];
+
+  const turns: Turn[] = [
+    {
+      id: tZ1_1,
+      workspaceId: squadWsId,
+      threadId: z1MainId,
+      index: 0,
+      kind: 'chat',
+      userPrompt: 'Create a simple comparison of DNA and RNA in notes.md.',
+      assistantResponse:
+        'Saved a quick study table to `notes.md`:\n\n| Feature | DNA | RNA |\n| :--- | :--- | :--- |\n| **Strands** | Double-stranded | Single-stranded |\n| **Sugar** | Deoxyribose | Ribose |\n| **Bases** | A, T, G, C | A, U, G, C |\n| **Main Role** | Stores genetic info | Carries instructions to make proteins |',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 4600,
+    },
+    {
+      id: tZ2_1,
+      workspaceId: squadWsId,
+      threadId: z2MainId,
+      index: 0,
+      kind: 'chat',
+      userPrompt: 'Check the sample insulin file on lab-server and count how many amino acids it has.',
+      assistantResponse:
+        'Checked `~/data-analysis/insulin.fasta` on `lab-server`:\n\n- **Total length**: **51 amino acids**\n- **Chain A**: 21 amino acids\n- **Chain B**: 30 amino acids\n\nInsulin is a small, classic protein hormone that regulates blood sugar.',
+      status: 'done',
+      provider: 'claude-cli',
+      modelId: 'claude-sonnet',
+      createdAt: now - 4500,
+    },
+    {
+      id: tZ2_B1,
+      workspaceId: squadWsId,
+      threadId: z2BranchId,
+      index: 0,
+      kind: 'chat',
+      userPrompt: 'Find where the start codon (ATG) appears in gene.fasta.',
+      assistantResponse:
+        'Found the first **start codon (`ATG`)** in `gene.fasta`:\n\n- **Position**: Base `12` (codes for the amino acid **Methionine**, `M`)\n- **Next two codons**: `GCT` (Alanine) and `TTC` (Phenylalanine)\n\nProtein translation begins at this `ATG` site.',
+      status: 'done',
+      provider: 'claude-cli',
+      modelId: 'claude-sonnet',
+      createdAt: now - 4200,
+    },
+    {
+      id: tCrossMerge,
+      workspaceId: squadWsId,
+      threadId: z1MainId,
+      index: 1,
+      kind: 'merge',
+      mergedFromThreadId: z2BranchId,
+      mergedFromTurnId: tZ2_B1,
+      mergedFromTitle: 'Find start codon',
+      mergedFromBranchName: 'start-codon',
+      mergedFromBranchColor: '#f59e0b',
+      mergedFromAgentLabel: 'Claude Code @ lab-server',
+      userPrompt: '[Squash Merge] Key conclusions from "start-codon" (Claude Code @ lab-server)',
+      assistantResponse:
+        '- Start codon **`ATG`** found at base position **12** in `gene.fasta`.\n- Codes for **Methionine (M)**, marking where protein synthesis begins.',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 3600,
+    },
+    {
+      id: tZ1_2,
+      workspaceId: squadWsId,
+      threadId: z1MainId,
+      index: 2,
+      kind: 'chat',
+      userPrompt: 'Add that result to the bottom of notes.md.',
+      assistantResponse:
+        'Updated `notes.md` with a **Translation Start** note:\n\n> In `gene.fasta`, protein translation starts at position 12 (`ATG` → Methionine).',
+      status: 'done',
+      provider: 'codex-cli',
+      modelId: 'gpt-6.3-astra',
+      createdAt: now - 2000,
+    },
+  ];
+
+  await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
+    await db.workspaces.add(squadWs);
+    await db.threads.bulkAdd(threads);
+    await db.turns.bulkAdd(turns);
+  });
+
+  try {
+    window.localStorage.setItem(SEED_KEY, '1');
+  } catch {
+    // ignore
   }
 }
 

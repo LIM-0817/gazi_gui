@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.3-10B981?style=flat-square" alt="v0.2.3" />
+  <img src="https://img.shields.io/badge/Version-v0.2.4-10B981?style=flat-square" alt="v0.2.4" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -207,7 +207,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.3-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.4-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -216,7 +216,14 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.3`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.3) — `/compact` Tree Compression & In-App Update Checker *(Latest)*
+### [`v0.2.4`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.4) — Squad Agent Removal, Floating Compact Inspector & Large-Branch Compaction Fixes *(Latest)*
+Refined Multi-Agent Squad management and `/compact` reliability for long branches:
+- **Side-by-Side Multi-Chat Split View**: Right-click any Chat, Squad, Squad sub-agent, or Canvas node and choose **Open in split view**. Splitting two agents or branches in the same Squad shares a unified Branch Graph (`Shared Graph | Chat 1 | Chat 2`), while splitting two independent chats displays each with its own Branch Graph (`Graph 1 | Chat 1 | Graph 2 | Chat 2`).
+- **Squad Agent Removal with Merge Preservation**: Right-click any agent in the left sidebar (`SQUADS`) or its top agent header card on the 2D Canvas to **Remove agent** (and right-click empty Squad canvas space for **Add agent**). Any conclusions previously merged into other agents are preserved as standalone summaries (`· removed`) so surviving agents never lose context.
+- **Floating Compacted History Panel & Collapsible Summary Toggle**: Clicking a Compact node on the 2D Canvas opens a scrollable floating history panel (with click-to-jump and one-click branch forking) without stretching the Canvas tree. In Focus Chat, completed Compact cards start collapsed with independent **`Summary` / `Hide summary`** and **`Show N turns` / `Hide turns`** toggles.
+- **Reliable Large-Branch `/compact` & Zero-Jitter Streaming**: Budgets long transcripts (e.g., 40+ turns) with instructions placed at the top so CLI prompts never truncate, runs CLI summarization in ephemeral mode (`--ephemeral` / `--no-session-persistence`) so no stray sessions appear in `/resume`, embeds the full summary directly into context without bare placeholder entries, and eliminates Focus Chat scroll jitter during streaming.
+
+### [`v0.2.3`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.3) — `/compact` Tree Compression & In-App Update Checker
 Added visual `/compact` branch compaction across Canvas, Branch Graph, and Focus Chat, plus a SHA-256 verified in-app update checker:
 - **`/compact` Summary Checkpoints & Tree Compression**: Run `/compact` (or `/compact <focus>`) from the chat composer, `/` palette, or branch right-click menu to summarize prior turns and merged conclusions (`merge` turns) into a single **Compact checkpoint node** (`Compacted · N turns · M merges`)—shrinking tall trees on the 2D Canvas, Branch Graph sidebar, and Focus Chat while preserving all original turns on disk for one-click expand/collapse and keeping pre-compact child forks intact.
 - **Canvas Long-Branch Tip Banner**: Automatically suggests `/compact` at the top of the 2D Canvas when a branch grows long, with one-click **Compact**, **Don't show again**, and **Close** controls.

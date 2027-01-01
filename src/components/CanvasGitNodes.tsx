@@ -15,6 +15,7 @@ export interface AgentZoneHeaderNodeData extends Record<string, unknown> {
   isActiveZone: boolean;
   onSelectZone: (rootThreadId: string) => void;
   onEnterZoneFocus: (rootThreadId: string) => void;
+  onContextMenuOpen?: (e: React.MouseEvent, rootThreadId: string) => void;
 }
 
 export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
@@ -28,6 +29,12 @@ export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
       onDoubleClick={(e) => {
         e.stopPropagation();
         d.onEnterZoneFocus(d.rootThreadId);
+      }}
+      onContextMenu={(e) => {
+        if (!d.onContextMenuOpen) return;
+        e.preventDefault();
+        e.stopPropagation();
+        d.onContextMenuOpen(e, d.rootThreadId);
       }}
       style={{ width: d.zoneWidth }}
       className={`nodrag px-3.5 py-2 rounded-xl border select-none cursor-pointer transition-colors flex items-center justify-between gap-2 ${
@@ -314,14 +321,18 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         {d.isCompactCommit && d.turnId && d.onToggleCompactExpand && (
           <button
             type="button"
-            title={d.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
-            aria-label={d.isCompactExpanded ? 'Collapse compacted turns' : 'Expand compacted turns'}
+            title={d.isCompactExpanded ? 'Close compacted turns' : 'Inspect compacted turns'}
+            aria-label={d.isCompactExpanded ? 'Close compacted turns' : 'Inspect compacted turns'}
             onClick={(e) => {
               e.stopPropagation();
               d.onToggleCompactExpand?.(d.turnId!);
             }}
             onDoubleClick={(e) => e.stopPropagation()}
-            className="shrink-0 p-1 rounded-md border border-sage-hairline bg-sage-subtle hover:bg-sage-surface text-muted hover:text-ink transition-colors"
+            className={`shrink-0 p-1 rounded-md border transition-colors ${
+              d.isCompactExpanded
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'border-sage-hairline bg-sage-subtle hover:bg-sage-surface text-muted hover:text-ink'
+            }`}
           >
             {d.isCompactExpanded ? (
               <Minimize2 className="w-3 h-3" />

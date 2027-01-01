@@ -42,7 +42,9 @@ import { computeWorkspaceBranchIdentities, LANE_COLORS } from '../utils/branchId
 
 interface ThreadChatColumnProps {
   threadId: string;
+  workspaceIdOverride?: string | null;
   isSplitPane?: boolean;
+  hideSplitOverlay?: boolean;
   onCloseSplit?: () => void;
   onPromoteSplitToPrimary?: (threadId: string) => void;
 }
@@ -345,15 +347,19 @@ const TurnWorkSteps: React.FC<{
 
 export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   threadId,
+  workspaceIdOverride = null,
   isSplitPane = false,
+  hideSplitOverlay = false,
   onCloseSplit,
   onPromoteSplitToPrimary,
 }) => {
-  const threads = useAppStore((s) => s.threads);
-  const turns = useAppStore((s) => s.turns);
+  const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId);
+  const useSplitStore = Boolean(workspaceIdOverride && workspaceIdOverride !== activeWorkspaceId);
+  const threads = useAppStore((s) => (useSplitStore ? s.splitThreads : s.threads));
+  const turns = useAppStore((s) => (useSplitStore ? s.splitTurns : s.turns));
   const workspaces = useAppStore((s) => s.workspaces);
   const settings = useAppStore((s) => s.settings);
-  const focusedTurnId = useAppStore((s) => s.focusedTurnId);
+  const focusedTurnId = useAppStore((s) => (isSplitPane ? null : s.focusedTurnId));
   const isContextInspectorOpen = useAppStore(
     (s) => s.isContextInspectorOpen && Boolean(s.inspectSplit && s.splitThreadId) === isSplitPane
   );
@@ -363,6 +369,14 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
   const createBranchFromThreadHead = useAppStore((s) => s.createBranchFromThreadHead);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
+  const setSplitThreadId = useAppStore((s) => s.setSplitThreadId);
+  const selectThreadInThisPane = (targetId: string) => {
+    if (isSplitPane) {
+      setSplitThreadId(targetId);
+    } else {
+      setActiveThreadId(targetId);
+    }
+  };
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
@@ -374,6 +388,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   const [expandedMergeIds, setExpandedMergeIds] = useState<Record<string, boolean>>({});
   const [expandedCompactIds, setExpandedCompactIds] = useState<Record<string, boolean>>({});
+  const [expandedCompactSummaryIds, setExpandedCompactSummaryIds] = useState<Record<string, boolean>>({});
   const [dismissedOptionTurnIds, setDismissedOptionTurnIds] = useState<Record<string, boolean>>(
     {}
   );
@@ -401,6 +416,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
+  const lastScrolledFocusKeyRef = useRef<string | null>(null);
 
   const thread = threads.find((t) => t.id === threadId);
   const report = useMemo(
@@ -512,8 +528,14 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   }, [report, expandedCompactIds]);
 
   useEffect(() => {
-    if (!focusedTurnId || isSplitPane || !report) return;
-    // If focusedTurnId is hidden inside a compact turn, auto-expand that compact turn
+    if (!focusedTurnId || isSplitPane || !report) {
+      lastScrolledFocusKeyRef.current = null;
+      return;
+    }
+    const focusKey = `${threadId}:${focusedTurnId}`;
+    if (lastScrolledFocusKeyRef.current === focusKey) return;
+
+    // If focusedTurnId is hidden inside a compact turn, auto-expand that compact turn first
     for (const t of report.ownTurns) {
       if (
         t.kind === 'compact' &&
@@ -524,6 +546,8 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
         return;
       }
     }
+
+    lastScrolledFocusKeyRef.current = focusKey;
     const raf = window.requestAnimationFrame(() => {
       const el = scrollContainerRef.current?.querySelector(`[data-turn-id="${focusedTurnId}"]`);
       if (el) {
@@ -812,6 +836,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       const compactedCount = turn.compactedCount ?? compactedIds.length;
       const mergeCount = turn.compactedMergeCount ?? 0;
       const isExpanded = Boolean(expandedCompactIds[turn.id]);
+      const isSummaryOpen =
+        turn.status === 'streaming'
+          ? expandedCompactSummaryIds[turn.id] ?? true
+          : Boolean(expandedCompactSummaryIds[turn.id]);
       const countParts = [`${compactedCount} ${compactedCount === 1 ? 'turn' : 'turns'}`];
       if (mergeCount > 0) {
         countParts.push(`${mergeCount} ${mergeCount === 1 ? 'merge' : 'merges'}`);
@@ -823,7 +851,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
             data-turn-id={turn.id}
             data-compact-card="true"
             onContextMenu={(e) => handleTurnRightClick(e, turn)}
-            className={`rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.04] px-4 py-3.5 flex flex-col gap-2.5 transition-opacity ${
+            className={`rounded-2xl border border-emerald-500/35 bg-emerald-500/[0.04] px-4 py-3 flex flex-col gap-2 transition-opacity ${
               turn.excludedFromContext ? 'opacity-40' : 'opacity-100'
             }`}
           >
@@ -844,31 +872,60 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 )}
               </div>
 
-              {turn.status === 'done' && !turn.excludedFromContext && compactedIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedCompactIds((prev) => ({
-                      ...prev,
-                      [turn.id]: !prev[turn.id],
-                    }))
-                  }
-                  aria-expanded={isExpanded}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer"
-                >
-                  {isExpanded ? (
-                    <>
-                      <ChevronUp className="w-3.5 h-3.5" />
-                      <span>Hide compacted turns</span>
-                    </>
-                  ) : (
-                    <>
-                      <ChevronDown className="w-3.5 h-3.5" />
-                      <span>Show {compactedCount} compacted {compactedCount === 1 ? 'turn' : 'turns'}</span>
-                    </>
-                  )}
-                </button>
-              )}
+              <div className="flex items-center gap-1">
+                {turn.assistantResponse.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedCompactSummaryIds((prev) => ({
+                        ...prev,
+                        [turn.id]: !isSummaryOpen,
+                      }))
+                    }
+                    aria-expanded={isSummaryOpen}
+                    aria-label={isSummaryOpen ? 'Hide summary' : 'Show summary'}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer"
+                  >
+                    {isSummaryOpen ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Hide summary</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>Summary</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                {turn.status === 'done' && !turn.excludedFromContext && compactedIds.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedCompactIds((prev) => ({
+                        ...prev,
+                        [turn.id]: !prev[turn.id],
+                      }))
+                    }
+                    aria-expanded={isExpanded}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-medium text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer"
+                  >
+                    {isExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Hide turns</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>Show {compactedCount} {compactedCount === 1 ? 'turn' : 'turns'}</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
 
             {turn.status === 'error' ? (
@@ -876,14 +933,16 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 {turn.errorMessage ?? 'Failed to compact conversation'}
               </div>
             ) : turn.assistantResponse.trim().length > 0 ? (
-              <>
-                <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
-                  <AgentMarkdown text={turn.assistantResponse} />
-                </div>
-                {turn.status === 'done' && (
-                  <CopyTurnMarkdownButton markdown={turn.assistantResponse} />
-                )}
-              </>
+              isSummaryOpen && (
+                <>
+                  <div className={`markdown-body pt-0.5 ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
+                    <AgentMarkdown text={turn.assistantResponse} />
+                  </div>
+                  {turn.status === 'done' && (
+                    <CopyTurnMarkdownButton markdown={turn.assistantResponse} />
+                  )}
+                </>
+              )
             ) : (
               <div className="flex items-center gap-2 text-xs text-muted py-0.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-500" />
@@ -1132,8 +1191,13 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   return (
     <main className="flex-1 flex flex-col min-w-0 h-full bg-surface relative">
-      {isSplitPane && (
-        <div className="absolute top-2.5 right-4 z-20 flex items-center gap-0.5 rounded-full bg-surface/90 backdrop-blur-md border border-sage-hairline px-1 py-0.5 shadow-2xs">
+      {isSplitPane && !hideSplitOverlay && (
+        <div className="absolute top-2.5 right-4 z-20 flex items-center gap-1 rounded-full bg-surface/90 backdrop-blur-md border border-sage-hairline px-2 py-0.5 shadow-2xs max-w-[70%]">
+          {useSplitStore && (
+            <span className="text-[11px] font-medium text-ink-secondary truncate max-w-[180px] pl-1 pr-1 border-r border-sage-hairline">
+              {workspaces.find((w) => w.id === thread.workspaceId)?.title ?? thread.title}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => onPromoteSplitToPrimary?.(thread.id)}
@@ -1226,7 +1290,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               branches: branchOptions,
               onSelectBranch: (targetId) => {
                 if (targetId !== thread.id) {
-                  setActiveThreadId(targetId);
+                  selectThreadInThisPane(targetId);
                 }
               },
               onCreateBranch: () => {

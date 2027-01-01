@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { Columns2 } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { RootSidebar } from './components/RootSidebar';
 import { CanvasView } from './components/CanvasView';
@@ -23,6 +24,12 @@ export const App: React.FC = () => {
   const workspaceId = useAppStore((s) => s.activeWorkspaceId);
   const initialized = useAppStore((s) => s.initialized);
   const viewMode = useAppStore((s) => s.viewMode);
+  const splitThreadId = useAppStore((s) => s.splitThreadId);
+  const isRootSidebarOpen = useAppStore((s) => s.isRootSidebarOpen);
+  const openInSplitView = useAppStore((s) => s.openInSplitView);
+  const [isSplitDropActive, setIsSplitDropActive] = useState(false);
+  const isSplitElevatedToTopBar =
+    viewMode === 'focus' && Boolean(splitThreadId) && isRootSidebarOpen;
   const isSettingsOpen = useAppStore((s) => s.isSettingsOpen);
   const isSearchOpen = useAppStore((s) => s.isSearchOpen);
   const mergeModalThreadId = useAppStore((s) => s.mergeModalThreadId);
@@ -169,15 +176,49 @@ export const App: React.FC = () => {
   return (
     <div className="h-[100dvh] w-screen flex flex-col bg-canvas text-ink overflow-hidden">
       <TopBar />
-      <main className="flex-1 flex min-h-0 overflow-hidden relative bg-canvas">
+      <main className={`flex-1 flex min-h-0 ${isSplitElevatedToTopBar ? 'overflow-visible' : 'overflow-hidden'} relative bg-canvas`}>
         <RootSidebar />
 
-        <div className="flex-1 flex min-w-0 h-full overflow-hidden relative">
+        <div
+          className={`flex-1 flex min-w-0 relative ${
+            isSplitElevatedToTopBar
+              ? '-mt-12 h-[calc(100%+3rem)] z-40 overflow-hidden border-l border-sage-hairline'
+              : 'h-full overflow-hidden'
+          }`}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes('application/x-gazi-workspace-id')) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (!isSplitDropActive) setIsSplitDropActive(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsSplitDropActive(false);
+            }
+          }}
+          onDrop={(e) => {
+            const draggedWsId = e.dataTransfer.getData('application/x-gazi-workspace-id');
+            if (!draggedWsId) return;
+            e.preventDefault();
+            setIsSplitDropActive(false);
+            const draggedThreadId = e.dataTransfer.getData('application/x-gazi-thread-id') || null;
+            void openInSplitView(draggedWsId, draggedThreadId);
+          }}
+        >
           {viewMode === 'canvas' ? <CanvasView key={workspaceId} /> : <FocusChatView />}
+          {isSplitDropActive && (
+            <div
+              data-split-drop-overlay="true"
+              className="pointer-events-none absolute inset-y-3 right-3 left-1/2 z-50 rounded-2xl border-2 border-dashed border-emerald-500/60 bg-emerald-500/[0.08] backdrop-blur-2xs flex flex-col items-center justify-center gap-2 text-emerald-700 dark:text-emerald-300"
+            >
+              <Columns2 className="w-7 h-7" />
+              <span className="text-sm font-semibold">Drop to open in split view</span>
+            </div>
+          )}
         </div>
 
         <ContextInspectorDrawer />
-        <WorkspaceFileExplorer />
+        {!(viewMode === 'focus' && splitThreadId) && <WorkspaceFileExplorer />}
       </main>
 
       <SearchModal />
