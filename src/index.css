@@ -173,19 +173,31 @@ html.dark {
   box-shadow: none;
 }
 
-/* GaziGUI logo gradient border for New Chat button (Light & Dark adaptive) */
-.btn-gazi-gradient-border {
-  border: 1.5px solid transparent;
-  background-image:
-    linear-gradient(var(--color-surface), var(--color-surface)),
-    linear-gradient(135deg, #34bc68 0%, #48a0ce 48%, #916cf6 100%);
-  background-origin: border-box;
-  background-clip: padding-box, border-box;
+/* Borderless New Chat button with bottom-right tactile drop shadow (Light & Dark adaptive) */
+.btn-gazi-new-chat {
+  border: none;
+  background-color: var(--color-surface);
+  box-shadow:
+    2px 3px 7px -1px rgba(9, 9, 11, 0.10),
+    1px 1.5px 2.5px 0 rgba(9, 9, 11, 0.06);
 }
-.btn-gazi-gradient-border:hover {
-  background-image:
-    linear-gradient(var(--color-sage-surface), var(--color-sage-surface)),
-    linear-gradient(135deg, #34bc68 0%, #48a0ce 48%, #916cf6 100%);
+.btn-gazi-new-chat:hover {
+  background-color: #f8f8fa;
+  box-shadow:
+    2.5px 4px 10px -1px rgba(9, 9, 11, 0.14),
+    1px 2px 3.5px 0 rgba(9, 9, 11, 0.08);
+}
+html.dark .btn-gazi-new-chat {
+  background-color: #202026;
+  box-shadow:
+    2.5px 3.5px 9px -1px rgba(0, 0, 0, 0.52),
+    1px 1.5px 3px 0 rgba(0, 0, 0, 0.36);
+}
+html.dark .btn-gazi-new-chat:hover {
+  background-color: #26262e;
+  box-shadow:
+    3px 4.5px 12px -1px rgba(0, 0, 0, 0.62),
+    1.5px 2px 4px 0 rgba(0, 0, 0, 0.42);
 }
 
 /* Branch identifier typography (main, branch-1, branch-2, ...) */

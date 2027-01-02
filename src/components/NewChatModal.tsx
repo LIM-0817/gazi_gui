@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  FlaskConical,
   Laptop,
   LogIn,
   Plus,
@@ -13,12 +14,10 @@ import { useAppStore, normalizeSubModelId } from '../store/useAppStore';
 import {
   CLI_PROVIDERS,
   isCLIProvider,
-  isLocalOpenAIEndpoint,
-  isProviderConfigured,
   PROVIDER_MODELS,
 } from '../llm/streaming';
 import type { LLMProvider } from '../types';
-import { ModelBrandIcon } from './ModelBrandIcon';
+import { GaziForkIcon, ModelBrandIcon } from './ModelBrandIcon';
 import { WorkspaceFolderPicker } from './WorkspaceFolderPicker';
 import { useSafeBackdropClose } from '../utils/modalBackdrop';
 
@@ -94,10 +93,13 @@ export const NewChatModal: React.FC = () => {
     setWorkingDir(getDefaultDirForSpace(initialHost));
 
     const hostClis = initialHost ? remoteCliStatus[initialHost]?.clis : cliStatus;
-    let initialProvider = settings.activeProvider;
-    if (!isProviderConfigured(initialProvider, settings, hostClis)) {
+    let initialProvider: LLMProvider = settings.activeProvider;
+    if (
+      !isCLIProvider(initialProvider) ||
+      !hostClis?.[initialProvider]?.available
+    ) {
       const firstAvailCli = CLI_PROVIDERS.find((id) => hostClis?.[id]?.available);
-      if (firstAvailCli) initialProvider = firstAvailCli;
+      initialProvider = firstAvailCli ?? 'demo';
     }
     setSelectedProvider(initialProvider);
   }, [isOpen, presetSshHost, isSpaceLocked]);
@@ -157,37 +159,17 @@ export const NewChatModal: React.FC = () => {
     });
   }, [isDesktopApp, activeHostCliStatus, activeRemoteMeta]);
 
-  const apiOptions = useMemo(() => {
-    const list: Array<{ id: LLMProvider; label: string; subtitle: string; modelId: string }> = [];
-    for (const provider of ['openai', 'anthropic', 'gemini'] as const) {
-      if (!isProviderConfigured(provider, settings)) continue;
-      if (provider === 'openai' && isLocalOpenAIEndpoint(settings)) {
-        const localModels = providerModels.openai;
-        if (!localModels || localModels.length === 0) continue;
-        list.push({
-          id: 'openai',
-          label: 'Local LLM',
-          subtitle: settings.openaiModel || localModels[0],
-          modelId: settings.openaiModel || localModels[0],
-        });
-        continue;
-      }
-      const modelId = getSavedModelForProvider(provider);
-      list.push({
-        id: provider,
-        label: PROVIDER_MODELS[provider].label,
-        subtitle: modelId,
-        modelId,
-      });
-    }
-    list.push({
-      id: 'demo',
-      label: 'Demo Simulator',
-      subtitle: 'Offline context isolation demo',
-      modelId: 'context-isolation-simulator',
-    });
-    return list;
-  }, [settings, providerModels, selectedSshHost]);
+  const simulatorOptions = useMemo(
+    () => [
+      {
+        id: 'demo' as LLMProvider,
+        label: 'Demo Simulator',
+        subtitle: 'Offline context isolation demo',
+        modelId: 'context-isolation-simulator',
+      },
+    ],
+    []
+  );
 
   useEffect(() => {
     if (!isOpen) return;
@@ -209,8 +191,8 @@ export const NewChatModal: React.FC = () => {
 
   const available = (provider: LLMProvider) =>
     isCLIProvider(provider)
-      ? cliOptions.some(opt => opt.id === provider && opt.available)
-      : apiOptions.some(opt => opt.id === provider);
+      ? cliOptions.some((opt) => opt.id === provider && opt.available)
+      : simulatorOptions.some((opt) => opt.id === provider);
 
   const handleStart = async (providerOverride?: LLMProvider) => {
     const provider = providerOverride ?? selectedProvider;
@@ -242,13 +224,16 @@ export const NewChatModal: React.FC = () => {
       >
         <div className="px-5 py-3.5 border-b border-sage-hairline bg-sage-subtle flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
-            <Plus className="w-4 h-4 text-ink shrink-0" />
-            <h2 className="text-sm font-semibold text-ink truncate">
-              {targetProject
-                ? `New Chat · ${targetProject.name}`
-                : isSpaceLocked
-                ? `New Chat @ ${lockedServerLabel}`
-                : 'New Chat'}
+            <GaziForkIcon className="w-4 h-4 shrink-0" />
+            <h2 className="text-sm font-semibold text-ink truncate flex items-baseline gap-1.5 min-w-0">
+              <span className="truncate">
+                {targetProject ? `New Chat · ${targetProject.name}` : 'New Chat'}
+              </span>
+              {!targetProject && isSpaceLocked && (
+                <span className="text-xs font-normal text-muted truncate shrink-0">
+                  @{lockedServerLabel}
+                </span>
+              )}
             </h2>
           </div>
           <button
@@ -329,10 +314,13 @@ export const NewChatModal: React.FC = () => {
               <div className="flex items-center justify-between mb-2">
                 <div className="flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5 text-ink" />
-                  <label className="text-xs font-semibold text-ink">
-                    {!isSpaceLocked && selectedSshHost
-                      ? `Code Agents (${selectedSshHost})`
-                      : 'Code Agents'}
+                  <label className="text-xs font-semibold text-ink flex items-baseline gap-1.5">
+                    <span>Code Agents</span>
+                    {!isSpaceLocked && selectedSshHost && (
+                      <span className="text-[11px] font-normal text-muted">
+                        @{selectedSshHost}
+                      </span>
+                    )}
                   </label>
                 </div>
                 <button
@@ -426,13 +414,14 @@ export const NewChatModal: React.FC = () => {
             </div>
           )}
 
-          {/* 4. Other API / Local Providers */}
+          {/* 4. Simulator */}
           <div>
-            <label className="block text-xs font-semibold text-ink mb-2">
-              {cliOptions.length > 0 ? 'API & Local Providers' : 'Provider'}
-            </label>
+            <div className="flex items-center gap-1.5 mb-2">
+              <FlaskConical className="w-3.5 h-3.5 text-ink" />
+              <label className="text-xs font-semibold text-ink">Simulator</label>
+            </div>
             <div className="grid grid-cols-2 gap-2">
-              {apiOptions.map((opt) => {
+              {simulatorOptions.map((opt) => {
                 const isSelected = selectedProvider === opt.id;
                 return (
                   <button

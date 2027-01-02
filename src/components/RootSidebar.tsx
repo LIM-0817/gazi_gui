@@ -783,9 +783,9 @@ export const RootSidebar: React.FC = () => {
             openNewChatModal(activeWs?.sshHost ?? null);
             closeDrawerOnMobile();
           }}
-          className="btn-gazi-gradient-border w-full flex items-center gap-2 px-3 py-1.5 rounded-pill text-ink text-[14px] leading-tight font-medium shadow-xs hover:shadow-sm transition-all shrink-0"
+          className="btn-gazi-new-chat w-full flex items-center gap-2 px-2 py-1.5 rounded-pill text-ink text-[14px] leading-tight font-medium transition-all shrink-0 cursor-pointer"
         >
-          <Plus className="w-4 h-4 text-ink-secondary" />
+          <GaziForkIcon className="w-4 h-4 shrink-0" />
           <span>New Chat</span>
         </button>
 
@@ -1176,7 +1176,7 @@ export const RootSidebar: React.FC = () => {
             }}
             title="Settings (⌘,)"
             aria-label="Settings"
-            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-[14px] leading-tight font-medium transition-colors"
+            className="w-full flex items-center gap-2 px-2 py-1.5 rounded-pill text-ink-secondary hover:text-ink hover:bg-sage-surface text-[14px] leading-tight font-medium transition-colors"
           >
             <Settings className="w-4 h-4 shrink-0" />
             <span>Settings</span>

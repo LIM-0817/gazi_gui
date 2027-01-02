@@ -97,14 +97,14 @@ export const GaziForkIcon: React.FC<{ className?: string }> = ({
 }) => {
   const uid = useId().replace(/:/g, '');
   return (
-    <svg viewBox="140 140 744 744" fill="none" className={className} aria-hidden="true">
+    <svg viewBox="212 212 600 600" fill="none" className={className} aria-hidden="true">
       <defs>
         <linearGradient
           id={`gazi_fork_${uid}`}
-          x1="280"
-          y1="210"
-          x2="744"
-          y2="820"
+          x1="300"
+          y1="220"
+          x2="724"
+          y2="812"
           gradientUnits="userSpaceOnUse"
         >
           <stop offset="0%" stopColor="#34BC68" />
@@ -114,13 +114,13 @@ export const GaziForkIcon: React.FC<{ className?: string }> = ({
       </defs>
       <g
         stroke={`url(#gazi_fork_${uid})`}
-        strokeWidth="118"
+        strokeWidth="102"
         strokeLinecap="round"
         strokeLinejoin="round"
       >
-        <path d="M512 272V448" />
-        <path d="M512 448C512 572 328 572 328 690V756" />
-        <path d="M512 448C512 572 696 572 696 690V756" />
+        <path d="M512 268V452" />
+        <path d="M512 452C512 574 364 574 364 692V764" />
+        <path d="M512 452C512 574 660 574 660 692V764" />
       </g>
     </svg>
   );

@@ -20,7 +20,6 @@ export const AddSpaceModal: React.FC = () => {
   const addSSHServer = useAppStore((s) => s.addSSHServer);
   const removeSSHServer = useAppStore((s) => s.removeSSHServer);
   const detectRemoteCLIsForHost = useAppStore((s) => s.detectRemoteCLIsForHost);
-  const openNewChatModal = useAppStore((s) => s.openNewChatModal);
   const openCLILoginModal = useAppStore((s) => s.openCLILoginModal);
 
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gaziDesktop?.isElectron);
@@ -67,6 +66,11 @@ export const AddSpaceModal: React.FC = () => {
   const savedMap = new Map(savedServers.map((s) => [s.alias, s]));
   const configAliasSet = new Set(configHosts.map((h) => h.alias));
   const customOnlyServers = savedServers.filter((s) => !configAliasSet.has(s.alias));
+  // Registered hosts first (in ~/.ssh/config order), then unregistered hosts (in ~/.ssh/config order)
+  const orderedConfigHosts = [
+    ...configHosts.filter((h) => savedMap.has(h.alias)),
+    ...configHosts.filter((h) => !savedMap.has(h.alias)),
+  ];
 
   const handleAddManual = (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -90,14 +94,28 @@ export const AddSpaceModal: React.FC = () => {
             <Server className="w-4 h-4 text-ink" />
             <h2 className="text-sm font-semibold text-ink">Add SSH Space</h2>
           </div>
-          <button
-            type="button"
-            onClick={() => setAddSpaceModalOpen(false)}
-            aria-label="Close"
-            className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1">
+            {isDesktopApp && (
+              <button
+                type="button"
+                disabled={loadingConfig}
+                onClick={() => void loadConfigHosts()}
+                title="Reload ~/.ssh/config"
+                className="px-2 py-1 rounded-pill text-[11px] text-muted hover:text-ink hover:bg-sage-surface flex items-center gap-1 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingConfig ? 'animate-spin' : ''}`} />
+                <span>Reload</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAddSpaceModalOpen(false)}
+              aria-label="Close"
+              className="p-1.5 rounded-pill text-muted hover:text-ink hover:bg-sage-surface"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 overflow-y-auto space-y-4 bg-surface">
@@ -110,28 +128,13 @@ export const AddSpaceModal: React.FC = () => {
           ) : (
             <>
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-semibold text-ink">Hosts in ~/.ssh/config</span>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={loadingConfig}
-                    onClick={() => void loadConfigHosts()}
-                    className="text-[11px] text-muted hover:text-ink flex items-center gap-1 disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${loadingConfig ? 'animate-spin' : ''}`} />
-                    <span>Reload</span>
-                  </button>
-                </div>
-
-                {configHosts.length === 0 ? (
+                {orderedConfigHosts.length === 0 ? (
                   <div className="p-3 rounded-xl bg-sage-subtle border border-sage-hairline text-xs text-muted">
                     No host aliases found in ~/.ssh/config. Add a custom SSH host below.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
-                    {configHosts.map((host) => {
+                    {orderedConfigHosts.map((host) => {
                       const isAdded = savedMap.has(host.alias);
                       const status = remoteCliStatus[host.alias];
                       const detectedClis = CLI_BADGES.filter(
@@ -214,16 +217,6 @@ export const AddSpaceModal: React.FC = () => {
                           <div className="flex items-center gap-1 shrink-0">
                             {isAdded ? (
                               <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setAddSpaceModalOpen(false);
-                                    openNewChatModal(host.alias, { lockSpace: true });
-                                  }}
-                                  className="px-2.5 py-1 rounded-pill bg-surface hover:bg-sage-surface border border-sage-hairline text-[11px] font-medium text-ink transition-colors"
-                                >
-                                  New Chat
-                                </button>
                                 <button
                                   type="button"
                                   disabled={status?.loading}

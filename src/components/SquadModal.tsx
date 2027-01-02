@@ -291,25 +291,22 @@ export const SquadModal: React.FC = () => {
                   autoFocus
                   value={squadName}
                   onChange={(e) => setSquadName(e.target.value)}
-                  placeholder="e.g. Local UI + Remote GPU Squad"
+                  placeholder="e.g. Local + Remote GPU Squad"
                   className="w-full rounded-pill bg-sage-subtle border border-sage-hairline px-3.5 py-2 text-xs text-ink focus:outline-none focus:border-ink"
                 />
               </div>
 
-              {/* Bundled Agents List */}
+              {/* Squad Members List */}
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-semibold text-ink">
-                    Bundled Server Agents ({bundledAgents.length})
+                    Squad members ({bundledAgents.length})
                   </label>
-                  <span className="text-[11px] text-muted">
-                    Each agent gets its own vertical lane on the Canvas
-                  </span>
                 </div>
 
                 {bundledAgents.length === 0 ? (
                   <div className="px-3.5 py-3 rounded-xl border border-dashed border-sage-hairline bg-sage-subtle text-xs text-muted">
-                    Configure an agent below and click Add Agent to bundle multiple servers and agents into one Squad.
+                    Add Agent to bundle multiple servers and agents into one Squad.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -411,7 +408,7 @@ export const SquadModal: React.FC = () => {
           <div className="p-4 rounded-xl border border-sage-hairline bg-sage-subtle/60 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-ink">
-                {isAddAgentMode ? 'Select Server Agent' : 'Add Server Agent'}
+                {isAddAgentMode ? 'Select Agent' : 'Add Agent'}
               </span>
               {isDesktopApp && (
                 <button

@@ -91,7 +91,7 @@ export const ProjectModal: React.FC = () => {
             className="w-full rounded-pill bg-sage-subtle border border-sage-hairline px-3.5 py-2 text-xs text-ink focus:outline-none focus:border-ink"
           />
           <p className="text-[11.5px] text-muted leading-relaxed">
-            Organize chats and multi-agent squads together. Drag items into this folder or use its + button to add a Squad or Chat.
+            Organize chats and multi-agent squads together.
           </p>
         </div>
 
