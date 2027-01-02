@@ -216,11 +216,12 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.5`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.5) — Agent Image Rendering, Clickable Image Path Lightbox & Explorer Image Previews *(Latest)*
-Added local & SSH image rendering across Focus Chat and the Workspace File Explorer while preserving strict remote-image and filesystem security boundaries:
+### [`v0.2.5`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.5) — Agent Image Rendering, Image Lightbox & Stationary Reading Scroll *(Latest)*
+Added local & SSH image rendering across Focus Chat and the Workspace File Explorer, plus stationary reading scroll with a floating jump-to-bottom control:
 - **Inline Agent Image Rendering (`![alt](path)`)**: Renders plots, figures, and generated images referenced in agent Markdown responses directly inside Focus Chat on both **`This computer`** and **remote SSH servers**—without ever auto-fetching external `http(s)://` URLs (`img-src 'self' data: blob:` CSP remains strictly enforced).
 - **Clickable Underlined Image Paths & Interactive Lightbox Popup**: Automatically underlines image file paths mentioned by CLI agents (Markdown links, `file://` URIs, inline code spans like `` `results/plot.png` ``, and bare prose paths like `/tmp/figure.png`). Clicking any underlined path or inline image opens a zoomable **Image Lightbox Popup** (`+/-`, double-click zoom, `⌘+`/`⌘-`, one-click **`Copy path`**, and `Esc`/backdrop dismiss).
 - **Workspace File Explorer Image Previews**: Selecting `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.bmp`, or `.ico` files in the right-hand **Explorer** renders an inline image preview with click-to-enlarge Lightbox inspection.
+- **Stationary Reading Scroll & Floating Jump-to-Bottom (`↓`) Button**: Keeps your scroll position anchored at the top of the new answer while responses stream so you can read from the beginning without being pulled downwards, while surfacing a floating **`↓` Scroll to bottom** button directly above the chat input box whenever content extends below the viewport.
 - **Magic-Byte Verified Agent Image Loader**: Safely loads agent-generated images written inside the workspace, sibling project folders, `~`, or temporary directories (`/tmp`, `$TMPDIR`) locally and over SSH by verifying binary image headers (PNG, JPEG, GIF, WebP, BMP, ICO, SVG) while blocking symlinks, `.ssh`/`.aws` credential directories, and system paths.
 
 ### [`v0.2.4`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.4) — Multi-Chat Split View, Squad Agent Removal & Large-Branch `/compact` Fixes

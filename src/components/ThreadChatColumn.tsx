@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
 import type { WorkspaceImageContext } from './WorkspaceImagePreview';
 import { AgentOptionPicker } from './AgentOptionPicker';
@@ -7,6 +7,7 @@ import { resolveTurnOptionDisplay } from '../utils/agentOptions';
 import { formatThoughtDurationLabel, resolveTurnThinking } from '../utils/thinking';
 import {
   AlertCircle,
+  ArrowDown,
   ArrowRight,
   Brain,
   Check,
@@ -417,8 +418,24 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const [branchDraft, setBranchDraft] = useState('');
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const stickToBottomRef = useRef(true);
+  const contentInnerRef = useRef<HTMLDivElement | null>(null);
   const lastScrolledFocusKeyRef = useRef<string | null>(null);
+  const pendingPromptRevealAfterTurnIdRef = useRef<string | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+
+  const updateScrollState = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const canScrollDown = distanceFromBottom > 40;
+    setShowScrollToBottom((prev) => (prev === canScrollDown ? prev : canScrollDown));
+  }, []);
+
+  const scrollToBottom = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+  }, []);
 
   const thread = threads.find((t) => t.id === threadId);
   const report = useMemo(
@@ -553,7 +570,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     const raf = window.requestAnimationFrame(() => {
       const el = scrollContainerRef.current?.querySelector(`[data-turn-id="${focusedTurnId}"]`);
       if (el) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
       }
     });
     return () => window.cancelAnimationFrame(raf);
@@ -561,18 +578,69 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
   const activeStreamingTurn =
     report?.ownTurns.find((t) => t.status === 'streaming') ?? null;
+  const latestOwnTurnIdForScroll =
+    report?.ownTurns[report.ownTurns.length - 1]?.id ?? null;
 
+  const markPendingPromptReveal = useCallback(() => {
+    pendingPromptRevealAfterTurnIdRef.current = latestOwnTurnIdForScroll ?? '__EMPTY__';
+  }, [latestOwnTurnIdForScroll]);
+
+  // One-shot nudge ONLY when the user's newly submitted question first mounts so the question
+  // itself isn't hidden below the fold — never auto-follows streaming answers downwards.
   useEffect(() => {
-    if (!activeStreamingTurn) return;
+    const marker = pendingPromptRevealAfterTurnIdRef.current;
+    if (marker === null || !latestOwnTurnIdForScroll) return;
+    if (latestOwnTurnIdForScroll === marker) return;
+
+    pendingPromptRevealAfterTurnIdRef.current = null;
     const el = scrollContainerRef.current;
-    if (!el || !stickToBottomRef.current) return;
-    el.scrollTop = el.scrollHeight;
-  }, [
-    activeStreamingTurn?.id,
-    activeStreamingTurn?.thinkingText,
-    activeStreamingTurn?.assistantResponse,
-    activeStreamingTurn?.workSteps?.length,
-  ]);
+    if (!el) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      const turnEl = el.querySelector<HTMLElement>(
+        `[data-turn-id="${latestOwnTurnIdForScroll}"]`
+      );
+      if (!turnEl) return;
+
+      let turnOffsetTop = 0;
+      let cur: HTMLElement | null = turnEl;
+      while (cur && cur !== el) {
+        turnOffsetTop += cur.offsetTop;
+        cur = cur.offsetParent as HTMLElement | null;
+      }
+
+      const turnBottom = turnOffsetTop + turnEl.offsetHeight;
+      const maxTopForTurnStart = Math.max(0, turnOffsetTop - 24);
+      const minTopToRevealPrompt = Math.max(0, turnBottom - el.clientHeight + 32);
+      const targetScrollTop = Math.min(maxTopForTurnStart, minTopToRevealPrompt);
+
+      if (targetScrollTop > el.scrollTop + 4) {
+        el.scrollTo({ top: targetScrollTop, behavior: 'smooth' });
+      }
+      updateScrollState();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [latestOwnTurnIdForScroll, updateScrollState]);
+
+  // Track content growth (streaming tokens, images, Mermaid SVGs, folded blocks) & container resize
+  // so the scroll-to-bottom arrow button appears immediately as answers grow below the viewport.
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(() => updateScrollState());
+    const container = scrollContainerRef.current;
+    const inner = contentInnerRef.current;
+    if (typeof ResizeObserver === 'undefined') {
+      return () => window.cancelAnimationFrame(raf);
+    }
+    const ro = new ResizeObserver(() => {
+      updateScrollState();
+    });
+    if (container) ro.observe(container);
+    if (inner) ro.observe(inner);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [threadId, report?.ownTurns.length, updateScrollState]);
 
   if (!thread || !report) {
     return (
@@ -1094,6 +1162,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                       acknowledgeTurnOptionsDismissed(turn.id);
                     }}
                     onSelectReply={(replyText) => {
+                      markPendingPromptReveal();
                       void sendPromptInThread(thread.id, replyText);
                     }}
                     onBranchWithReply={(replyText) => {
@@ -1243,13 +1312,11 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       <div
         ref={scrollContainerRef}
         data-elastic-scroll="true"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 140;
-        }}
-        className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8"
+        onScroll={updateScrollState}
+        className="relative flex-1 overflow-y-auto px-4 sm:px-8 py-5 sm:py-8"
       >
         <div
+          ref={contentInnerRef}
           data-chat-stream-inner="true"
           className="max-w-3xl mx-auto flex flex-col gap-6 sm:gap-8"
         >
@@ -1301,7 +1368,21 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       </div>
 
       {/* AGY / Codex 2-Tier Bottom Prompt Composer with Top-Left Branch Tag */}
-      <div className="px-4 sm:px-8 pb-6 pt-5 bg-surface shrink-0">
+      <div className="relative px-4 sm:px-8 pb-6 pt-5 bg-surface shrink-0">
+        {showScrollToBottom && (
+          <div className="pointer-events-none absolute inset-x-0 -top-6 z-20 flex justify-center px-4 sm:px-8">
+            <button
+              type="button"
+              onClick={scrollToBottom}
+              title="Scroll to bottom"
+              aria-label="Scroll to bottom"
+              data-scroll-to-bottom="true"
+              className="pointer-events-auto h-8 w-8 rounded-full bg-surface/95 hover:bg-sage-surface text-ink-secondary hover:text-ink border border-sage-hairline hover:border-muted shadow-md backdrop-blur-sm flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-95"
+            >
+              <ArrowDown className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         <div className="max-w-3xl mx-auto">
           <ChatComposer
             threadId={thread.id}
@@ -1337,7 +1418,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 }
               },
               onMerge: () => setMergeModalThreadId(thread.id),
-              onCompact: (instruction) => compactThread(thread.id, instruction),
+              onCompact: (instruction) => {
+                markPendingPromptReveal();
+                return compactThread(thread.id, instruction);
+              },
             }}
             isStreaming={Boolean(activeStreamingTurn)}
             onStopStreaming={
@@ -1345,9 +1429,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 ? () => stopStreamingTurn(activeStreamingTurn.id)
                 : undefined
             }
-            onSubmit={(promptText, attached) =>
-              sendPromptInThread(threadId, promptText, attached)
-            }
+            onSubmit={(promptText, attached) => {
+              markPendingPromptReveal();
+              return sendPromptInThread(threadId, promptText, attached);
+            }}
           />
         </div>
       </div>
