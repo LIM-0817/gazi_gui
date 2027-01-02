@@ -26,9 +26,11 @@ import {
   Minimize2,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   X,
 } from 'lucide-react';
+import { canUndoMergeTurn, mergeInputsForTarget } from '../store/context';
 import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import { PROVIDER_MODELS } from '../llm/streaming';
 import type { ThreadNode, Turn } from '../types';
@@ -135,6 +137,8 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
   const openInSplitView = useAppStore((s) => s.openInSplitView);
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const undoMergeTurn = useAppStore((s) => s.undoMergeTurn);
+  const buildContextReport = useAppStore((s) => s.buildContextReport);
   const compactThread = useAppStore((s) => s.compactThread);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const openNewChatModal = useAppStore((s) => s.openNewChatModal);
@@ -159,6 +163,25 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
   });
   const [compactTipClosedSession, setCompactTipClosedSession] = useState(false);
   const handledZoneFocusNonceRef = useRef<number>(0);
+  const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
+  const justFinishedMergeDragRef = useRef(false);
+  const [mergeDrag, setMergeDrag] = useState<{
+    sourceThreadId: string;
+    sourceTurnId: string | null;
+    sourceRowId: string;
+    sourceLabel: string;
+    startX: number;
+    startY: number;
+    endX: number;
+    endY: number;
+    target: {
+      threadId: string;
+      turnId: string | null;
+      rowId: string | null;
+      zoneRootId: string | null;
+      label: string;
+    } | null;
+  } | null>(null);
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -559,7 +582,7 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
       let row = nextFreeRowByZone.get(item.zoneRootId) ?? 0;
       if (item.mergeFromRowId && assignedRowByItemId.has(item.mergeFromRowId)) {
         const srcRow = assignedRowByItemId.get(item.mergeFromRowId)!;
-        row = Math.max(row, srcRow);
+        row = Math.max(row, srcRow + 1);
       }
       assignedRowByItemId.set(item.rowId, row);
       nextFreeRowByZone.set(item.zoneRootId, row + 1);
@@ -730,6 +753,7 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
 
   const handleSelectCommit = useCallback(
     (threadId: string, turnId: string | null) => {
+      if (justFinishedMergeDragRef.current) return;
       setContextMenu(null);
       setBranchTagMenu(null);
       setPaneMenu(null);
@@ -873,6 +897,260 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
     setHoveredBranchId((prev) => (prev === threadId ? null : prev));
   }, []);
 
+  const handleUndoMerge = useCallback(
+    (turnId: string) => {
+      void undoMergeTurn(turnId);
+    },
+    [undoMergeTurn]
+  );
+
+  // Drag-and-Drop Node-to-Node Merge across both Squads and Single-Chat sessions
+  const evaluateMergeDropTarget = useCallback(
+    (
+      sourceThreadId: string,
+      sourceTurnId: string | null,
+      sourceRowId: string,
+      candThreadId: string,
+      candTurnId: string | null,
+      candRowId: string | null,
+      candZoneRootId: string | null
+    ): { label: string } | null => {
+      if (candRowId && candRowId === sourceRowId) return null;
+      const candThread = threads.find((t) => t.id === candThreadId);
+      const srcThread = threads.find((t) => t.id === sourceThreadId);
+      if (!candThread || !srcThread) return null;
+
+      const candTurns = turnsByThread.get(candThreadId) ?? [];
+      if (candTurns.some((t) => t.status === 'streaming')) return null;
+
+      const lastCandTurn = candTurns.at(-1) ?? null;
+      const isMidCand = Boolean(candTurnId && lastCandTurn && candTurnId !== lastCandTurn.id);
+      if (candThreadId === sourceThreadId && !isMidCand) return null;
+
+      const crossZone =
+        getRootAncestorId(sourceThreadId, threads) !== getRootAncestorId(candThreadId, threads);
+      const srcReport = buildContextReport(sourceThreadId);
+      const dstReport = buildContextReport(candThreadId);
+      const inputs = mergeInputsForTarget(srcReport, dstReport, {
+        sourceTurnId,
+        targetTurnId: candTurnId,
+        crossZone,
+      });
+      if (inputs.length === 0) return null;
+
+      const candIdent = branchIdentityMap.get(candThreadId);
+      const candRow = candRowId ? timelineRows.find((r) => r.rowId === candRowId) : undefined;
+      const turnTag = candRow
+        ? candRow.isDraft
+          ? 'HEAD'
+          : candRow.questionIndexLabel
+        : 'HEAD';
+      if (isMultiAgentCanvas) {
+        const tInfo = resolveThreadTarget(candThread, activeWs, turns, settings);
+        const agentName = PROVIDER_MODELS[tInfo.provider]?.label ?? tInfo.provider;
+        const hostName = tInfo.sshHost || 'This computer';
+        return {
+          label: `${agentName} (${hostName}) · ${candIdent?.name ?? 'main'} · ${turnTag}`,
+        };
+      }
+      void candZoneRootId;
+      return {
+        label: `${candIdent?.name ?? 'main'} · ${turnTag}`,
+      };
+    },
+    [
+      threads,
+      turnsByThread,
+      buildContextReport,
+      branchIdentityMap,
+      timelineRows,
+      isMultiAgentCanvas,
+      activeWs,
+      turns,
+      settings,
+    ]
+  );
+
+  const handleMergeDragStart = useCallback(
+    (
+      e: React.MouseEvent,
+      sourceThreadId: string,
+      sourceTurnId: string | null,
+      sourceRowId: string
+    ) => {
+      const srcReport = buildContextReport(sourceThreadId);
+      if (!srcReport || srcReport.effectiveTurns.length === 0) return;
+
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      const srcIdent = branchIdentityMap.get(sourceThreadId);
+      const srcRow = timelineRows.find((r) => r.rowId === sourceRowId);
+      const sourceLabel = `${srcIdent?.name ?? 'main'}${
+        srcRow ? ` · ${srcRow.questionIndexLabel}` : ''
+      }`;
+
+      let isDragging = false;
+      let latestTarget: {
+        threadId: string;
+        turnId: string | null;
+        rowId: string | null;
+        zoneRootId: string | null;
+        label: string;
+      } | null = null;
+
+      const getAnchorCoords = (rowEl: Element | null, fallbackX: number, fallbackY: number) => {
+        const wrap = canvasWrapperRef.current;
+        if (!wrap) return { x: fallbackX, y: fallbackY };
+        const wrapRect = wrap.getBoundingClientRect();
+        if (!rowEl) {
+          return { x: fallbackX - wrapRect.left, y: fallbackY - wrapRect.top };
+        }
+        const dotEl = rowEl.querySelector('[data-merge-dot="true"]');
+        const r = (dotEl ?? rowEl).getBoundingClientRect();
+        return {
+          x: r.left + r.width / 2 - wrapRect.left,
+          y: r.top + r.height / 2 - wrapRect.top,
+        };
+      };
+
+      const onMouseMove = (ev: MouseEvent) => {
+        const dist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
+        if (!isDragging && dist < 6) return;
+
+        if (!isDragging) {
+          isDragging = true;
+          setContextMenu(null);
+          setBranchTagMenu(null);
+          setZoneHeaderMenu(null);
+          setPaneMenu(null);
+        }
+
+        const wrap = canvasWrapperRef.current;
+        if (!wrap) return;
+        const srcEl = wrap.querySelector(`[data-merge-row-id="${CSS.escape(sourceRowId)}"]`);
+        const startPt = getAnchorCoords(srcEl, startClientX, startClientY);
+
+        const hit = document.elementFromPoint(ev.clientX, ev.clientY);
+        const dropEl = hit?.closest('[data-merge-drop-node]') as HTMLElement | null;
+
+        let resolvedTarget: typeof latestTarget = null;
+        let endPt = getAnchorCoords(null, ev.clientX, ev.clientY);
+
+        if (dropEl) {
+          const kind = dropEl.getAttribute('data-merge-drop-node');
+          if (kind === 'commit') {
+            const candThreadId = dropEl.getAttribute('data-thread-id') || '';
+            const candTurnId = dropEl.getAttribute('data-turn-id') || null;
+            const candRowId = dropEl.getAttribute('data-merge-row-id') || null;
+            const check = evaluateMergeDropTarget(
+              sourceThreadId,
+              sourceTurnId,
+              sourceRowId,
+              candThreadId,
+              candTurnId,
+              candRowId,
+              null
+            );
+            if (check) {
+              resolvedTarget = {
+                threadId: candThreadId,
+                turnId: candTurnId,
+                rowId: candRowId,
+                zoneRootId: null,
+                label: check.label,
+              };
+              endPt = getAnchorCoords(dropEl, ev.clientX, ev.clientY);
+            }
+          } else if (kind === 'zone') {
+            const rootId = dropEl.getAttribute('data-root-thread-id') || '';
+            const rootTurns = turnsByThread.get(rootId) ?? [];
+            const headTurnId = rootTurns.at(-1)?.id ?? null;
+            const headRowId = headTurnId ?? `draft_${rootId}`;
+            const check = evaluateMergeDropTarget(
+              sourceThreadId,
+              sourceTurnId,
+              sourceRowId,
+              rootId,
+              headTurnId,
+              headRowId,
+              rootId
+            );
+            if (check) {
+              resolvedTarget = {
+                threadId: rootId,
+                turnId: headTurnId,
+                rowId: headRowId,
+                zoneRootId: rootId,
+                label: check.label,
+              };
+              const rect = dropEl.getBoundingClientRect();
+              const wrapRect = wrap.getBoundingClientRect();
+              endPt = {
+                x: rect.left + rect.width / 2 - wrapRect.left,
+                y: rect.bottom - wrapRect.top,
+              };
+            }
+          }
+        }
+
+        latestTarget = resolvedTarget;
+        setMergeDrag({
+          sourceThreadId,
+          sourceTurnId,
+          sourceRowId,
+          sourceLabel,
+          startX: startPt.x,
+          startY: startPt.y,
+          endX: endPt.x,
+          endY: endPt.y,
+          target: resolvedTarget,
+        });
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMouseMove, true);
+        window.removeEventListener('mouseup', onMouseUp, true);
+        window.removeEventListener('keydown', onKeyDown, true);
+      };
+
+      const onMouseUp = () => {
+        cleanup();
+        if (!isDragging) return;
+        justFinishedMergeDragRef.current = true;
+        window.setTimeout(() => {
+          justFinishedMergeDragRef.current = false;
+        }, 80);
+        const dropTarget = latestTarget;
+        setMergeDrag(null);
+        if (dropTarget) {
+          setMergeModalThreadId(sourceThreadId, dropTarget.threadId, {
+            sourceTurnId,
+            targetTurnId: dropTarget.turnId,
+          });
+        }
+      };
+
+      const onKeyDown = (ke: KeyboardEvent) => {
+        if (ke.key === 'Escape') {
+          cleanup();
+          setMergeDrag(null);
+        }
+      };
+
+      window.addEventListener('mousemove', onMouseMove, true);
+      window.addEventListener('mouseup', onMouseUp, true);
+      window.addEventListener('keydown', onKeyDown, true);
+    },
+    [
+      buildContextReport,
+      branchIdentityMap,
+      timelineRows,
+      evaluateMergeDropTarget,
+      turnsByThread,
+      setMergeModalThreadId,
+    ]
+  );
+
   const activeZoneRootId = useMemo(
     () => (activeThreadId ? getRootAncestorId(activeThreadId, threads) : rootThreads[0]?.id ?? null),
     [activeThreadId, threads, rootThreads]
@@ -916,6 +1194,7 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
         provider: target.provider,
         zoneWidth: hdr.width,
         isActiveZone: activeZoneRootId === hdr.zoneRoot.id,
+        isMergeDropTarget: mergeDrag?.target?.zoneRootId === hdr.zoneRoot.id,
         onSelectZone: (rid) => handleSelectCommit(rid, null),
         onEnterZoneFocus: (rid) => handleEnterCommitFocus(rid, null),
         onContextMenuOpen: handleZoneHeaderContextMenuOpen,
@@ -950,6 +1229,10 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
           ? foldedBranchInfoById.get(item.mergedFromThreadId) ?? null
           : null;
 
+      const itemTurnObj = item.turnId ? turns.find((t) => t.id === item.turnId) ?? null : null;
+      const canUndoThisMerge =
+        item.isMergeCommit && itemTurnObj ? canUndoMergeTurn(itemTurnObj, threads, turns) : false;
+
       const commitData: CommitQuestionNodeData = {
         rowId: item.rowId,
         turnId: item.turnId,
@@ -974,10 +1257,16 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
         isHoveredBranch,
         isInLineage: inLineage,
         isDimmed: hasHover && !inLineage,
+        isMergeDragSource: mergeDrag?.sourceRowId === item.rowId,
+        isMergeDropTarget:
+          !mergeDrag?.target?.zoneRootId && mergeDrag?.target?.rowId === item.rowId,
+        canUndoMerge: canUndoThisMerge,
         onSelect: handleSelectCommit,
         onEnterFocus: handleEnterCommitFocus,
         onToggleCollapse: handleToggleCollapse,
         onToggleCompactExpand: handleToggleCompactExpand,
+        onUndoMerge: handleUndoMerge,
+        onMergeDragStart: handleMergeDragStart,
         onContextMenuOpen: handleContextMenuOpen,
         onBranchContextMenuOpen: handleBranchContextMenuOpen,
         onHoverEnter: handleHoverEnter,
@@ -1006,6 +1295,7 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
     zoneDividers,
     zoneHeaders,
     rootThreads,
+    threads,
     activeWs,
     turns,
     settings,
@@ -1018,10 +1308,13 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
     activeThreadId,
     focusedTurnId,
     hoveredBranchId,
+    mergeDrag,
     handleSelectCommit,
     handleEnterCommitFocus,
     handleToggleCollapse,
     handleToggleCompactExpand,
+    handleUndoMerge,
+    handleMergeDragStart,
     handleContextMenuOpen,
     handleZoneHeaderContextMenuOpen,
     handleBranchContextMenuOpen,
@@ -1120,13 +1413,19 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
     ? threads.find((t) => t.id === contextMenu.threadId) ?? null
     : null;
   const menuThreadTurns = contextMenu ? turnsByThread.get(contextMenu.threadId) ?? [] : [];
-  const hasCompletedMenuTurns = !!menuThread &&
-    !!useAppStore.getState().buildContextReport(menuThread.id)?.effectiveTurns.some(item => !item.isInherited);
+  const menuContextReport = menuThread ? buildContextReport(menuThread.id) : null;
+  const hasAnyMenuContextTurns = Boolean(
+    menuContextReport && menuContextReport.effectiveTurns.length > 0
+  );
+  const hasCompletedMenuTurns = Boolean(
+    menuContextReport?.effectiveTurns.some((item) => !item.isInherited)
+  );
   const effectiveMenuTurnId =
     contextMenu?.turnId ?? menuThreadTurns[menuThreadTurns.length - 1]?.id ?? null;
   const menuTurnObj = effectiveMenuTurnId
     ? turns.find((t) => t.id === effectiveMenuTurnId) ?? null
     : null;
+  const canUndoMenuMerge = menuTurnObj ? canUndoMergeTurn(menuTurnObj, threads, turns) : false;
 
   const menuZoneRootId = menuThread ? getRootAncestorId(menuThread.id, threads) : null;
   const otherZoneRoots = useMemo(() => {
@@ -1134,10 +1433,17 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
     return rootThreads.filter((r) => r.id !== menuZoneRootId);
   }, [rootThreads, menuZoneRootId]);
 
+  const hasOtherBranchesInWorkspace = menuThread
+    ? threads.some((t) => t.id !== menuThread.id)
+    : false;
+  const canMergeFromMenuNode =
+    menuThread !== null &&
+    hasAnyMenuContextTurns &&
+    (hasOtherBranchesInWorkspace || menuThreadTurns.filter((t) => t.status === 'done').length >= 2);
   const canMergeToParent =
     menuThread !== null && menuThread.parentThreadId !== null && hasCompletedMenuTurns;
   const canMergeAcrossZones =
-    menuThread !== null && otherZoneRoots.length > 0 && hasCompletedMenuTurns;
+    menuThread !== null && otherZoneRoots.length > 0 && hasAnyMenuContextTurns;
 
   const hasAnyFoldedBranches = threads.some((t) => t.parentThreadId !== null && t.collapsedOnCanvas);
   const hasAnyUnfoldedChildBranches = threads.some(
@@ -1295,7 +1601,7 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
   }, [rfInstance, timelineRows, turns, threads, toggleThreadCollapsed, handleSelectCommit, activeThreadId]);
 
   return (
-    <div className="relative flex-1 h-full w-full bg-canvas">
+    <div ref={canvasWrapperRef} className="relative flex-1 h-full w-full bg-canvas">
       <ReactFlow
         nodes={nodes}
         edges={edges}
@@ -1420,6 +1726,70 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
         </Panel>
         <Controls position="bottom-left" showInteractive={false} />
       </ReactFlow>
+
+      {/* Live Drag-to-Merge Connection Wire Overlay */}
+      {mergeDrag && (
+        <div
+          aria-hidden="true"
+          data-merge-drag-overlay="true"
+          className="pointer-events-none absolute inset-0 z-40 overflow-hidden"
+        >
+          <svg className="w-full h-full">
+            <defs>
+              <marker
+                id="gazi-merge-drag-arrow"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#9b7bf7" />
+              </marker>
+            </defs>
+            <circle
+              cx={mergeDrag.startX}
+              cy={mergeDrag.startY}
+              r={5.5}
+              fill="#9b7bf7"
+              fillOpacity={0.25}
+              stroke="#9b7bf7"
+              strokeWidth={2}
+            />
+            <path
+              d={`M ${mergeDrag.startX} ${mergeDrag.startY} C ${mergeDrag.startX} ${
+                mergeDrag.startY + Math.max(36, Math.abs(mergeDrag.endY - mergeDrag.startY) * 0.45)
+              }, ${mergeDrag.endX} ${
+                mergeDrag.endY - Math.max(36, Math.abs(mergeDrag.endY - mergeDrag.startY) * 0.45)
+              }, ${mergeDrag.endX} ${mergeDrag.endY}`}
+              fill="none"
+              stroke="#9b7bf7"
+              strokeWidth={mergeDrag.target ? 2.8 : 2.2}
+              strokeDasharray="6 5"
+              markerEnd="url(#gazi-merge-drag-arrow)"
+            />
+          </svg>
+          <div
+            style={{
+              left: `${Math.max(12, mergeDrag.endX + 14)}px`,
+              top: `${Math.max(12, mergeDrag.endY - 34)}px`,
+            }}
+            className={`absolute px-2.5 py-1 rounded-full border text-[11.5px] font-medium shadow-md backdrop-blur-sm flex items-center gap-1.5 whitespace-nowrap ${
+              mergeDrag.target
+                ? 'bg-surface/95 border-[#9b7bf7] text-ink'
+                : 'bg-surface/90 border-sage-hairline text-muted'
+            }`}
+          >
+            <GitMerge className="w-3 h-3 text-merge-mint shrink-0" />
+            <span>
+              {mergeDrag.target
+                ? `Merge ${mergeDrag.sourceLabel} → ${mergeDrag.target.label}`
+                : 'Drop on any target node to merge'}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Floating Compacted History Inspector Panel (keeps Canvas tree compact) */}
       {inspectedCompactData && (
@@ -1593,40 +1963,72 @@ const CanvasViewInner: React.FC<CanvasViewProps> = ({
                 });
               },
             },
+            ...(canUndoMenuMerge && menuTurnObj
+              ? [
+                  {
+                    id: 'undo-merge',
+                    label: 'Undo merge',
+                    sublabel: 'Reset',
+                    dividerBefore: true,
+                    icon: <RotateCcw className="w-4 h-4 text-danger" />,
+                    onClick: () => void undoMergeTurn(menuTurnObj.id),
+                  },
+                ]
+              : []),
             ...(menuThread.parentThreadId !== null
               ? [
                   {
                     id: 'merge-parent',
-                    label: 'Squash merge to parent',
+                    label: `Merge into ${
+                      branchIdentityMap.get(menuThread.parentThreadId)?.name ?? 'parent'
+                    }`,
+                    sublabel: 'Parent',
                     disabled: !canMergeToParent,
+                    dividerBefore: !canUndoMenuMerge,
                     icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-                    onClick: () => setMergeModalThreadId(menuThread.id, menuThread.parentThreadId),
+                    onClick: () =>
+                      setMergeModalThreadId(menuThread.id, menuThread.parentThreadId, {
+                        sourceTurnId: effectiveMenuTurnId,
+                      }),
                   },
                 ]
               : []),
             ...otherZoneRoots.map((otherRoot, idx) => {
               const targetInfo = resolveThreadTarget(otherRoot, activeWs, turns, settings);
-              const otherIdent = branchIdentityMap.get(otherRoot.id);
+              const agentName =
+                PROVIDER_MODELS[targetInfo.provider]?.label ?? targetInfo.provider;
+              const hostLabel = targetInfo.sshHost || 'This computer';
               return {
                 id: `merge-zone-${otherRoot.id}`,
-                label: `Merge summary to ${targetInfo.agentLabel} (${otherIdent?.name ?? 'main'})`,
+                label: `Merge into ${agentName}`,
+                sublabel: hostLabel,
                 disabled: !canMergeAcrossZones,
-                dividerBefore: idx === 0 && menuThread.parentThreadId === null,
+                dividerBefore:
+                  idx === 0 && menuThread.parentThreadId === null && !canUndoMenuMerge,
                 icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-                onClick: () => setMergeModalThreadId(menuThread.id, otherRoot.id),
+                onClick: () =>
+                  setMergeModalThreadId(menuThread.id, otherRoot.id, {
+                    sourceTurnId: effectiveMenuTurnId,
+                  }),
               };
             }),
-            ...(menuThread.parentThreadId === null && otherZoneRoots.length === 0
-              ? [
-                  {
-                    id: 'merge-disabled',
-                    label: 'Squash merge',
-                    disabled: true,
-                    icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-                    onClick: () => {},
-                  },
-                ]
-              : []),
+            {
+              id: 'merge-pick-node',
+              label:
+                menuThread.parentThreadId !== null || otherZoneRoots.length > 0
+                  ? 'Merge into specific node'
+                  : 'Squash merge',
+              disabled: !canMergeFromMenuNode,
+              dividerBefore:
+                menuThread.parentThreadId === null &&
+                otherZoneRoots.length === 0 &&
+                !canUndoMenuMerge,
+              icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
+              onClick: () =>
+                setMergeModalThreadId(menuThread.id, null, {
+                  sourceTurnId: effectiveMenuTurnId,
+                }),
+            },
             {
               id: 'compact-branch',
               label: 'Compact branch',

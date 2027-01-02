@@ -28,12 +28,14 @@ import {
   Maximize2,
   Minimize2,
   Pencil,
+  RotateCcw,
   Search,
   ShieldCheck,
   Terminal,
   Wrench,
   X,
 } from 'lucide-react';
+import { canUndoMergeTurn } from '../store/context';
 import { getRootAncestorId, resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import { isCLIProvider, PROVIDER_MODELS } from '../llm/streaming';
 import type { AgentWorkStep, ThreadNode, Turn } from '../types';
@@ -383,6 +385,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const stopStreamingTurn = useAppStore((s) => s.stopStreamingTurn);
   const toggleTurnContextMute = useAppStore((s) => s.toggleTurnContextMute);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const undoMergeTurn = useAppStore((s) => s.undoMergeTurn);
   const compactThread = useAppStore((s) => s.compactThread);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const setContextInspectorOpen = useAppStore((s) => s.setContextInspectorOpen);
@@ -664,9 +667,13 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
   const hasOtherAgentZones = threads.some(
     (t) => t.parentThreadId === null && t.id !== currentZoneRootId
   );
+  const hasOtherBranchesInWorkspace = threads.some((t) => t.id !== thread.id);
+  const hasAnyEffectiveTurns = report.effectiveTurns.length > 0;
   const hasCompletedOwnTurns = report.effectiveTurns.some(item => !item.isInherited);
   const canMergeCurrentThread =
-    hasCompletedOwnTurns && (parentThread !== null || hasOtherAgentZones);
+    hasAnyEffectiveTurns &&
+    (hasOtherBranchesInWorkspace ||
+      report.ownTurns.filter((t) => t.status === 'done').length >= 2);
 
   const handleTurnRightClick = (e: React.MouseEvent, turn: Turn) => {
     e.preventDefault();
@@ -785,6 +792,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     const targetBranchName = targetMeta?.name ?? 'main';
     const expandKey = keyOverride ?? turn.id;
     const isMergeExpanded = Boolean(expandedMergeIds[expandKey]);
+    const canUndoThisMerge = allowContextMenu && canUndoMergeTurn(turn, threads, turns);
 
     return (
       <section
@@ -798,22 +806,37 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
       >
         <div
           style={{ color: accentColor }}
-          className="flex items-center gap-2 text-xs font-medium"
+          className="flex items-center justify-between gap-2 flex-wrap text-xs font-medium"
         >
-          <GitMerge className="w-3.5 h-3.5 shrink-0" />
-          <span className="inline-flex items-center gap-1.5 flex-wrap">
-            <span>Merged:</span>
-            {renderBranchLink(sourceBranchName, turn.mergedFromThreadId)}
-            {turn.mergedFromAgentLabel && (
-              <span className="text-[11px] font-normal text-muted">
-                ({turn.mergedFromAgentLabel})
-              </span>
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <GitMerge className="w-3.5 h-3.5 shrink-0" />
+            <span className="inline-flex items-center gap-1.5 flex-wrap">
+              <span>Merged:</span>
+              {renderBranchLink(sourceBranchName, turn.mergedFromThreadId)}
+              {turn.mergedFromAgentLabel && (
+                <span className="text-[11px] font-normal text-muted">
+                  ({turn.mergedFromAgentLabel})
+                </span>
+              )}
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              {renderBranchLink(targetBranchName, turn.threadId)}
+            </span>
+            {allowContextMenu && turn.excludedFromContext && (
+              <span className="text-muted-light font-normal">· Excluded from context</span>
             )}
-            <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            {renderBranchLink(targetBranchName, turn.threadId)}
-          </span>
-          {allowContextMenu && turn.excludedFromContext && (
-            <span className="text-muted-light font-normal">· Excluded from context</span>
+          </div>
+
+          {canUndoThisMerge && (
+            <button
+              type="button"
+              onClick={() => void undoMergeTurn(turn.id)}
+              title="Undo merge (no chat sent yet)"
+              aria-label="Undo merge"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sage-hairline bg-surface hover:bg-danger-surface hover:border-danger/35 text-[11px] font-medium text-muted hover:text-danger transition-colors cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Undo merge</span>
+            </button>
           )}
         </div>
 
@@ -1477,12 +1500,26 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 window.getSelection()?.removeAllRanges();
               },
             },
+            ...(canUndoMergeTurn(turnContextMenu.turn, threads, turns)
+              ? [
+                  {
+                    id: 'undo-merge',
+                    label: 'Undo merge',
+                    sublabel: 'Reset',
+                    icon: <RotateCcw className="w-4 h-4 text-danger" />,
+                    onClick: () => void undoMergeTurn(turnContextMenu.turn.id),
+                  },
+                ]
+              : []),
             {
               id: 'merge',
               label: hasOtherAgentZones && !parentThread ? 'Squash merge to another agent' : 'Squash merge',
               disabled: !canMergeCurrentThread,
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-              onClick: () => setMergeModalThreadId(thread.id),
+              onClick: () =>
+                setMergeModalThreadId(thread.id, null, {
+                  sourceTurnId: turnContextMenu.turn.id,
+                }),
             },
             {
               id: 'compact',

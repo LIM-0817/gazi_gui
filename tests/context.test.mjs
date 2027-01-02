@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { contextFor, mergeInputs, nativeSessionFor } from '../src/store/context.ts';
+import { canUndoMergeTurn, contextFor, mergeInputs, mergeInputsForTarget, nativeSessionFor } from '../src/store/context.ts';
 
 const key = 'claude-cli@dev';
 const root = {
@@ -177,4 +177,75 @@ test('detached cross-agent merge remains valid after source agent removal', () =
     report.effectiveTurns.map((t) => t.turn.id),
     ['a', 'm_detached', 'after_detached']
   );
+});
+
+test('mergeInputsForTarget supports parent->child, sibling->sibling, node-specific ranges, and cross-agent merges', () => {
+  const a2 = { ...a, id: 'a2', index: 1, sourceTurnIds: ['a'], assistantResponse: 'root second' };
+  const a3 = { ...a, id: 'a3', index: 2, sourceTurnIds: ['a', 'a2'], assistantResponse: 'root third' };
+  const sibling = { id: 'sibling', workspaceId: 'ws', parentThreadId: 'root', forkFromTurnId: 'a' };
+  const s1 = { ...a, id: 's1', threadId: 'sibling', index: 0, sourceTurnIds: ['a'], assistantResponse: 'sibling one' };
+  const grand = { id: 'grand', workspaceId: 'ws', parentThreadId: 'child', forkFromTurnId: 'b' };
+  const g1 = { ...a, id: 'g1', threadId: 'grand', index: 0, sourceTurnIds: ['a', 'b'], assistantResponse: 'grand one' };
+  const otherAgent = { id: 'agent2', workspaceId: 'ws', parentThreadId: null, forkFromTurnId: null };
+  const o1 = { ...a, id: 'o1', threadId: 'agent2', index: 0, sourceTurnIds: [], assistantResponse: 'agent2 one' };
+
+  const allThreads = [root, child, sibling, grand, otherAgent];
+  const allTurns = [a, a2, a3, b, s1, g1, o1];
+  const reportOf = (tid) => contextFor('ws', allThreads, allTurns, tid);
+
+  // 1) Parent (root) -> Child (forked at 'a'): only unshared turns after fork ('a2', 'a3') are merged
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('root'), reportOf('child')).map((t) => t.id),
+    ['a2', 'a3']
+  );
+
+  // 2) Dragging specific earlier node 'a2' of Parent -> Child merges only up to 'a2' (excludes 'a3')
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('root'), reportOf('child'), { sourceTurnId: 'a2' }).map((t) => t.id),
+    ['a2']
+  );
+
+  // 3) Dragging ancestor 'a' (already inherited by Child) -> Child yields 0 unshared turns
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('root'), reportOf('child'), { sourceTurnId: 'a' }).map((t) => t.id),
+    []
+  );
+
+  // 4) Sibling -> Sibling excludes shared root prefix 'a'
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('child'), reportOf('sibling')).map((t) => t.id),
+    ['b']
+  );
+
+  // 5) Grandchild -> Root includes both intermediate child 'b' and grandchild 'g1'
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('grand'), reportOf('root'), { targetTurnId: 'a' }).map((t) => t.id),
+    ['b', 'g1']
+  );
+
+  // 6) Cross-agent Squad merge respects sourceTurnId
+  assert.deepEqual(
+    mergeInputsForTarget(reportOf('root'), reportOf('agent2'), {
+      sourceTurnId: 'a2',
+      targetTurnId: 'o1',
+      crossZone: true,
+    }).map((t) => t.id),
+    ['a', 'a2']
+  );
+});
+
+test('canUndoMergeTurn allows resetting a merge only before any subsequent chat or fork', () => {
+  // Undoable right after merge (no chat sent after merge)
+  assert.equal(canUndoMergeTurn(merge, [root, child], [a, b, merge]), true);
+
+  // Blocked once a chat turn is sent after the merge
+  const afterChat = { ...a, id: 'c_after', index: 2, kind: 'chat' };
+  assert.equal(canUndoMergeTurn(merge, [root, child], [a, b, merge, afterChat]), false);
+
+  // Blocked if a child branch forked directly from the merge turn
+  const forkedFromMerge = { id: 'f_m', workspaceId: 'ws', parentThreadId: 'root', forkFromTurnId: 'm' };
+  assert.equal(canUndoMergeTurn(merge, [root, child, forkedFromMerge], [a, b, merge]), false);
+
+  // Non-merge turns are never undoable via canUndoMergeTurn
+  assert.equal(canUndoMergeTurn(a, [root], [a]), false);
 });

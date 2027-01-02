@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.5-10B981?style=flat-square" alt="v0.2.5" />
+  <img src="https://img.shields.io/badge/Version-v0.2.6-10B981?style=flat-square" alt="v0.2.6" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -207,7 +207,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.5-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.6-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -216,7 +216,14 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.5`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.5) — Agent Image Rendering, Image Lightbox & Stationary Reading Scroll *(Latest)*
+### [`v0.2.6`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.6) — Drag-and-Drop Node-to-Node Merge, Target Node Selection & One-Click Undo Merge *(Latest)*
+Expanded Squash Merge across both Single-Chat sessions and Multi-Agent Squads with interactive node-to-node drag-and-drop, specific target node selection, and pre-chat merge reset:
+- **Drag-and-Drop Node-to-Node Merge on 2D Canvas**: Click and drag any completed question node onto any other node (or Squad agent header card) in **both Single-Chat sessions and Multi-Agent Squads**. A live magnetic dashed merge curve snaps onto valid destinations and opens the Squash Merge dialog pre-bound to that exact `(Source Node → Target Node)` pair—supporting `child → parent`, `parent → child`, `sibling → sibling`, `grandchild → root`, and cross-agent merges.
+- **Target Agent, Branch & Specific Node Selection**: Choose both the **source range** (`Up to Qk` vs `Branch HEAD`) and the exact **destination branch and node** (`HEAD` appends directly; selecting an earlier node `Qk` automatically forks a new branch from `Qk` so subsequent turns on the original branch stay untouched).
+- **One-Click `Undo Merge` Before Sending Next Chat**: Reset any accidental merge before sending a follow-up chat via the inline **`Undo`** button on 2D Canvas merge cards, **`Undo merge`** on Focus Chat `Merged:` logs, or right-click **`Undo merge`** across Canvas, Chat, and Branch Graph (cleanly removing any auto-forked mid-branch merge lane as well).
+- **Untruncated Context Menus**: Expanded right-click context menus to adaptive widths (`max-w-[368px]`) with dedicated server/host sub-labels (`Merge into Antigravity CLI` · `This computer`) so agent and host names are never clipped.
+
+### [`v0.2.5`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.5) — Agent Image Rendering, Image Lightbox & Stationary Reading Scroll
 Added local & SSH image rendering across Focus Chat and the Workspace File Explorer, plus stationary reading scroll with a floating jump-to-bottom control:
 - **Inline Agent Image Rendering (`![alt](path)`)**: Renders plots, figures, and generated images referenced in agent Markdown responses directly inside Focus Chat on both **`This computer`** and **remote SSH servers**—without ever auto-fetching external `http(s)://` URLs (`img-src 'self' data: blob:` CSP remains strictly enforced).
 - **Clickable Underlined Image Paths & Interactive Lightbox Popup**: Automatically underlines image file paths mentioned by CLI agents (Markdown links, `file://` URIs, inline code spans like `` `results/plot.png` ``, and bare prose paths like `/tmp/figure.png`). Clicking any underlined path or inline image opens a zoomable **Image Lightbox Popup** (`+/-`, double-click zoom, `⌘+`/`⌘-`, one-click **`Copy path`**, and `Esc`/backdrop dismiss).

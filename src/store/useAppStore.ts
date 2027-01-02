@@ -1,4 +1,4 @@
-import { contextFor, mergeInputs, nativeSessionFor } from './context.ts';
+import { canUndoMergeTurn, contextFor, mergeInputs, mergeInputsForTarget, nativeSessionFor } from './context.ts';
 import {
   applyCredentialsDraft,
   classifyEndpointBaseUrl,
@@ -83,9 +83,22 @@ function inactiveSessions(thread: ThreadNode) {
     [key, {...session, contextTurnIds: undefined}]));
 }
 
+interface PersistedMergeValidationOpts {
+  sourceTurnId?: string | null;
+  targetReportThreadId?: string;
+  targetTurnId?: string | null;
+  crossZone?: boolean;
+  newMergeBranch?: ThreadNode;
+}
+
 // Compare the exact model inputs with IndexedDB before dispatch. Other tabs may
 // have muted a source or appended a turn since this workspace was loaded.
-async function persistedContext(report: ContextLineageReport, append?: Turn, expectedMerge?: Turn[]) {
+async function persistedContext(
+  report: ContextLineageReport,
+  append?: Turn,
+  expectedMerge?: Turn[],
+  mergeOpts?: PersistedMergeValidationOpts
+) {
   const {workspaceId, id} = report.targetThread;
   return db.transaction('rw', db.threads, db.turns, async () => {
     const [threads, turns] = await Promise.all([
@@ -102,9 +115,25 @@ async function persistedContext(report: ContextLineageReport, append?: Turn, exp
     if (append && current.ownTurns.some(t => t.status === 'streaming')) return false;
     if (append?.kind === 'merge') {
       const source = contextFor(workspaceId, threads, turns, append.mergedFromThreadId ?? '');
-      const inputs = mergeInputs(source);
-      if (!source || source.targetThread.id === id || !expectedMerge ||
+      const targetForInputs = contextFor(
+        workspaceId,
+        threads,
+        turns,
+        mergeOpts?.targetReportThreadId ?? id
+      );
+      const inputs = mergeInputsForTarget(source, targetForInputs, mergeOpts);
+      if (!source || !targetForInputs || !expectedMerge ||
           !sameInputs(inputs, expectedMerge)) return false;
+      if (mergeOpts?.newMergeBranch) {
+        const nb = mergeOpts.newMergeBranch;
+        if (nb.parentThreadId !== id || !nb.forkFromTurnId) return false;
+        const anchor = current.ownTurns.find(t => t.id === nb.forkFromTurnId);
+        if (!anchor || anchor.status === 'streaming') return false;
+        await db.threads.add(nb);
+        await db.turns.add(append);
+        return true;
+      }
+      if (source.targetThread.id === id) return false;
     }
     if (append) {
       await db.turns.add(append);
@@ -566,9 +595,11 @@ interface AppState {
   navIndex: number;
   isSearchOpen: boolean;
 
-  // Squash Merge Modal source & optional target thread ID
+  // Squash Merge Modal source & optional target thread/turn IDs
   mergeModalThreadId: string | null;
   mergeModalTargetThreadId: string | null;
+  mergeModalSourceTurnId: string | null;
+  mergeModalTargetTurnId: string | null;
   // Rename Branch Modal target thread ID
   renameBranchModalThreadId: string | null;
   isNewChatModalOpen: boolean;
@@ -705,7 +736,11 @@ interface AppState {
   closeSplitView: () => void;
   promoteSplitToPrimary: () => Promise<void>;
   setHoveredThreadId: (threadId: string | null) => void;
-  setMergeModalThreadId: (threadId: string | null, targetThreadId?: string | null) => void;
+  setMergeModalThreadId: (
+    threadId: string | null,
+    targetThreadId?: string | null,
+    opts?: { sourceTurnId?: string | null; targetTurnId?: string | null }
+  ) => void;
   setRenameBranchModalThreadId: (threadId: string | null) => void;
 
   setSettingsOpen: (open: boolean) => void;
@@ -752,16 +787,24 @@ interface AppState {
     childThreadId: string,
     signal: AbortSignal,
     onDelta: (delta: string) => void,
-    useSourceAgent?: boolean
+    useSourceAgent?: boolean,
+    opts?: {
+      sourceTurnId?: string | null;
+      targetThreadId?: string | null;
+      targetTurnId?: string | null;
+    }
   ) => Promise<void>;
   commitSquashMerge: (opts: {
     childThreadId: string;
+    sourceTurnId?: string | null;
     targetThreadId?: string | null;
+    targetTurnId?: string | null;
     summaryText: string;
     draftSources: string[];
     followUpPrompt?: string;
     navigateToParent?: boolean;
   }) => Promise<void>;
+  undoMergeTurn: (turnId: string) => Promise<void>;
 
   stopStreamingTurn: (turnId: string) => void;
   toggleTurnContextMute: (turnId: string) => Promise<void>;
@@ -808,6 +851,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   isSearchOpen: false,
   mergeModalThreadId: null,
   mergeModalTargetThreadId: null,
+  mergeModalSourceTurnId: null,
+  mergeModalTargetTurnId: null,
   renameBranchModalThreadId: null,
   isNewChatModalOpen: false,
   newChatPresetSshHost: null,
@@ -1877,10 +1922,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
   setHoveredThreadId: (threadId) => set({ hoveredThreadId: threadId }),
-  setMergeModalThreadId: (threadId, targetThreadId = null) =>
+  setMergeModalThreadId: (threadId, targetThreadId = null, opts) =>
     set({
       mergeModalThreadId: threadId,
       mergeModalTargetThreadId: threadId ? targetThreadId : null,
+      mergeModalSourceTurnId: threadId ? opts?.sourceTurnId ?? null : null,
+      mergeModalTargetTurnId: threadId ? opts?.targetTurnId ?? null : null,
     }),
   setRenameBranchModalThreadId: (threadId) => set({ renameBranchModalThreadId: threadId }),
 
@@ -4251,18 +4298,50 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  generateMergeSummaryDraft: async (childThreadId, signal, onDelta, useSourceAgent = false) => {
+  generateMergeSummaryDraft: async (
+    childThreadId,
+    signal,
+    onDelta,
+    useSourceAgent = false,
+    opts
+  ) => {
     const state = get();
-    const childThread = state.threads.find((t) => t.id === childThreadId);
+    const isSplitPool =
+      !state.threads.some((t) => t.id === childThreadId) &&
+      state.splitThreads.some((t) => t.id === childThreadId);
+    const poolThreads = isSplitPool ? state.splitThreads : state.threads;
+    const poolTurns = isSplitPool ? state.splitTurns : state.turns;
+
+    const childThread = poolThreads.find((t) => t.id === childThreadId);
     if (!childThread) throw new Error('Source branch not found.');
 
+    const targetThread = opts?.targetThreadId
+      ? poolThreads.find((t) => t.id === opts.targetThreadId) ?? null
+      : null;
+    const crossZone = Boolean(
+      targetThread &&
+        getRootAncestorId(childThread.id, poolThreads) !==
+          getRootAncestorId(targetThread.id, poolThreads)
+    );
+
     const report = state.buildContextReport(childThreadId);
-    const childTurns = mergeInputs(report);
+    const targetReport = targetThread ? state.buildContextReport(targetThread.id) : null;
+    const mergeOpts = {
+      sourceTurnId: opts?.sourceTurnId ?? null,
+      targetTurnId: opts?.targetTurnId ?? null,
+      crossZone,
+    };
+    const childTurns = mergeInputsForTarget(report, targetReport, mergeOpts);
     if (!report || !childTurns.length) {
-      throw new Error('No completed turns available to merge.');
+      throw new Error('No unshared completed turns available to merge into this target.');
     }
-    if (!await persistedContext(report) ||
-        JSON.stringify(mergeInputs(get().buildContextReport(childThreadId))) !== JSON.stringify(childTurns)) {
+    const latestSourceReport = get().buildContextReport(childThreadId);
+    const latestTargetReport = targetThread ? get().buildContextReport(targetThread.id) : null;
+    if (
+      !(await persistedContext(report)) ||
+      JSON.stringify(mergeInputsForTarget(latestSourceReport, latestTargetReport, mergeOpts)) !==
+        JSON.stringify(childTurns)
+    ) {
       throw new Error('Conversation context changed. Please regenerate the summary.');
     }
     signal.throwIfAborted();
@@ -4270,7 +4349,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const sourceTarget = resolveThreadTarget(
       childThread,
       wsForMerge,
-      state.turns,
+      poolTurns,
       state.settings
     );
     await summarizeBranchForMerge({
@@ -4287,7 +4366,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   commitSquashMerge: async ({
     childThreadId,
+    sourceTurnId = null,
     targetThreadId,
+    targetTurnId = null,
     summaryText,
     draftSources,
     followUpPrompt,
@@ -4297,48 +4378,114 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!trimmed) return;
 
     const state = get();
-    const childThread = state.threads.find((t) => t.id === childThreadId);
+    const isSplitPool =
+      !state.threads.some((t) => t.id === childThreadId) &&
+      state.splitThreads.some((t) => t.id === childThreadId);
+    const poolThreads = isSplitPool ? state.splitThreads : state.threads;
+    const poolTurns = isSplitPool ? state.splitTurns : state.turns;
+
+    const childThread = poolThreads.find((t) => t.id === childThreadId);
     if (!childThread) throw new Error('Source branch not found.');
 
     const destId = targetThreadId ?? childThread.parentThreadId;
-    if (!destId || destId === childThread.id) throw new Error('Choose a different target branch.');
+    if (!destId) throw new Error('Choose a target branch or node.');
 
-    const parentThread = state.threads.find((t) => t.id === destId);
+    const parentThread = poolThreads.find((t) => t.id === destId);
     if (!parentThread) throw new Error('Target branch not found.');
 
-    const childTurns = mergeInputs(state.buildContextReport(childThreadId));
-    const sourceTurnIds = childTurns.map(t => t.id);
-    if (!sourceTurnIds.length || sourceTurnIds.length !== draftSources.length ||
-        sourceTurnIds.some((id, i) => id !== draftSources[i])) {
-      throw new Error('Source context changed. Please regenerate the summary.');
-    }
-    const lastChildTurn = childTurns.at(-1);
+    const wsThreads = poolThreads.filter((t) => t.workspaceId === parentThread.workspaceId);
+    const crossZone =
+      getRootAncestorId(childThread.id, wsThreads) !==
+      getRootAncestorId(parentThread.id, wsThreads);
+
     const parent = state.buildContextReport(parentThread.id);
     if (!parent) throw new Error('Invalid target context.');
     const parentTurns = parent.ownTurns;
+    const lastTargetTurn = parentTurns.at(-1) ?? null;
+    const isMidBranchMerge = Boolean(
+      targetTurnId && lastTargetTurn && targetTurnId !== lastTargetTurn.id
+    );
+
+    if (destId === childThread.id && !isMidBranchMerge) {
+      throw new Error('Choose a different branch or an earlier node to merge into.');
+    }
+
+    const mergeOpts = {
+      sourceTurnId,
+      targetTurnId,
+      crossZone,
+    };
+    const childTurns = mergeInputsForTarget(
+      state.buildContextReport(childThreadId),
+      parent,
+      mergeOpts
+    );
+    const sourceTurnIds = childTurns.map((t) => t.id);
+    if (
+      !sourceTurnIds.length ||
+      sourceTurnIds.length !== draftSources.length ||
+      sourceTurnIds.some((id, i) => id !== draftSources[i])
+    ) {
+      throw new Error('Source context changed. Please regenerate the summary.');
+    }
+    const lastChildTurn = childTurns.at(-1);
 
     // Compute DFS branch identifier and color at merge time as a persistent fallback
-    const wsThreads = state.threads.filter((t) => t.workspaceId === parentThread.workspaceId);
     const { identityMap } = computeWorkspaceBranchIdentities(wsThreads);
     const childIdent = identityMap.get(childThread.id);
     const childBranchName = childIdent?.name ?? 'branch';
     const childBranchColor = childIdent?.color ?? '#9b7bf7';
 
     const wsObj = state.workspaces.find((w) => w.id === parentThread.workspaceId);
-    const sourceTarget = resolveThreadTarget(childThread, wsObj, state.turns, state.settings);
-    const destTarget = resolveThreadTarget(parentThread, wsObj, state.turns, state.settings);
-    const isSameZoneDirectParent = childThread.parentThreadId === parentThread.id;
-
-    if (!isSameZoneDirectParent &&
-        getRootAncestorId(childThread.id, wsThreads) === getRootAncestorId(parentThread.id, wsThreads)) {
-      throw new Error('Choose the direct parent or a different agent zone.');
-    }
+    const sourceTarget = resolveThreadTarget(childThread, wsObj, poolTurns, state.settings);
+    const destTarget = resolveThreadTarget(parentThread, wsObj, poolTurns, state.settings);
     const now = Date.now();
+
+    let newMergeBranch: ThreadNode | undefined;
+    let effectiveDestThreadId = parentThread.id;
+    let mergeTurnIndex = parentTurns.length;
+
+    if (isMidBranchMerge && targetTurnId) {
+      const anchorTurn = parentTurns.find((t) => t.id === targetTurnId);
+      if (!anchorTurn) throw new Error('Selected target node was not found.');
+      if (anchorTurn.status === 'streaming') {
+        throw new Error('Wait for the target node to finish.');
+      }
+      const ACCENTS: Array<NonNullable<ThreadNode['colorAccent']>> = [
+        'emerald',
+        'indigo',
+        'amber',
+        'rose',
+        'cyan',
+      ];
+      newMergeBranch = {
+        id: uid('thread'),
+        workspaceId: parentThread.workspaceId,
+        title: `Merged ${childBranchName}`,
+        parentThreadId: parentThread.id,
+        forkFromTurnId: anchorTurn.id,
+        colorAccent: ACCENTS[wsThreads.length % ACCENTS.length],
+        position: {
+          x: parentThread.position.x + 340,
+          y: parentThread.position.y + 120,
+        },
+        sshHost: parentThread.sshHost,
+        workingDir: parentThread.workingDir,
+        agentProvider: parentThread.agentProvider,
+        agentModelId: parentThread.agentModelId,
+        agentEffort: parentThread.agentEffort,
+        createdAt: now,
+        updatedAt: now,
+      };
+      effectiveDestThreadId = newMergeBranch.id;
+      mergeTurnIndex = 0;
+    }
+
     const mergeTurn: Turn = {
       id: uid('turn'),
       workspaceId: parentThread.workspaceId,
-      threadId: parentThread.id,
-      index: parentTurns.length,
+      threadId: effectiveDestThreadId,
+      index: mergeTurnIndex,
       kind: 'merge',
       sourceTurnIds,
       mergedFromThreadId: childThread.id,
@@ -4347,6 +4494,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       mergedFromBranchName: childBranchName,
       mergedFromBranchColor: childBranchColor,
       mergedFromAgentLabel: sourceTarget.agentLabel,
+      ...(newMergeBranch ? { createdMergeBranch: true } : {}),
       userPrompt: `[Squash Merge] Key conclusions from "${childBranchName}" (${sourceTarget.agentLabel})`,
       assistantResponse: trimmed,
       status: 'done',
@@ -4355,61 +4503,88 @@ export const useAppStore = create<AppState>((set, get) => ({
       createdAt: now,
     };
 
-    if (parent.ownTurns.some(t => t.status === 'streaming')) {
+    if (parent.ownTurns.some((t) => t.status === 'streaming')) {
       throw new Error('Please wait for the destination agent to finish.');
     }
-    if (!await persistedContext(parent, mergeTurn, childTurns)) {
+    if (
+      !(await persistedContext(parent, mergeTurn, childTurns, {
+        sourceTurnId,
+        targetReportThreadId: parentThread.id,
+        targetTurnId,
+        crossZone,
+        newMergeBranch,
+      }))
+    ) {
       throw new Error('The destination or source changed. Reload and regenerate the summary.');
     }
     await db.threads.update(parentThread.id, { updatedAt: now });
-    if (isSameZoneDirectParent) {
-      await db.threads.update(childThread.id, { collapsedOnCanvas: true });
-    }
     await db.workspaces.update(parentThread.workspaceId, { updatedAt: now });
 
-    if (get().activeWorkspaceId !== parentThread.workspaceId) return;
-    const nextMode: ViewMode =
-      followUpPrompt !== undefined ? 'focus' : get().viewMode;
-
-    set((prev) => {
-      const nextThreads = prev.threads.map((t) =>
-        t.id === parentThread.id
-          ? { ...t, updatedAt: now }
-          : isSameZoneDirectParent && t.id === childThread.id
-          ? { ...t, collapsedOnCanvas: true }
-          : t
-      );
-      const nextSplitId =
-        prev.splitThreadId === childThread.id ? null : prev.splitThreadId;
-      return {
-        turns: [...prev.turns, mergeTurn],
-        threads: nextThreads,
+    if (isSplitPool) {
+      if (get().splitWorkspaceId !== parentThread.workspaceId) return;
+      set((prev) => ({
+        splitTurns: [...prev.splitTurns, mergeTurn],
+        splitThreads: newMergeBranch
+          ? [
+              ...prev.splitThreads.map((t) =>
+                t.id === parentThread.id ? { ...t, updatedAt: now } : t
+              ),
+              newMergeBranch,
+            ]
+          : prev.splitThreads.map((t) =>
+              t.id === parentThread.id ? { ...t, updatedAt: now } : t
+            ),
+        splitThreadId: navigateToParent ? effectiveDestThreadId : prev.splitThreadId,
         mergeModalThreadId: null,
         mergeModalTargetThreadId: null,
-        ...(navigateToParent
-          ? {
-              viewMode: nextMode,
-              activeThreadId: parentThread.id,
-              focusedTurnId: mergeTurn.id,
-              splitThreadId: nextSplitId,
-              workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
-                workspaceId: parentThread.workspaceId,
-                threads: nextThreads,
+        mergeModalSourceTurnId: null,
+        mergeModalTargetTurnId: null,
+      }));
+    } else {
+      if (get().activeWorkspaceId !== parentThread.workspaceId) return;
+      const nextMode: ViewMode =
+        followUpPrompt !== undefined ? 'focus' : get().viewMode;
+
+      set((prev) => {
+        const updatedThreads = prev.threads.map((t) =>
+          t.id === parentThread.id ? { ...t, updatedAt: now } : t
+        );
+        const nextThreads = newMergeBranch
+          ? [...updatedThreads, newMergeBranch]
+          : updatedThreads;
+        const nextSplitId =
+          prev.splitThreadId === childThread.id ? prev.splitThreadId : prev.splitThreadId;
+        return {
+          turns: [...prev.turns, mergeTurn],
+          threads: nextThreads,
+          mergeModalThreadId: null,
+          mergeModalTargetThreadId: null,
+          mergeModalSourceTurnId: null,
+          mergeModalTargetTurnId: null,
+          ...(navigateToParent
+            ? {
                 viewMode: nextMode,
-                activeThreadId: parentThread.id,
+                activeThreadId: effectiveDestThreadId,
                 focusedTurnId: mergeTurn.id,
-                splitThreadId: nextSplitId,
-              }),
-              ...pushNavSnapshot(prev, {
-                workspaceId: parentThread.workspaceId,
-                viewMode: nextMode,
-                activeThreadId: parentThread.id,
-                focusedTurnId: mergeTurn.id,
-              }),
-            }
-          : {}),
-      };
-    });
+                workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+                  workspaceId: parentThread.workspaceId,
+                  threads: nextThreads,
+                  viewMode: nextMode,
+                  activeThreadId: effectiveDestThreadId,
+                  focusedTurnId: mergeTurn.id,
+                  splitThreadId: nextSplitId,
+                }),
+                ...pushNavSnapshot(prev, {
+                  workspaceId: parentThread.workspaceId,
+                  viewMode: nextMode,
+                  activeThreadId: effectiveDestThreadId,
+                  focusedTurnId: mergeTurn.id,
+                }),
+              }
+            : {}),
+        };
+      });
+    }
 
     void get().refreshWorkspaceMeta();
 
@@ -4417,8 +4592,130 @@ export const useAppStore = create<AppState>((set, get) => ({
       const dispatchText =
         followUpPrompt.trim() ||
         'Review the merged conclusions and continue based on them.';
-      await get().sendPromptInThread(parentThread.id, dispatchText);
+      await get().sendPromptInThread(effectiveDestThreadId, dispatchText);
     }
+  },
+
+  undoMergeTurn: async (turnId) => {
+    const state = get();
+    const inPrimary = state.turns.some((t) => t.id === turnId);
+    const inSplit = !inPrimary && state.splitTurns.some((t) => t.id === turnId);
+    if (!inPrimary && !inSplit) return;
+
+    const poolThreads = inSplit ? state.splitThreads : state.threads;
+    const poolTurns = inSplit ? state.splitTurns : state.turns;
+    const mergeTurn = poolTurns.find((t) => t.id === turnId);
+    if (!mergeTurn || !canUndoMergeTurn(mergeTurn, poolThreads, poolTurns)) return;
+
+    const hostThread = poolThreads.find((t) => t.id === mergeTurn.threadId);
+    if (!hostThread) return;
+
+    const remainingOnHost = poolTurns
+      .filter((t) => t.threadId === hostThread.id && t.id !== turnId)
+      .sort((a, b) => a.index - b.index);
+    const removeCreatedBranch = Boolean(
+      mergeTurn.createdMergeBranch &&
+        remainingOnHost.length === 0 &&
+        !poolThreads.some((th) => th.parentThreadId === hostThread.id)
+    );
+    const reindexedHostTurns = remainingOnHost.map((t, idx) =>
+      t.index === idx ? t : { ...t, index: idx }
+    );
+    const reindexedMap = new Map(reindexedHostTurns.map((t) => [t.id, t]));
+    const now = Date.now();
+
+    await db.transaction('rw', db.workspaces, db.threads, db.turns, async () => {
+      await db.turns.delete(turnId);
+      if (removeCreatedBranch) {
+        await db.threads.delete(hostThread.id);
+      } else {
+        for (const rt of reindexedHostTurns) {
+          if (rt.index !== remainingOnHost.find((x) => x.id === rt.id)?.index) {
+            await db.turns.update(rt.id, { index: rt.index });
+          }
+        }
+        await db.threads.update(hostThread.id, { updatedAt: now });
+      }
+      if (mergeTurn.mergedFromThreadId) {
+        const src = await db.threads.get(mergeTurn.mergedFromThreadId);
+        if (src?.collapsedOnCanvas) {
+          await db.threads.update(src.id, { collapsedOnCanvas: false });
+        }
+      }
+      await db.workspaces.update(hostThread.workspaceId, { updatedAt: now });
+    });
+
+    if (inSplit) {
+      set((prev) => {
+        const nextSplitThreads = removeCreatedBranch
+          ? prev.splitThreads.filter((t) => t.id !== hostThread.id)
+          : prev.splitThreads.map((t) =>
+              t.id === hostThread.id
+                ? { ...t, updatedAt: now }
+                : t.id === mergeTurn.mergedFromThreadId && t.collapsedOnCanvas
+                ? { ...t, collapsedOnCanvas: false }
+                : t
+            );
+        const nextSplitTurns = prev.splitTurns
+          .filter((t) => t.id !== turnId)
+          .map((t) => reindexedMap.get(t.id) ?? t);
+        const nextSplitThreadId =
+          removeCreatedBranch && prev.splitThreadId === hostThread.id
+            ? hostThread.parentThreadId ?? nextSplitThreads[0]?.id ?? null
+            : prev.splitThreadId;
+        return {
+          splitThreads: nextSplitThreads,
+          splitTurns: nextSplitTurns,
+          splitThreadId: nextSplitThreadId,
+        };
+      });
+    } else {
+      set((prev) => {
+        const nextThreads = (
+          removeCreatedBranch
+            ? prev.threads.filter((t) => t.id !== hostThread.id)
+            : prev.threads.map((t) =>
+                t.id === hostThread.id ? { ...t, updatedAt: now } : t
+              )
+        ).map((t) =>
+          t.id === mergeTurn.mergedFromThreadId && t.collapsedOnCanvas
+            ? { ...t, collapsedOnCanvas: false }
+            : t
+        );
+        const nextTurns = prev.turns
+          .filter((t) => t.id !== turnId)
+          .map((t) => reindexedMap.get(t.id) ?? t);
+        const fallbackThreadId =
+          removeCreatedBranch && prev.activeThreadId === hostThread.id
+            ? hostThread.parentThreadId ?? nextThreads[0]?.id ?? null
+            : prev.activeThreadId;
+        const fallbackFocusedTurnId =
+          removeCreatedBranch && prev.activeThreadId === hostThread.id
+            ? hostThread.forkFromTurnId ?? null
+            : prev.focusedTurnId === turnId
+            ? reindexedHostTurns.at(-1)?.id ?? null
+            : prev.focusedTurnId;
+        return {
+          threads: nextThreads,
+          turns: nextTurns,
+          activeThreadId: fallbackThreadId,
+          focusedTurnId: fallbackFocusedTurnId,
+          workspaceViewStates: recordWorkspaceViewState(prev.workspaceViewStates, {
+            workspaceId: hostThread.workspaceId,
+            threads: nextThreads,
+            viewMode: prev.viewMode,
+            activeThreadId: fallbackThreadId,
+            focusedTurnId: fallbackFocusedTurnId,
+            splitThreadId:
+              removeCreatedBranch && prev.splitThreadId === hostThread.id
+                ? null
+                : prev.splitThreadId,
+          }),
+        };
+      });
+    }
+
+    void get().refreshWorkspaceMeta();
   },
 
   stopStreamingTurn: (turnId) => {

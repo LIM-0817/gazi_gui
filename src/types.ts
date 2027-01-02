@@ -133,6 +133,7 @@ export interface Turn {
   mergedFromBranchName?: string; // 병합 시점 하위 브랜치 식별자 (예: branch-3)
   mergedFromBranchColor?: string;
   mergedFromAgentLabel?: string; // 병합 원본 에이전트 + 서버 (예: Codex CLI @ lcdd)
+  createdMergeBranch?: boolean;  // true if merging onto an earlier non-HEAD node auto-forked this branch
   userPrompt: string;
   attachments?: ContextAttachment[];
   thinkingText?: string;

@@ -165,6 +165,100 @@ export function mergeInputs(report: ContextLineageReport | null) {
   return report?.effectiveTurns.filter(item => !item.isInherited).map(item => item.turn) ?? [];
 }
 
+/**
+ * Computes the turns from `sourceReport` (optionally up to `sourceTurnId`) that are not already
+ * part of `targetReport`'s context (optionally up to `targetTurnId`).
+ * Supports child->parent, parent->child, sibling->sibling, mid-branch node merges, and cross-agent Squad merges.
+ */
+export function mergeInputsForTarget(
+  sourceReport: ContextLineageReport | null,
+  targetReport?: ContextLineageReport | null,
+  opts?: {
+    sourceTurnId?: string | null;
+    targetTurnId?: string | null;
+    crossZone?: boolean;
+  }
+): Turn[] {
+  if (!sourceReport) return [];
+  let sourceItems = sourceReport.effectiveTurns;
+  if (opts?.sourceTurnId) {
+    const idx = sourceItems.findIndex((item) => item.turn.id === opts.sourceTurnId);
+    if (idx >= 0) {
+      sourceItems = sourceItems.slice(0, idx + 1);
+    } else {
+      const cmpIdx = sourceItems.findIndex(
+        (item) =>
+          item.turn.kind === 'compact' &&
+          item.turn.compactedTurnIds?.includes(opts.sourceTurnId!)
+      );
+      if (cmpIdx >= 0) {
+        sourceItems = sourceItems.slice(0, cmpIdx + 1);
+      }
+    }
+  }
+
+  if (opts?.crossZone) {
+    const ownOnly = sourceItems.filter((item) => !item.isInherited).map((item) => item.turn);
+    return ownOnly.length > 0 ? ownOnly : sourceItems.map((item) => item.turn);
+  }
+
+  if (!targetReport) {
+    return sourceItems.filter((item) => !item.isInherited).map((item) => item.turn);
+  }
+
+  let targetItems = targetReport.effectiveTurns;
+  if (opts?.targetTurnId) {
+    const tIdx = targetItems.findIndex((item) => item.turn.id === opts.targetTurnId);
+    if (tIdx >= 0) {
+      targetItems = targetItems.slice(0, tIdx + 1);
+    } else {
+      const ownOrder = targetReport.ownTurns;
+      const rawTargetIdx = ownOrder.findIndex((t) => t.id === opts.targetTurnId);
+      if (rawTargetIdx >= 0) {
+        const allowedIds = new Set(ownOrder.slice(0, rawTargetIdx + 1).map((t) => t.id));
+        targetItems = targetItems.filter(
+          (item) => item.isInherited || allowedIds.has(item.turn.id)
+        );
+      }
+    }
+  }
+
+  const existingInTarget = new Set(targetItems.map((item) => item.turn.id));
+  for (const item of targetItems) {
+    if (item.turn.kind === 'compact' && Array.isArray(item.turn.compactedTurnIds)) {
+      for (const cid of item.turn.compactedTurnIds) {
+        existingInTarget.add(cid);
+      }
+    }
+  }
+
+  return sourceItems
+    .filter((item) => !existingInTarget.has(item.turn.id))
+    .map((item) => item.turn);
+}
+
+/**
+ * Returns true if `turn` is a merge commit and no subsequent chat or compact turn has been sent
+ * on its destination branch (and no child branch has forked from this merge commit).
+ */
+export function canUndoMergeTurn(
+  turn: Turn | null | undefined,
+  threads: ThreadNode[],
+  turns: Turn[]
+): boolean {
+  if (!turn || turn.kind !== 'merge') return false;
+  const threadTurns = turns
+    .filter((t) => t.threadId === turn.threadId)
+    .sort((a, b) => a.index - b.index);
+  if (threadTurns.some((t) => t.status === 'streaming')) return false;
+  const laterTurns = threadTurns.filter((t) => t.index > turn.index);
+  if (laterTurns.some((t) => t.kind !== 'merge')) return false;
+  if (threads.some((th) => th.parentThreadId === turn.threadId && th.forkFromTurnId === turn.id)) {
+    return false;
+  }
+  return true;
+}
+
 // Native sessions have hidden state. Only reuse one when its entire visible prefix
 // still matches, never for a selected snippet, partial fork or invalidated source.
 export function nativeSessionFor(

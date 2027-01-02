@@ -1,6 +1,6 @@
 import React, { memo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Laptop, Loader2, Maximize2, Minimize2, Plus, Server } from 'lucide-react';
+import { Laptop, Loader2, Maximize2, Minimize2, Plus, RotateCcw, Server } from 'lucide-react';
 import type { LLMProvider } from '../types';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
@@ -13,6 +13,7 @@ export interface AgentZoneHeaderNodeData extends Record<string, unknown> {
   provider: LLMProvider;
   zoneWidth: number;
   isActiveZone: boolean;
+  isMergeDropTarget?: boolean;
   onSelectZone: (rootThreadId: string) => void;
   onEnterZoneFocus: (rootThreadId: string) => void;
   onContextMenuOpen?: (e: React.MouseEvent, rootThreadId: string) => void;
@@ -22,6 +23,8 @@ export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
   const d = data as AgentZoneHeaderNodeData;
   return (
     <div
+      data-merge-drop-node="zone"
+      data-root-thread-id={d.rootThreadId}
       onClick={(e) => {
         e.stopPropagation();
         d.onSelectZone(d.rootThreadId);
@@ -37,8 +40,10 @@ export const AgentZoneHeaderNode: React.FC<NodeProps> = memo(({ data }) => {
         d.onContextMenuOpen(e, d.rootThreadId);
       }}
       style={{ width: d.zoneWidth }}
-      className={`nodrag px-3.5 py-2 rounded-xl border select-none cursor-pointer transition-colors flex items-center justify-between gap-2 ${
-        d.isActiveZone
+      className={`nodrag px-3.5 py-2 rounded-xl border select-none cursor-pointer transition-all flex items-center justify-between gap-2 ${
+        d.isMergeDropTarget
+          ? 'bg-merge-surface border-[#9b7bf7] ring-2 ring-[#9b7bf7]/35 shadow-md'
+          : d.isActiveZone
           ? 'bg-surface border-ink shadow-xs'
           : 'bg-sage-subtle/90 border-sage-hairline hover:border-muted'
       }`}
@@ -115,10 +120,20 @@ export interface CommitQuestionNodeData extends Record<string, unknown> {
   isHoveredBranch: boolean;
   isInLineage: boolean;
   isDimmed: boolean;
+  isMergeDragSource?: boolean;
+  isMergeDropTarget?: boolean;
+  canUndoMerge?: boolean;
   onSelect: (threadId: string, turnId: string | null) => void;
   onEnterFocus: (threadId: string, turnId: string | null) => void;
   onToggleCollapse: (threadId: string) => void;
   onToggleCompactExpand?: (turnId: string) => void;
+  onUndoMerge?: (turnId: string) => void;
+  onMergeDragStart?: (
+    e: React.MouseEvent,
+    threadId: string,
+    turnId: string | null,
+    rowId: string
+  ) => void;
   onContextMenuOpen: (e: React.MouseEvent, threadId: string, turnId: string | null) => void;
   onBranchContextMenuOpen: (e: React.MouseEvent, threadId: string) => void;
   onHoverEnter: (threadId: string) => void;
@@ -137,8 +152,17 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
 
   return (
     <div
+      data-merge-drop-node="commit"
+      data-merge-row-id={d.rowId}
+      data-thread-id={d.threadId}
+      data-turn-id={d.turnId ?? ''}
       onMouseEnter={() => d.onHoverEnter(d.threadId)}
       onMouseLeave={() => d.onHoverLeave(d.threadId)}
+      onMouseDown={(e) => {
+        if (e.button !== 0 || d.isDraft || d.isStreaming || d.isMuted) return;
+        if ((e.target as HTMLElement | null)?.closest('button')) return;
+        d.onMergeDragStart?.(e, d.threadId, d.turnId, d.rowId);
+      }}
       onClick={(e) => {
         e.stopPropagation();
         if (e.detail >= 2) {
@@ -157,8 +181,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
         d.onContextMenuOpen(e, d.threadId, d.turnId);
       }}
       data-compact-node={d.isCompactCommit ? 'true' : undefined}
-      className={`nodrag group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
-        d.isDimmed ? 'opacity-30' : d.isMuted ? 'opacity-45' : 'opacity-100'
+      className={`nodrag nopan group relative w-[312px] h-[72px] pt-[20px] flex items-center select-none cursor-pointer transition-opacity duration-150 ${
+        d.isDimmed && !d.isMergeDropTarget && !d.isMergeDragSource
+          ? 'opacity-30'
+          : d.isMuted
+          ? 'opacity-45'
+          : 'opacity-100'
       }`}
     >
       {/* Commit Dot Exact Handles at (16, 46) */}
@@ -179,6 +207,7 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
 
       {/* Pastel Git Commit Dot centered at (16, 26 inside 52px row -> overall y=38) */}
       <svg
+        data-merge-dot="true"
         width="32"
         height="52"
         className="shrink-0 pointer-events-none z-10"
@@ -236,8 +265,12 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
       {/* Monochrome Question Pill */}
       <div
         title={d.questionText}
-        className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-colors duration-150 ${
-          d.isHoveredBranch
+        className={`relative flex-1 min-w-0 h-[52px] px-3.5 py-2 rounded-card border flex items-center justify-between gap-2 transition-all duration-150 ${
+          d.isMergeDropTarget
+            ? 'bg-merge-surface border-[#9b7bf7] ring-2 ring-[#9b7bf7]/35 shadow-md'
+            : d.isMergeDragSource
+            ? 'bg-surface border-[#9b7bf7] ring-2 ring-[#9b7bf7]/25 shadow-sm'
+            : d.isHoveredBranch
             ? 'bg-surface border-ink ring-2 ring-ink/15 shadow-sm'
             : d.isSelected
             ? 'bg-surface border-ink ring-2 ring-ink/12 shadow-xs'
@@ -292,6 +325,24 @@ export const CommitQuestionNode: React.FC<NodeProps> = memo(({ data }) => {
             {d.questionText}
           </span>
         </p>
+
+        {/* On an undoable Merge Commit (no chat sent after it yet), offer one-click Undo */}
+        {d.isMergeCommit && d.canUndoMerge && d.turnId && d.onUndoMerge && (
+          <button
+            type="button"
+            title="Undo merge (no chat sent yet)"
+            aria-label="Undo merge"
+            onClick={(e) => {
+              e.stopPropagation();
+              d.onUndoMerge?.(d.turnId!);
+            }}
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sage-hairline bg-sage-subtle hover:bg-danger-surface hover:border-danger/35 hover:text-danger text-[11px] font-medium text-muted transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-2.5 h-2.5" />
+            <span>Undo</span>
+          </button>
+        )}
 
         {/* On a Merge Commit whose source branch is folded, offer a tiny pill to unfold it */}
         {d.isMergeCommit && d.mergedFoldedSource && (

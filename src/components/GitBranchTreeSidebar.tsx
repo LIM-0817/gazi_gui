@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { Columns2, GitBranch, GitMerge, Maximize2, Minimize2, PanelLeftClose, Pencil, Trash2 } from 'lucide-react';
+import { Columns2, GitBranch, GitMerge, Maximize2, Minimize2, PanelLeftClose, Pencil, RotateCcw, Trash2 } from 'lucide-react';
+import { canUndoMergeTurn } from '../store/context';
 import { getRootAncestorId, useAppStore } from '../store/useAppStore';
 import type { Turn } from '../types';
 import { ContextMenu } from './ContextMenu';
@@ -56,6 +57,7 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({
   const setActiveThreadId = useAppStore((s) => s.setActiveThreadId);
   const setSplitThreadId = useAppStore((s) => s.setSplitThreadId);
   const setMergeModalThreadId = useAppStore((s) => s.setMergeModalThreadId);
+  const undoMergeTurn = useAppStore((s) => s.undoMergeTurn);
   const setRenameBranchModalThreadId = useAppStore((s) => s.setRenameBranchModalThreadId);
   const toggleGitGraph = useAppStore((s) => s.toggleGitGraph);
   const branchFromTurnAndAsk = useAppStore((s) => s.branchFromTurnAndAsk);
@@ -645,13 +647,34 @@ export const GitBranchTreeSidebar: React.FC<GitBranchTreeSidebarProps> = ({
                   rowMenu.row.threadId === splitThreadId ? null : rowMenu.row.threadId
                 ),
             },
+            ...(rowMenu.row.isMergeCommit &&
+            canUndoMergeTurn(
+              turns.find((t) => t.id === rowMenu.row.id),
+              threads,
+              turns
+            )
+              ? [
+                  {
+                    id: 'undo-merge',
+                    label: 'Undo merge',
+                    sublabel: 'Reset',
+                    icon: <RotateCcw className="w-4 h-4 text-danger" />,
+                    onClick: () => void undoMergeTurn(rowMenu.row.id),
+                  },
+                ]
+              : []),
             {
               id: 'merge',
               label: rowMenu.row.lane === 0 && hasOtherAgentZones ? 'Squash merge to another agent' : 'Squash merge',
-              disabled: (rowMenu.row.lane === 0 && !hasOtherAgentZones) ||
-                !buildContextReport(rowMenu.row.threadId)?.effectiveTurns.some(item => !item.isInherited),
+              disabled:
+                rowMenu.row.isDraft ||
+                (!hasOtherAgentZones && threads.length <= 1 && turns.filter((t) => t.threadId === rowMenu.row.threadId && t.status === 'done').length < 2) ||
+                !(buildContextReport(rowMenu.row.threadId)?.effectiveTurns.length),
               icon: <GitMerge className="w-4 h-4 text-merge-mint" />,
-              onClick: () => setMergeModalThreadId(rowMenu.row.threadId),
+              onClick: () =>
+                setMergeModalThreadId(rowMenu.row.threadId, null, {
+                  sourceTurnId: rowMenu.row.isDraft ? null : rowMenu.row.id,
+                }),
             },
             {
               id: 'delete-branch',
