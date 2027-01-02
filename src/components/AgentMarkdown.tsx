@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
@@ -17,6 +17,14 @@ import {
 } from 'lucide-react';
 import { IdeDiffView, looksLikeUnifiedDiff } from './IdeDiffView';
 import { MermaidDiagramBlock } from './MermaidDiagramBlock';
+import {
+  cleanWorkspaceImagePath,
+  isInlineCodeImagePath,
+  WorkspaceImageModal,
+  WorkspaceInlineImage,
+  type WorkspaceImageContext,
+  type WorkspaceImageModalTarget,
+} from './WorkspaceImagePreview';
 
 const COLLAPSE_CODE_LINE_THRESHOLD = 50;
 
@@ -594,64 +602,252 @@ function stripLeadingAlertMarker(children: React.ReactNode): {
   return { kind, cleanedChildren: nextArr };
 }
 
-// Agent output can contain repository or third-party Markdown. Never fetch its
+// Turn bare workspace image paths in plain prose (e.g. results/loss.png, ./figs/a.svg,
+// ~/work/out.png, /Users/me/proj/fig.jpg) into Markdown links so they render underlined
+// and open the image popup on click, without touching code blocks, inline code, URLs, or existing links.
+export function linkifyBareWorkspaceImagePaths(raw: string): string {
+  const lines = raw.split('\n');
+  const out: string[] = [];
+  let inFence = false;
+  let fenceMarker = '';
+
+  const BARE_IMG_PATH_RE =
+    /(^|[\s(,:;>'"])((?:~\/|\.\.?\/|\/|[A-Za-z0-9_.-]+\/)[A-Za-z0-9_./-]*\.(?:png|jpe?g|webp|gif|svg|bmp))(?=$|[\s),.:;!?<'"\]])/gi;
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = marker;
+      } else if (marker === fenceMarker) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    const protectedRe = /(`+[^`]*`+|!?\[[^\]]*\]\([^)]*\)|https?:\/\/[^\s)]+)/g;
+    let lastIdx = 0;
+    let built = '';
+    let m: RegExpExecArray | null;
+    while ((m = protectedRe.exec(line)) !== null) {
+      const plain = line.slice(lastIdx, m.index);
+      built += plain.replace(BARE_IMG_PATH_RE, (_full, prefix: string, imgPath: string) => {
+        return `${prefix}[${imgPath}](${imgPath})`;
+      });
+      built += m[0];
+      lastIdx = m.index + m[0].length;
+    }
+    const tail = line.slice(lastIdx);
+    built += tail.replace(BARE_IMG_PATH_RE, (_full, prefix: string, imgPath: string) => {
+      return `${prefix}[${imgPath}](${imgPath})`;
+    });
+    out.push(built);
+  }
+
+  return out.join('\n');
+}
+
+// Agent output can contain repository or third-party Markdown. Never fetch remote
 // images automatically or let links navigate the privileged application window.
-const outputComponents: Components = {
-  img: ({ alt }) => <span>{alt || '[Image]'}</span>,
-  pre: ({ children }) => <FencedCodeBlock>{children}</FencedCodeBlock>,
-  blockquote: ({ children }) => {
-    const alert = stripLeadingAlertMarker(children);
-    if (!alert) {
-      return <blockquote>{children}</blockquote>;
-    }
-    const meta = CALLOUT_META[alert.kind];
-    const Icon = meta.icon;
-    return (
-      <div className={`markdown-callout markdown-callout-${alert.kind}`} role="note">
-        <div className="markdown-callout-title">
-          <Icon className="w-3.5 h-3.5 shrink-0" />
-          <span>{meta.title}</span>
-        </div>
-        <div className="markdown-callout-body">{alert.cleanedChildren}</div>
-      </div>
-    );
-  },
-  table: ({ children }) => (
-    <div className="markdown-table-wrap">
-      <table>{children}</table>
-    </div>
-  ),
-  a: ({ href, children }) => {
-    if (!href || !/^https?:\/\//i.test(href)) return <>{children}</>;
-    try {
-      const url = new URL(href);
-      if (url.username || url.password) return <>{children}</>;
+function createOutputComponents(
+  workspaceContext: WorkspaceImageContext | null,
+  onOpenPopup: (opts: {
+    filePath: string;
+    alt?: string;
+    initialDataUrl?: string;
+    resolvedPath?: string;
+    size?: number;
+  }) => void
+): Components {
+  return {
+    img: ({ src, alt }) => {
+      const cleanImgPath = workspaceContext?.rootPath ? cleanWorkspaceImagePath(src) : null;
+      if (cleanImgPath && workspaceContext) {
+        return (
+          <WorkspaceInlineImage
+            src={cleanImgPath}
+            alt={alt}
+            workspaceContext={workspaceContext}
+            onOpenPopup={onOpenPopup}
+          />
+        );
+      }
+      return <span>{alt || '[Image]'}</span>;
+    },
+    pre: ({ children }) => <FencedCodeBlock>{children}</FencedCodeBlock>,
+    code: ({ className, children }) => {
+      const isFencedLang = Boolean(className && /\blanguage-/.test(className));
+      if (!isFencedLang && workspaceContext?.rootPath) {
+        const rawText = extractPlainText(children);
+        const cleanImgPath = isInlineCodeImagePath(rawText);
+        if (cleanImgPath) {
+          return (
+            <code
+              role="button"
+              tabIndex={0}
+              data-image-path-code="true"
+              title="Click to preview image"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onOpenPopup({ filePath: cleanImgPath, alt: rawText.trim() });
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOpenPopup({ filePath: cleanImgPath, alt: rawText.trim() });
+                }
+              }}
+              className={`${className || ''} underline decoration-accent/70 underline-offset-3 cursor-pointer hover:text-accent-ink transition-colors`.trim()}
+            >
+              {children}
+            </code>
+          );
+        }
+      }
+      return <code className={className}>{children}</code>;
+    },
+    blockquote: ({ children }) => {
+      const alert = stripLeadingAlertMarker(children);
+      if (!alert) {
+        return <blockquote>{children}</blockquote>;
+      }
+      const meta = CALLOUT_META[alert.kind];
+      const Icon = meta.icon;
       return (
-        <a href={url.href} title={url.href} target="_blank" rel="noopener noreferrer">
-          {children}
-        </a>
+        <div className={`markdown-callout markdown-callout-${alert.kind}`} role="note">
+          <div className="markdown-callout-title">
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span>{meta.title}</span>
+          </div>
+          <div className="markdown-callout-body">{alert.cleanedChildren}</div>
+        </div>
       );
-    } catch {
+    },
+    table: ({ children }) => (
+      <div className="markdown-table-wrap">
+        <table>{children}</table>
+      </div>
+    ),
+    a: ({ href, children }) => {
+      if (!href) return <>{children}</>;
+      if (/^https?:\/\//i.test(href)) {
+        try {
+          const url = new URL(href);
+          if (url.username || url.password) return <>{children}</>;
+          return (
+            <a href={url.href} title={url.href} target="_blank" rel="noopener noreferrer">
+              {children}
+            </a>
+          );
+        } catch {
+          return <>{children}</>;
+        }
+      }
+
+      const cleanImgPath = workspaceContext?.rootPath ? cleanWorkspaceImagePath(href) : null;
+      if (cleanImgPath) {
+        const label = extractPlainText(children).trim() || cleanImgPath;
+        return (
+          <button
+            type="button"
+            data-image-path-link="true"
+            title={`Preview image: ${cleanImgPath}`}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onOpenPopup({ filePath: cleanImgPath, alt: label });
+            }}
+            className="inline underline decoration-accent/70 underline-offset-4 hover:decoration-accent text-accent-ink font-medium cursor-pointer bg-transparent border-0 p-0 text-left"
+          >
+            {children}
+          </button>
+        );
+      }
+
       return <>{children}</>;
-    }
-  },
-};
+    },
+  };
+}
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS: NonNullable<React.ComponentProps<typeof ReactMarkdown>['rehypePlugins']> = [
   [rehypeKatex, { throwOnError: false, strict: false }],
 ];
 
-export function AgentMarkdown({ text }: { text: string }) {
-  const withNormalizedTables = normalizeAgentMarkdownTables(text);
-  const normalized = normalizeAgentLatexDelimiters(withNormalizedTables);
+function safeMarkdownUrlTransform(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return '';
+  const colon = trimmed.indexOf(':');
+  const slash = trimmed.indexOf('/');
+  if (colon >= 0 && (slash === -1 || colon < slash)) {
+    const scheme = trimmed.slice(0, colon).toLowerCase();
+    if (scheme !== 'http' && scheme !== 'https' && scheme !== 'file') {
+      return '';
+    }
+  }
+  return trimmed;
+}
+
+export function AgentMarkdown({
+  text,
+  workspaceContext = null,
+}: {
+  text: string;
+  workspaceContext?: WorkspaceImageContext | null;
+}) {
+  const [popupTarget, setPopupTarget] = useState<WorkspaceImageModalTarget | null>(null);
+
+  const components = useMemo(
+    () =>
+      createOutputComponents(workspaceContext, (opts) => {
+        if (!workspaceContext?.rootPath) return;
+        setPopupTarget({
+          filePath: opts.filePath,
+          alt: opts.alt,
+          workspaceContext,
+          initialDataUrl: opts.initialDataUrl,
+          resolvedPath: opts.resolvedPath,
+          size: opts.size,
+        });
+      }),
+    [workspaceContext]
+  );
+
+  const normalized = useMemo(() => {
+    const withTables = normalizeAgentMarkdownTables(text);
+    const withLatex = normalizeAgentLatexDelimiters(withTables);
+    return workspaceContext?.rootPath
+      ? linkifyBareWorkspaceImagePaths(withLatex)
+      : withLatex;
+  }, [text, workspaceContext?.rootPath]);
+
   return (
-    <ReactMarkdown
-      components={outputComponents}
-      remarkPlugins={REMARK_PLUGINS}
-      rehypePlugins={REHYPE_PLUGINS}
-    >
-      {normalized}
-    </ReactMarkdown>
+    <>
+      <ReactMarkdown
+        components={components}
+        urlTransform={safeMarkdownUrlTransform}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+      >
+        {normalized}
+      </ReactMarkdown>
+      {popupTarget && (
+        <WorkspaceImageModal
+          target={popupTarget}
+          onClose={() => setPopupTarget(null)}
+        />
+      )}
+    </>
   );
 }

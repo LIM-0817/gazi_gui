@@ -175,6 +175,9 @@ export interface WorkspaceFilePreviewResult {
   truncated: boolean;
   isBinary: boolean;
   size: number;
+  imageDataUrl?: string;
+  imageMimeType?: string;
+  resolvedPath?: string;
 }
 
 export interface AppUpdateCheckResult {
@@ -256,6 +259,11 @@ declare global {
       }) => Promise<WorkspaceEntriesResult>;
       readWorkspaceFilePreview?: (opts: {
         rootPath: string;
+        filePath: string;
+        sshHost?: string;
+      }) => Promise<WorkspaceFilePreviewResult>;
+      readAgentImagePreview?: (opts: {
+        rootPath?: string;
         filePath: string;
         sshHost?: string;
       }) => Promise<WorkspaceFilePreviewResult>;

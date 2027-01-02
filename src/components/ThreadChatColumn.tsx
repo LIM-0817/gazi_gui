@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AgentMarkdown } from './AgentMarkdown';
+import type { WorkspaceImageContext } from './WorkspaceImagePreview';
 import { AgentOptionPicker } from './AgentOptionPicker';
 import { IdeDiffView } from './IdeDiffView';
 import { resolveTurnOptionDisplay } from '../utils/agentOptions';
@@ -70,7 +71,8 @@ const TurnThoughtBox: React.FC<{
   createdAt: number;
   isStreaming: boolean;
   hasCleanResponse: boolean;
-}> = ({ thinkingText, durationMs, createdAt, isStreaming, hasCleanResponse }) => {
+  workspaceContext?: WorkspaceImageContext | null;
+}> = ({ thinkingText, durationMs, createdAt, isStreaming, hasCleanResponse, workspaceContext = null }) => {
   const [manualToggle, setManualToggle] = useState<boolean | null>(null);
   const isActivelyThinking = isStreaming && !hasCleanResponse && !durationMs;
   const [elapsedSec, setElapsedSec] = useState<number>(() =>
@@ -119,7 +121,7 @@ const TurnThoughtBox: React.FC<{
       {isExpanded && (
         <div className="ml-2.5 pl-3.5 py-1.5 border-l-2 border-sage-hairline max-h-72 overflow-y-auto select-text text-[12.5px] text-muted leading-relaxed">
           <div className="markdown-body opacity-85 [&>*]:text-[12.5px] [&>*]:leading-relaxed">
-            <AgentMarkdown text={trimmed} />
+            <AgentMarkdown text={trimmed} workspaceContext={workspaceContext} />
           </div>
         </div>
       )}
@@ -580,6 +582,13 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
     );
   }
 
+  const currentWs = workspaces.find((w) => w.id === thread.workspaceId);
+  const resolvedThreadTarget = resolveThreadTarget(thread, currentWs, turns, settings);
+  const markdownWorkspaceContext: WorkspaceImageContext = {
+    rootPath: resolvedThreadTarget.workingDir || '~',
+    sshHost: resolvedThreadTarget.sshHost,
+  };
+
   const parentThread = thread.parentThreadId
     ? threads.find((t) => t.id === thread.parentThreadId)
     : null;
@@ -762,7 +771,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
 
         {isMergeExpanded && (
           <div className="markdown-body pt-1">
-            <AgentMarkdown text={turn.assistantResponse} />
+            <AgentMarkdown
+              text={turn.assistantResponse}
+              workspaceContext={markdownWorkspaceContext}
+            />
           </div>
         )}
       </section>
@@ -936,7 +948,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               isSummaryOpen && (
                 <>
                   <div className={`markdown-body pt-0.5 ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
-                    <AgentMarkdown text={turn.assistantResponse} />
+                    <AgentMarkdown
+                      text={turn.assistantResponse}
+                      workspaceContext={markdownWorkspaceContext}
+                    />
                   </div>
                   {turn.status === 'done' && (
                     <CopyTurnMarkdownButton markdown={turn.assistantResponse} />
@@ -1016,6 +1031,7 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
                 createdAt={turn.createdAt}
                 isStreaming={turn.status === 'streaming' || unclosedThink}
                 hasCleanResponse={hasVisibleAnswer}
+                workspaceContext={markdownWorkspaceContext}
               />
             )}
             <TurnWorkSteps
@@ -1027,7 +1043,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               <>
                 {hasVisibleAnswer && (
                   <div className="markdown-body">
-                    <AgentMarkdown text={cleanResponse} />
+                    <AgentMarkdown
+                      text={cleanResponse}
+                      workspaceContext={markdownWorkspaceContext}
+                    />
                   </div>
                 )}
                 <div className="px-4 py-3 rounded-pill bg-danger-surface border border-danger/20 text-xs text-danger flex flex-wrap items-center justify-between gap-2.5">
@@ -1060,7 +1079,10 @@ export const ThreadChatColumn: React.FC<ThreadChatColumnProps> = ({
               <>
                 {effectiveAssistantMarkdown.trim().length > 0 && (
                   <div className={`markdown-body ${turn.status === 'streaming' ? 'is-streaming' : ''}`}>
-                    <AgentMarkdown text={effectiveAssistantMarkdown} />
+                    <AgentMarkdown
+                      text={effectiveAssistantMarkdown}
+                      workspaceContext={markdownWorkspaceContext}
+                    />
                   </div>
                 )}
                 {detectedOptionQuestions.length > 0 && (

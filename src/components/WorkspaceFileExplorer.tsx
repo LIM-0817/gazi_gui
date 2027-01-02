@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderTree,
   Loader2,
+  Maximize2,
   RefreshCw,
   Search,
   X,
@@ -20,6 +21,10 @@ import {
 import { resolveThreadTarget, useAppStore } from '../store/useAppStore';
 import type { WorkspaceFileEntry, WorkspaceFilePreviewResult } from '../vite-env';
 import { ContextMenu } from './ContextMenu';
+import {
+  WorkspaceImageModal,
+  type WorkspaceImageModalTarget,
+} from './WorkspaceImagePreview';
 
 const DIMMED_DIRS = new Set([
   '.git',
@@ -192,6 +197,7 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
     y: number;
     entry: WorkspaceFileEntry;
   } | null>(null);
+  const [imagePopupTarget, setImagePopupTarget] = useState<WorkspaceImageModalTarget | null>(null);
 
   const loadDirectory = useCallback(
     async (dirPath: string, isRoot = false) => {
@@ -577,6 +583,26 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
                     </span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
+                    {filePreview?.imageDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImagePopupTarget({
+                            filePath: selectedFile.path,
+                            alt: selectedFile.name,
+                            workspaceContext: { rootPath: resolvedRoot || workingDir, sshHost },
+                            initialDataUrl: filePreview.imageDataUrl,
+                            resolvedPath: filePreview.resolvedPath || selectedFile.path,
+                            size: filePreview.size,
+                          })
+                        }
+                        title="Open image popup"
+                        aria-label="Open image popup"
+                        className="p-1 rounded text-muted hover:text-ink hover:bg-sage-surface transition-colors cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleCopyPath(selectedFile.path)}
@@ -613,6 +639,30 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
                   ) : !filePreview?.ok ? (
                     <div className="text-[12.5px] text-danger">
                       {filePreview?.error || 'Unable to read file.'}
+                    </div>
+                  ) : filePreview.imageDataUrl ? (
+                    <div className="h-full w-full flex items-center justify-center">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setImagePopupTarget({
+                            filePath: selectedFile.path,
+                            alt: selectedFile.name,
+                            workspaceContext: { rootPath: resolvedRoot || workingDir, sshHost },
+                            initialDataUrl: filePreview.imageDataUrl,
+                            resolvedPath: filePreview.resolvedPath || selectedFile.path,
+                            size: filePreview.size,
+                          })
+                        }
+                        title="Click to open image popup"
+                        className="h-full w-full flex items-center justify-center cursor-zoom-in"
+                      >
+                        <img
+                          src={filePreview.imageDataUrl}
+                          alt={selectedFile.name}
+                          className="max-h-full max-w-full object-contain rounded-md"
+                        />
+                      </button>
                     </div>
                   ) : filePreview.isBinary ? (
                     <div className="text-[12.5px] text-muted">
@@ -667,6 +717,12 @@ function FileTree({sshHost, workingDir, isDesktopApp, toggleFileExplorer, update
             }
             return menuItems;
           })()}
+        />
+      )}
+      {imagePopupTarget && (
+        <WorkspaceImageModal
+          target={imagePopupTarget}
+          onClose={() => setImagePopupTarget(null)}
         />
       )}
     </>

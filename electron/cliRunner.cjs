@@ -3758,13 +3758,27 @@ async function loadCLISessionTurns({ provider, sessionId, sshHost, cwd } = {}) {
 }
 
 const REMOTE_EXPLORER_PYTHON_SCRIPT = `
-import sys, os, json, stat
+import sys, os, json, stat, base64
+from urllib.parse import urlparse, unquote
 
 mode = sys.argv[1]
 target_raw = sys.argv[2] if len(sys.argv) > 2 else "~"
+root_raw = sys.argv[3] if len(sys.argv) > 3 else "~"
 home = os.path.expanduser("~")
 
-def resolve_target(p):
+IMAGE_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+}
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+
+def expand_root(p):
     s = p or ""
     if not s or s == "~":
         return home
@@ -3772,11 +3786,30 @@ def resolve_target(p):
         return os.path.abspath(os.path.join(home, s[2:].lstrip("/")))
     return os.path.abspath(s)
 
-raw_target_abs = resolve_target(target_raw)
-root = os.path.realpath(resolve_target(sys.argv[3]))
+def normalize_target_path(raw_p, base_dir):
+    s = (raw_p or "").strip()
+    if s.lower().startswith("file://"):
+        parsed = urlparse(s)
+        if parsed.scheme.lower() != "file" or (parsed.netloc and parsed.netloc.lower() != "localhost") or parsed.query or parsed.fragment:
+            return None
+        s = unquote(parsed.path or "")
+    if not s or s == "~":
+        return home
+    if s.startswith("~/"):
+        return os.path.abspath(os.path.join(home, s[2:].lstrip("/")))
+    if os.path.isabs(s):
+        return os.path.abspath(s)
+    return os.path.abspath(os.path.join(base_dir, s))
+
+raw_root_abs = expand_root(root_raw)
+root = os.path.realpath(raw_root_abs)
+raw_target_abs = normalize_target_path(target_raw, root)
+if not raw_target_abs:
+    print(json.dumps({"ok": False, "error": "Invalid file path.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
+    sys.exit(0)
 resolved = os.path.realpath(raw_target_abs)
 if not os.path.isdir(root) or os.path.commonpath([root, resolved]) != root:
-    print(json.dumps({"ok": False, "error": "Path is outside the selected workspace."}))
+    print(json.dumps({"ok": False, "error": "Path is outside the selected workspace.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
     sys.exit(0)
 
 if mode == "list":
@@ -3811,13 +3844,33 @@ if mode == "list":
     items.sort(key=lambda x: (0 if x["kind"] == "dir" else 1, x["name"].lower()))
     print(json.dumps({"ok": True, "error": None, "resolvedPath": resolved, "entries": items[:500]}))
 elif mode == "read":
-    if os.path.islink(raw_target_abs):
+    def has_symlink_under_root(target_abs, real_root, raw_root):
+        if os.path.islink(target_abs):
+            return True
+        for base in (real_root, raw_root):
+            try:
+                if os.path.commonpath([base, target_abs]) == base:
+                    rel_parts = os.path.relpath(target_abs, base).split(os.sep)
+                    cur = base
+                    for part in rel_parts:
+                        if not part or part == ".":
+                            continue
+                        cur = os.path.join(cur, part)
+                        if os.path.islink(cur):
+                            return True
+            except Exception:
+                pass
+        return False
+
+    if has_symlink_under_root(raw_target_abs, root, raw_root_abs):
         print(json.dumps({"ok": False, "error": "Symbolic links cannot be previewed.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
         sys.exit(0)
     if not os.path.isfile(resolved):
         print(json.dumps({"ok": False, "error": "File not found.", "content": "", "truncated": False, "isBinary": False, "size": 0}))
         sys.exit(0)
     try:
+        ext = os.path.splitext(resolved)[1].lower()
+        img_mime = IMAGE_MIME_BY_EXT.get(ext)
         max_b = 65536
         fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(fd, "rb") as fh:
@@ -3825,16 +3878,40 @@ elif mode == "read":
             if not stat.S_ISREG(st.st_mode):
                 raise ValueError("Not a regular file.")
             sz = st.st_size
+            if img_mime:
+                if sz > MAX_IMAGE_BYTES:
+                    print(json.dumps({"ok": False, "error": "Image exceeds the 15 MB preview limit.", "content": "", "truncated": False, "isBinary": True, "size": sz}))
+                    sys.exit(0)
+                full_buf = fh.read(MAX_IMAGE_BYTES + 1)
+                if len(full_buf) > MAX_IMAGE_BYTES:
+                    print(json.dumps({"ok": False, "error": "Image exceeds the 15 MB preview limit.", "content": "", "truncated": False, "isBinary": True, "size": sz}))
+                    sys.exit(0)
+                b64 = base64.b64encode(full_buf).decode("ascii")
+                data_url = f"data:{img_mime};base64,{b64}"
+                is_svg = ext == ".svg"
+                txt = full_buf[:max_b].decode("utf-8", errors="replace") if is_svg else ""
+                print(json.dumps({
+                    "ok": True,
+                    "error": None,
+                    "content": txt,
+                    "truncated": is_svg and len(full_buf) > max_b,
+                    "isBinary": not is_svg,
+                    "size": sz,
+                    "imageDataUrl": data_url,
+                    "imageMimeType": img_mime,
+                    "resolvedPath": resolved,
+                }))
+                sys.exit(0)
             buf = fh.read(max_b + 1)
         trunc = len(buf) > max_b
         if trunc:
             buf = buf[:max_b]
         is_bin = b"\\x00" in buf[:4096]
         if is_bin:
-            print(json.dumps({"ok": True, "error": None, "content": "", "truncated": False, "isBinary": True, "size": sz}))
+            print(json.dumps({"ok": True, "error": None, "content": "", "truncated": False, "isBinary": True, "size": sz, "resolvedPath": resolved}))
         else:
             txt = buf.decode("utf-8", errors="replace")
-            print(json.dumps({"ok": True, "error": None, "content": txt, "truncated": trunc, "isBinary": False, "size": sz}))
+            print(json.dumps({"ok": True, "error": None, "content": txt, "truncated": trunc, "isBinary": False, "size": sz, "resolvedPath": resolved}))
     except Exception as e:
         print(json.dumps({"ok": False, "error": str(e), "content": "", "truncated": False, "isBinary": False, "size": 0}))
 `;
@@ -3936,8 +4013,82 @@ async function listWorkspaceEntries({ dirPath, sshHost, rootPath } = {}) {
   }
 }
 
+const IMAGE_MIME_BY_EXT = Object.freeze({
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+  '.svg': 'image/svg+xml',
+});
+const MAX_WORKSPACE_IMAGE_PREVIEW_BYTES = 15 * 1024 * 1024;
+
+function normalizePreviewTargetPath(rootPath, rawFilePath) {
+  if (typeof rawFilePath !== 'string') return null;
+  const trimmed = rawFilePath.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\x00-\x1f\x7f]/.test(trimmed)) return null;
+
+  const expand = (p) =>
+    p === '~' ? os.homedir() : p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
+
+  if (/^file:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (
+        parsed.protocol !== 'file:' ||
+        parsed.username ||
+        parsed.password ||
+        parsed.search ||
+        parsed.hash ||
+        (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost')
+      ) {
+        return null;
+      }
+      return decodeURIComponent(parsed.pathname);
+    } catch {
+      return null;
+    }
+  }
+
+  if (trimmed === '~' || trimmed.startsWith('~/') || path.isAbsolute(trimmed)) {
+    return expand(trimmed);
+  }
+
+  return path.resolve(expand(rootPath), trimmed);
+}
+
+function assertNoSymlinkUnderRoot(realRoot, rawExpandedRoot, candidatePath) {
+  if (fs.lstatSync(candidatePath).isSymbolicLink()) {
+    throw new Error('Symbolic links cannot be previewed.');
+  }
+  for (const base of [realRoot, rawExpandedRoot]) {
+    if (!base) continue;
+    const rel = path.relative(base, candidatePath);
+    if (!rel || rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) {
+      continue;
+    }
+    const parts = rel.split(path.sep);
+    let cur = base;
+    for (const part of parts) {
+      if (!part || part === '.') continue;
+      cur = path.join(cur, part);
+      if (fs.lstatSync(cur).isSymbolicLink()) {
+        throw new Error('Symbolic links cannot be previewed.');
+      }
+    }
+  }
+}
+
 async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
-  if (!workspacePath(filePath) || !workspacePath(rootPath)) {
+  const validCandidate =
+    typeof filePath === 'string' &&
+    filePath.trim() === filePath &&
+    filePath.length > 0 &&
+    filePath.length <= 4096 &&
+    !/[\x00-\x1f\x7f]/.test(filePath);
+  if (!validCandidate || !workspacePath(rootPath)) {
     return { ok: false, error: 'Select a workspace file.', content: '', truncated: false, isBinary: false, size: 0 };
   }
   if (sshHost != null) {
@@ -3949,6 +4100,9 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
       truncated: Boolean(remoteRes.truncated),
       isBinary: Boolean(remoteRes.isBinary),
       size: typeof remoteRes.size === 'number' ? remoteRes.size : 0,
+      ...(typeof remoteRes.imageDataUrl === 'string' ? { imageDataUrl: remoteRes.imageDataUrl } : {}),
+      ...(typeof remoteRes.imageMimeType === 'string' ? { imageMimeType: remoteRes.imageMimeType } : {}),
+      ...(typeof remoteRes.resolvedPath === 'string' ? { resolvedPath: remoteRes.resolvedPath } : {}),
     };
   }
 
@@ -3956,10 +4110,14 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
   try {
     const expand = p => p === '~' ? os.homedir() :
       p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p;
-    if (fs.lstatSync(expand(filePath)).isSymbolicLink()) {
-      throw new Error('Symbolic links cannot be previewed.');
+    const rawExpandedRoot = expand(rootPath);
+    const realRoot = fs.realpathSync(rawExpandedRoot);
+    const candidatePath = normalizePreviewTargetPath(realRoot, filePath);
+    if (!candidatePath) {
+      throw new Error('Invalid file path.');
     }
-    const resolved = resolveWorkspaceEntry(rootPath, filePath);
+    assertNoSymlinkUnderRoot(realRoot, rawExpandedRoot, candidatePath);
+    const resolved = resolveWorkspaceEntry(realRoot, candidatePath);
     fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
     const st = fs.fstatSync(fd);
     if (!st.isFile()) {
@@ -3972,6 +4130,44 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
         size: 0,
       };
     }
+
+    const ext = path.extname(resolved).toLowerCase();
+    const imageMime = IMAGE_MIME_BY_EXT[ext];
+    if (imageMime) {
+      if (st.size > MAX_WORKSPACE_IMAGE_PREVIEW_BYTES) {
+        return {
+          ok: false,
+          error: 'Image exceeds the 15 MB preview limit.',
+          content: '',
+          truncated: false,
+          isBinary: true,
+          size: st.size,
+        };
+      }
+      const imgBuf = Buffer.alloc(st.size);
+      let offset = 0;
+      while (offset < st.size) {
+        const chunk = fs.readSync(fd, imgBuf, offset, st.size - offset, offset);
+        if (chunk <= 0) break;
+        offset += chunk;
+      }
+      const finalImgSlice = imgBuf.subarray(0, offset);
+      const imageDataUrl = `data:${imageMime};base64,${finalImgSlice.toString('base64')}`;
+      const isSvg = ext === '.svg';
+      const maxTextBytes = 65536;
+      return {
+        ok: true,
+        error: null,
+        content: isSvg ? finalImgSlice.subarray(0, maxTextBytes).toString('utf8') : '',
+        truncated: isSvg && offset > maxTextBytes,
+        isBinary: !isSvg,
+        size: st.size,
+        imageDataUrl,
+        imageMimeType: imageMime,
+        resolvedPath: resolved,
+      };
+    }
+
     const maxBytes = 65536;
     const readLen = Math.min(st.size, maxBytes);
     const buf = Buffer.alloc(readLen);
@@ -3993,6 +4189,7 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
         truncated: false,
         isBinary: true,
         size: st.size,
+        resolvedPath: resolved,
       };
     }
     return {
@@ -4002,6 +4199,7 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
       truncated: st.size > maxBytes,
       isBinary: false,
       size: st.size,
+      resolvedPath: resolved,
     };
   } catch (err) {
     return {
@@ -4012,6 +4210,373 @@ async function readWorkspaceFilePreview({ filePath, sshHost, rootPath } = {}) {
       isBinary: false,
       size: 0,
     };
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+const REMOTE_AGENT_IMAGE_PYTHON_SCRIPT = `
+import sys, os, json, stat, base64, tempfile
+from urllib.parse import urlparse, unquote
+
+target_raw = sys.argv[1] if len(sys.argv) > 1 else ""
+root_raw = sys.argv[2] if len(sys.argv) > 2 else "~"
+home = os.path.expanduser("~")
+real_home = os.path.realpath(home)
+
+IMAGE_MIME_BY_EXT = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".svg": "image/svg+xml",
+}
+MAX_IMAGE_BYTES = 15 * 1024 * 1024
+BLOCKED_SEGMENTS = {".ssh", ".aws", ".gnupg", ".kube", ".docker"}
+BLOCKED_PREFIXES = ("/etc/", "/private/etc/", "/proc/", "/sys/", "/dev/", "/System/")
+
+def fail(msg):
+    print(json.dumps({"ok": False, "error": msg, "content": "", "truncated": False, "isBinary": True, "size": 0}))
+    sys.exit(0)
+
+def expand_p(p):
+    s = (p or "").strip()
+    if not s or s == "~":
+        return home
+    if s.startswith("~/"):
+        return os.path.abspath(os.path.join(home, s[2:].lstrip("/")))
+    return os.path.abspath(s)
+
+base_dir = expand_p(root_raw)
+if not os.path.isdir(base_dir):
+    base_dir = home
+real_base = os.path.realpath(base_dir)
+
+s = (target_raw or "").strip()
+if not s or len(s) > 4096:
+    fail("Invalid image path.")
+if s.lower().startswith("file://"):
+    parsed = urlparse(s)
+    if parsed.scheme.lower() != "file" or (parsed.netloc and parsed.netloc.lower() != "localhost") or parsed.query:
+        fail("Invalid file URL.")
+    s = unquote(parsed.path or "")
+
+if s == "~" or s.startswith("~/"):
+    cand = expand_p(s)
+elif os.path.isabs(s):
+    cand = os.path.abspath(s)
+else:
+    cand = os.path.abspath(os.path.join(real_base, s))
+    if not os.path.exists(cand) and base_dir != real_base:
+        alt = os.path.abspath(os.path.join(base_dir, s))
+        if os.path.exists(alt):
+            cand = alt
+
+if not os.path.lexists(cand):
+    fail(f"Image file not found: {cand}")
+if os.path.islink(cand):
+    fail("Symbolic links cannot be previewed.")
+
+resolved = os.path.realpath(cand)
+for p_check in (cand, resolved):
+    if p_check.startswith(BLOCKED_PREFIXES):
+        fail("Image path is in a restricted system directory.")
+    for seg in p_check.split(os.sep):
+        if seg in BLOCKED_SEGMENTS:
+            fail("Image path is in a restricted credential directory.")
+
+allowed_roots = [
+    real_home,
+    home,
+    real_base,
+    os.path.dirname(real_base),
+    "/tmp",
+    "/private/tmp",
+    "/var/tmp",
+    os.path.realpath(tempfile.gettempdir()),
+]
+is_allowed = False
+for ar in allowed_roots:
+    if not ar or ar == os.sep:
+        continue
+    try:
+        if os.path.commonpath([ar, resolved]) == ar:
+            is_allowed = True
+            break
+    except Exception:
+        pass
+
+if not is_allowed:
+    fail("Image path is outside allowed workspace and user directories.")
+
+ext = os.path.splitext(resolved)[1].lower()
+mime = IMAGE_MIME_BY_EXT.get(ext)
+if not mime:
+    fail("Unsupported image file extension.")
+
+def valid_magic(buf, extension):
+    if extension == ".png":
+        return len(buf) >= 8 and buf[:8] == b"\\x89PNG\\r\\n\\x1a\\n"
+    if extension in (".jpg", ".jpeg"):
+        return len(buf) >= 3 and buf[:3] == b"\\xff\\xd8\\xff"
+    if extension == ".gif":
+        return len(buf) >= 6 and buf[:6] in (b"GIF87a", b"GIF89a")
+    if extension == ".webp":
+        return len(buf) >= 12 and buf[:4] == b"RIFF" and buf[8:12] == b"WEBP"
+    if extension == ".bmp":
+        return len(buf) >= 2 and buf[:2] == b"BM"
+    if extension == ".ico":
+        return len(buf) >= 4 and buf[:4] == b"\\x00\\x00\\x01\\x00"
+    if extension == ".svg":
+        if b"\\x00" in buf[:4096]:
+            return False
+        head_txt = buf[:8192].decode("utf-8", errors="ignore").lower()
+        return "<svg" in head_txt
+    return False
+
+try:
+    fd = os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            fail("Not a regular file.")
+        sz = st.st_size
+        if sz <= 0:
+            fail("Image file is empty.")
+        if sz > MAX_IMAGE_BYTES:
+            fail("Image exceeds the 15 MB preview limit.")
+        data = fh.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        fail("Image exceeds the 15 MB preview limit.")
+    if not valid_magic(data, ext):
+        fail("File header does not match a valid image format.")
+    b64 = base64.b64encode(data).decode("ascii")
+    print(json.dumps({
+        "ok": True,
+        "error": None,
+        "content": "",
+        "truncated": False,
+        "isBinary": ext != ".svg",
+        "size": sz,
+        "imageDataUrl": f"data:{mime};base64,{b64}",
+        "imageMimeType": mime,
+        "resolvedPath": resolved,
+    }))
+except Exception as e:
+    fail(str(e))
+`;
+
+function verifyImageMagicBytes(buf, ext) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) return false;
+  if (ext === '.png') {
+    return (
+      buf.length >= 8 &&
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a
+    );
+  }
+  if (ext === '.jpg' || ext === '.jpeg') {
+    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  }
+  if (ext === '.gif') {
+    const hdr = buf.subarray(0, 6).toString('ascii');
+    return hdr === 'GIF87a' || hdr === 'GIF89a';
+  }
+  if (ext === '.webp') {
+    return (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    );
+  }
+  if (ext === '.bmp') {
+    return buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d;
+  }
+  if (ext === '.ico') {
+    return buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00;
+  }
+  if (ext === '.svg') {
+    const checkLen = Math.min(buf.length, 4096);
+    for (let i = 0; i < checkLen; i++) {
+      if (buf[i] === 0) return false;
+    }
+    const headTxt = buf.subarray(0, Math.min(buf.length, 8192)).toString('utf8').toLowerCase();
+    return headTxt.includes('<svg');
+  }
+  return false;
+}
+
+const BLOCKED_IMAGE_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.kube', '.docker']);
+const BLOCKED_IMAGE_PREFIXES = ['/etc/', '/private/etc/', '/proc/', '/sys/', '/dev/', '/System/'];
+
+function isUnderDirectory(dir, target) {
+  if (!dir || dir === path.sep) return false;
+  const rel = path.relative(dir, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+async function readAgentImagePreview({ filePath, sshHost, rootPath } = {}) {
+  const fail = (error) => ({
+    ok: false,
+    error,
+    content: '',
+    truncated: false,
+    isBinary: true,
+    size: 0,
+  });
+
+  if (
+    typeof filePath !== 'string' ||
+    !filePath.trim() ||
+    filePath.length > 4096 ||
+    /[\x00-\x1f\x7f]/.test(filePath)
+  ) {
+    return fail('Invalid image path.');
+  }
+
+  const safeRoot =
+    typeof rootPath === 'string' && workspacePath(rootPath.trim()) ? rootPath.trim() : '~';
+
+  if (sshHost != null) {
+    const remoteRes = await queryRemotePython(
+      sshHost,
+      REMOTE_AGENT_IMAGE_PYTHON_SCRIPT,
+      [filePath.trim(), safeRoot],
+      'agent-image'
+    );
+    return {
+      ok: Boolean(remoteRes.ok),
+      error: remoteRes.error || null,
+      content: '',
+      truncated: false,
+      isBinary: Boolean(remoteRes.isBinary ?? true),
+      size: typeof remoteRes.size === 'number' ? remoteRes.size : 0,
+      ...(typeof remoteRes.imageDataUrl === 'string' ? { imageDataUrl: remoteRes.imageDataUrl } : {}),
+      ...(typeof remoteRes.imageMimeType === 'string' ? { imageMimeType: remoteRes.imageMimeType } : {}),
+      ...(typeof remoteRes.resolvedPath === 'string' ? { resolvedPath: remoteRes.resolvedPath } : {}),
+    };
+  }
+
+  let fd = null;
+  try {
+    const home = os.homedir();
+    const realHome = fs.existsSync(home) ? fs.realpathSync(home) : home;
+    const expand = (p) =>
+      p === '~' ? home : p.startsWith('~/') ? path.join(home, p.slice(2)) : p;
+
+    let baseDir = expand(safeRoot);
+    if (!fs.existsSync(baseDir) || !fs.statSync(baseDir).isDirectory()) {
+      baseDir = home;
+    }
+    const realBase = fs.existsSync(baseDir) ? fs.realpathSync(baseDir) : baseDir;
+
+    const candidatePath = normalizePreviewTargetPath(realBase, filePath.trim());
+    if (!candidatePath) {
+      return fail('Invalid image file path.');
+    }
+
+    let existingCandidate = candidatePath;
+    if (!fs.existsSync(existingCandidate) && baseDir !== realBase) {
+      const alt = normalizePreviewTargetPath(baseDir, filePath.trim());
+      if (alt && fs.existsSync(alt)) existingCandidate = alt;
+    }
+
+    let lstat;
+    try {
+      lstat = fs.lstatSync(existingCandidate);
+    } catch {
+      return fail(`Image file not found: ${existingCandidate}`);
+    }
+    if (lstat.isSymbolicLink()) {
+      return fail('Symbolic links cannot be previewed.');
+    }
+
+    const resolved = fs.realpathSync(existingCandidate);
+    for (const checkPath of [existingCandidate, resolved]) {
+      if (BLOCKED_IMAGE_PREFIXES.some((pfx) => checkPath.startsWith(pfx))) {
+        return fail('Image path is in a restricted system directory.');
+      }
+      for (const seg of checkPath.split(path.sep)) {
+        if (BLOCKED_IMAGE_SEGMENTS.has(seg)) {
+          return fail('Image path is in a restricted credential directory.');
+        }
+      }
+    }
+
+    const realTmp = fs.existsSync(os.tmpdir()) ? fs.realpathSync(os.tmpdir()) : os.tmpdir();
+    const allowedRoots = [
+      realBase,
+      path.dirname(realBase),
+      realHome,
+      home,
+      realTmp,
+      os.tmpdir(),
+      '/tmp',
+      '/private/tmp',
+      '/var/tmp',
+    ];
+    if (!allowedRoots.some((ar) => isUnderDirectory(ar, resolved))) {
+      return fail('Image path is outside allowed workspace and user directories.');
+    }
+
+    const ext = path.extname(resolved).toLowerCase();
+    const imageMime = IMAGE_MIME_BY_EXT[ext];
+    if (!imageMime) {
+      return fail('Unsupported image file extension.');
+    }
+
+    fd = fs.openSync(resolved, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      return fail('Not a regular file.');
+    }
+    if (st.size <= 0) {
+      return fail('Image file is empty.');
+    }
+    if (st.size > MAX_WORKSPACE_IMAGE_PREVIEW_BYTES) {
+      return fail('Image exceeds the 15 MB preview limit.');
+    }
+
+    const imgBuf = Buffer.alloc(st.size);
+    let offset = 0;
+    while (offset < st.size) {
+      const chunk = fs.readSync(fd, imgBuf, offset, st.size - offset, offset);
+      if (chunk <= 0) break;
+      offset += chunk;
+    }
+    const finalImgSlice = imgBuf.subarray(0, offset);
+    if (!verifyImageMagicBytes(finalImgSlice, ext)) {
+      return fail('File header does not match a valid image format.');
+    }
+
+    return {
+      ok: true,
+      error: null,
+      content: '',
+      truncated: false,
+      isBinary: ext !== '.svg',
+      size: st.size,
+      imageDataUrl: `data:${imageMime};base64,${finalImgSlice.toString('base64')}`,
+      imageMimeType: imageMime,
+      resolvedPath: resolved,
+    };
+  } catch (err) {
+    return fail(redactSensitiveText(err));
   } finally {
     if (fd !== null) {
       try {
@@ -4255,6 +4820,7 @@ module.exports = {
   loadCLISessionTurns,
   listWorkspaceEntries,
   readWorkspaceFilePreview,
+  readAgentImagePreview,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,

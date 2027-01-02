@@ -65,6 +65,7 @@ contextBridge.exposeInMainWorld('gaziDesktop', {
   loadCLISessionTurns: (opts) => ipcRenderer.invoke('gazi:cli-load-session', opts),
   listWorkspaceEntries: (opts) => ipcRenderer.invoke('gazi:workspace-list-entries', opts),
   readWorkspaceFilePreview: (opts) => ipcRenderer.invoke('gazi:workspace-read-file', opts),
+  readAgentImagePreview: (opts) => ipcRenderer.invoke('gazi:agent-read-image', opts),
   pickFolder: () => ipcRenderer.invoke('gazi:pick-folder'),
   checkCLIAuth: (provider, sshHost) =>
     ipcRenderer.invoke('gazi:cli-check-auth', provider, sshHost),

@@ -190,6 +190,34 @@ test('AgentMarkdown renders VS Code-style IDE diffs, Mermaid diagrams, and 50+ l
   assert.ok(longCodeHtml.includes('Show all 60 lines'), 'Expected bottom expand pill');
 });
 
+test('AgentMarkdown supports jailed workspace image slots and clickable underlined image paths while blocking remote images', async () => {
+  const { AgentMarkdown } = await loadAgentMarkdownModule();
+
+  const md = [
+    '![Sweep Heatmap](results/heatmap.png)',
+    '![Blocked Remote](https://evil.example/tracker.png)',
+    'Saved markdown link [results/cosine.png](results/cosine.png) and [file link](file:///workspace/results/fig.svg#L1).',
+    'Saved inline code `plots/loss_curve.png` and normal code `const x = 1;`.',
+    'Also saved bare path results/dd_hj_cosine.png in plain text.',
+    'Blocked non-image [passwd](file:///etc/passwd).',
+  ].join('\n\n');
+
+  const html = renderToStaticMarkup(
+    React.createElement(AgentMarkdown, {
+      text: md,
+      workspaceContext: { rootPath: '/workspace', sshHost: null },
+    })
+  );
+
+  assert.ok(!/<img\b/i.test(html), 'Static markup must still contain zero unverified <img> tags');
+  assert.ok(!html.includes('evil.example/tracker.png'), 'Remote image URL must never appear');
+  assert.ok(!html.includes('file:///etc/passwd'), 'Non-image file:// link must remain blocked');
+  assert.ok(html.includes('data-workspace-image-slot="true"'), 'Expected workspace inline image slot');
+  assert.ok(html.includes('data-image-path-code="true"'), 'Expected clickable underlined inline-code image path');
+  const linkMatches = html.match(/data-image-path-link="true"/g) || [];
+  assert.equal(linkMatches.length, 3, 'Expected 3 clickable image path buttons (markdown link, file:// link, bare prose path)');
+});
+
 test('createSmoothStreamPacer reveals single-shot CLI blocks progressively without splitting UTF-16 surrogates', async () => {
   const updates = [];
   const pacer = createSmoothStreamPacer({

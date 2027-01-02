@@ -9,7 +9,7 @@
 *Run Codex CLI, Claude Code, and Antigravity CLI across local folders and remote SSH servers—fork side investigations without polluting agent context, resume terminal sessions, and squash-merge conclusions across agents.*
 
 <p>
-  <img src="https://img.shields.io/badge/Version-v0.2.4-10B981?style=flat-square" alt="v0.2.4" />
+  <img src="https://img.shields.io/badge/Version-v0.2.5-10B981?style=flat-square" alt="v0.2.5" />
   <img src="https://img.shields.io/badge/Agents-Codex_%7C_Claude_Code_%7C_Antigravity-6366F1?style=flat-square" alt="Coding Agents" />
   <img src="https://img.shields.io/badge/SSH_Spaces-Multi--Server-0EA5E9?style=flat-square" alt="SSH Spaces" />
   <img src="https://img.shields.io/badge/Electron-macOS_(arm64)-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron macOS" />
@@ -80,7 +80,7 @@ flowchart TD
 - **Zero-Wrapper Execution**: Drives your installed `codex`, `claude`, and `agy` binaries directly in your chosen workspace directory—inheriting your agent configs, MCP servers, `AGENTS.md` / `CLAUDE.md`, and skills.
 - **Real Sub-Model & Reasoning Effort Controls**: Switch sub-models and tune reasoning effort (`Auto`, `Low`, `Medium`, `High`, `XHigh`, `Max`) directly from the composer bar.
 - **Collapsible Agent Thinking & Live Work Steps with IDE Diffs**: Watch live reasoning (`Thinking · Xs` → collapsible **`Thought for X seconds`** box) and redacted tool execution steps (`Read file`, `Edit file`, `Run command`, `Search web`, MCP tools) across **Codex CLI**, **Claude Code**, **Antigravity CLI**, and `<think>` local/API models—complete with `+N / -M` change badges and expandable **VS Code-style IDE Diffs** on file edits and proposed patch blocks.
-- **Rich Technical Output (KaTeX, Mermaid, Code Folding & One-Click Copy)**: Renders inline/display **LaTeX & `mhchem` chemical equations** via KaTeX, frameless **Mermaid SVG diagrams** in `Pretendard` with GaziGUI's soft pastel green & lavender palette, syntax-highlighted code blocks, GitHub `[!NOTE]`/`[!WARNING]` callouts, collapsible **50+ line code/diff blocks** and **long user prompts**, **one-click full Markdown response copy**, and smooth spring-damped scroll suspension.
+- **Rich Technical Output (Images, KaTeX, Mermaid, Code Folding & One-Click Copy)**: Renders local & SSH agent-generated **inline images** (`![alt](path)`) and **underlined clickable image file paths** (opening an interactive zoomable Lightbox popup), inline/display **LaTeX & `mhchem` chemical equations** via KaTeX, frameless **Mermaid SVG diagrams** in `Pretendard` with GaziGUI's soft pastel green & lavender palette, syntax-highlighted code blocks, GitHub `[!NOTE]`/`[!WARNING]` callouts, collapsible **50+ line code/diff blocks** and **long user prompts**, **one-click full Markdown response copy**, and smooth spring-damped scroll suspension.
 - **Interactive Option Cards & One-Click Branch Forking**: When an agent asks a multiple-choice or Yes/No question (via CLI question tools or structured Markdown options), GaziGUI renders interactive option cards (and flags the session with a red waiting indicator in the sidebar). Click any choice to reply in place—or click the **branch icon** next to multiple choices to fork and benchmark each option in its own isolated child branch.
 - **Automatic `/` Slash-Command Palette**: Typing `/` surfaces agent-specific commands (`/resume`, `/review`, `/plan`, `/init`, `/compact`, `/goal`, `/boost`, etc.), discovered workspace skills, and GaziGUI actions (`/branch`, `/merge`, `/canvas`, `/chat`).
 - **Built-In CLI Sign-In Modal**: Detects unauthenticated agents locally or over SSH and guides sign-in via Browser OAuth, Device Code, API Key, or one-click macOS Terminal launch.
@@ -89,7 +89,7 @@ flowchart TD
 - **Herdr-Style `SPACES`**: Organize chats under **`This computer`** and remote servers imported directly from `~/.ssh/config`. Every chat displays its **`@ <workspace>`** folder badge on the right.
 - **Collapsible Workspace File Explorer**: Click the top-right folder-tree button (separated by a vertical divider to the right of the `Canvas | Chat` switcher) to open or collapse the right-hand **Explorer** panel:
   - Lazy-loads directory trees and file sizes on both **`This computer`** and **remote SSH servers**.
-  - Includes instant file filtering, right-click **`Copy path` / `Copy relative path`** on any folder or file, and an **inline read-only code preview pane** when clicking any source file.
+  - Includes instant file filtering, right-click **`Copy path` / `Copy relative path`** on any folder or file, and an **inline read-only code & image preview pane** (with click-to-zoom popup) when clicking any source or image file.
   - Automatically follows whichever server agent lane you select inside a Multi-Server Project.
 
 ### 3. Workspace `/resume` & Non-Destructive Deletion
@@ -207,7 +207,7 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Getting Started
 
-1. Download **`GaziGUI-0.2.4-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
+1. Download **`GaziGUI-0.2.5-arm64.dmg`** (and verify its digest against **`SHA256SUMS`**) from [GitHub Releases](https://github.com/LIM-0817/gazi_gui/releases/latest) (macOS Apple Silicon).
 2. Open the `.dmg` file and drag **GaziGUI** into your **Applications** folder.
 3. Launch **GaziGUI** from Applications.
 4. Click **`New Chat`** (or `+` next to any Space) to select a workspace folder and start working with **Codex CLI**, **Claude Code**, or **Antigravity CLI**.
@@ -216,7 +216,14 @@ Use Node 24 or newer. Run `npm ci`, `npm test`, then `npm run build`. On a deskt
 
 ## Release History (What Changed by Version)
 
-### [`v0.2.4`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.4) — Squad Agent Removal, Floating Compact Inspector & Large-Branch Compaction Fixes *(Latest)*
+### [`v0.2.5`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.5) — Agent Image Rendering, Clickable Image Path Lightbox & Explorer Image Previews *(Latest)*
+Added local & SSH image rendering across Focus Chat and the Workspace File Explorer while preserving strict remote-image and filesystem security boundaries:
+- **Inline Agent Image Rendering (`![alt](path)`)**: Renders plots, figures, and generated images referenced in agent Markdown responses directly inside Focus Chat on both **`This computer`** and **remote SSH servers**—without ever auto-fetching external `http(s)://` URLs (`img-src 'self' data: blob:` CSP remains strictly enforced).
+- **Clickable Underlined Image Paths & Interactive Lightbox Popup**: Automatically underlines image file paths mentioned by CLI agents (Markdown links, `file://` URIs, inline code spans like `` `results/plot.png` ``, and bare prose paths like `/tmp/figure.png`). Clicking any underlined path or inline image opens a zoomable **Image Lightbox Popup** (`+/-`, double-click zoom, `⌘+`/`⌘-`, one-click **`Copy path`**, and `Esc`/backdrop dismiss).
+- **Workspace File Explorer Image Previews**: Selecting `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`, `.svg`, `.bmp`, or `.ico` files in the right-hand **Explorer** renders an inline image preview with click-to-enlarge Lightbox inspection.
+- **Magic-Byte Verified Agent Image Loader**: Safely loads agent-generated images written inside the workspace, sibling project folders, `~`, or temporary directories (`/tmp`, `$TMPDIR`) locally and over SSH by verifying binary image headers (PNG, JPEG, GIF, WebP, BMP, ICO, SVG) while blocking symlinks, `.ssh`/`.aws` credential directories, and system paths.
+
+### [`v0.2.4`](https://github.com/LIM-0817/gazi_gui/releases/tag/v0.2.4) — Multi-Chat Split View, Squad Agent Removal & Large-Branch `/compact` Fixes
 Refined Multi-Agent Squad management and `/compact` reliability for long branches:
 - **Side-by-Side Multi-Chat Split View**: Right-click any Chat, Squad, Squad sub-agent, or Canvas node and choose **Open in split view**. Splitting two agents or branches in the same Squad shares a unified Branch Graph (`Shared Graph | Chat 1 | Chat 2`), while splitting two independent chats displays each with its own Branch Graph (`Graph 1 | Chat 1 | Graph 2 | Chat 2`).
 - **Squad Agent Removal with Merge Preservation**: Right-click any agent in the left sidebar (`SQUADS`) or its top agent header card on the 2D Canvas to **Remove agent** (and right-click empty Squad canvas space for **Add agent**). Any conclusions previously merged into other agents are preserved as standalone summaries (`· removed`) so surviving agents never lose context.

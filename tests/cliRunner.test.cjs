@@ -122,6 +122,65 @@ test('explorer reads only regular files under its root', async () => {
     assert.equal((await runner.readWorkspaceFilePreview({ rootPath, filePath: target })).ok, false);
   }
   assert.equal((await runner.listWorkspaceEntries({ rootPath, dirPath: fixture })).ok, false);
+
+  // Image preview returns safe base64 data URLs for regular inside-root images (relative, absolute, file://)
+  const plotsDir = path.join(rootPath, 'plots');
+  fs.mkdirSync(plotsDir, { recursive: true });
+  const pngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64'
+  );
+  const insidePng = path.join(plotsDir, 'sweep.png');
+  const outsidePng = path.join(fixture, 'outside-secret.png');
+  const symlinkPng = path.join(plotsDir, 'linked.png');
+  fs.writeFileSync(insidePng, pngBytes);
+  fs.writeFileSync(outsidePng, pngBytes);
+  fs.symlinkSync(outsidePng, symlinkPng);
+
+  const relRes = await runner.readWorkspaceFilePreview({ rootPath, filePath: 'plots/sweep.png' });
+  assert.equal(relRes.ok, true);
+  assert.equal(relRes.imageMimeType, 'image/png');
+  assert.ok(relRes.imageDataUrl.startsWith('data:image/png;base64,'));
+
+  const fileUriRes = await runner.readWorkspaceFilePreview({
+    rootPath,
+    filePath: `file://${insidePng}`,
+  });
+  assert.equal(fileUriRes.ok, true);
+  assert.equal(fileUriRes.imageDataUrl, relRes.imageDataUrl);
+
+  for (const forbiddenImg of [outsidePng, '../outside-secret.png', symlinkPng]) {
+    const denied = await runner.readWorkspaceFilePreview({ rootPath, filePath: forbiddenImg });
+    assert.equal(denied.ok, false);
+    assert.equal(denied.imageDataUrl, undefined);
+  }
+
+  // Dedicated readAgentImagePreview allows magic-byte-verified images in temp/sibling dirs
+  // while rejecting spoofed non-image files, symlinks, and credential directories (.ssh)
+  const agentOutsideTmpRes = await runner.readAgentImagePreview({
+    rootPath,
+    filePath: outsidePng,
+  });
+  assert.equal(agentOutsideTmpRes.ok, true);
+  assert.ok(agentOutsideTmpRes.imageDataUrl.startsWith('data:image/png;base64,'));
+
+  const spoofedSecretAsPng = path.join(plotsDir, 'not-an-image.png');
+  fs.writeFileSync(spoofedSecretAsPng, 'OPENAI_API_KEY=sk-secret-not-png-bytes');
+  const spoofRes = await runner.readAgentImagePreview({
+    rootPath,
+    filePath: spoofedSecretAsPng,
+  });
+  assert.equal(spoofRes.ok, false);
+  assert.equal(spoofRes.imageDataUrl, undefined);
+
+  const sshSecretDir = path.join(fixture, '.ssh-test-cred');
+  const realSshDir = path.join(rootPath, '.ssh');
+  fs.mkdirSync(sshSecretDir, { recursive: true });
+  fs.mkdirSync(realSshDir, { recursive: true });
+  const sshDirPng = path.join(realSshDir, 'hidden.png');
+  fs.writeFileSync(sshDirPng, pngBytes);
+  assert.equal((await runner.readAgentImagePreview({ rootPath, filePath: sshDirPng })).ok, false);
+  assert.equal((await runner.readAgentImagePreview({ rootPath, filePath: symlinkPng })).ok, false);
 });
 
 test('SSH config handles recursive Includes and Match boundaries', () => {

@@ -16,6 +16,7 @@ const {
   loadCLISessionTurns,
   listWorkspaceEntries,
   readWorkspaceFilePreview,
+  readAgentImagePreview,
   startCLIStream,
   abortCLIStream,
   abortAllCLIStreams,
@@ -376,6 +377,10 @@ app.whenReady().then(() => {
       }
       throw err;
     }
+  });
+  handle('agent-read-image', opts => {
+    checkHost(opts?.sshHost);
+    return readAgentImagePreview(opts);
   });
   handle('pick-folder', async () => {
     const result = await dialog.showOpenDialog(BrowserWindow.fromWebContents(contents), {
