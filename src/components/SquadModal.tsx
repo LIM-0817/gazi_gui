@@ -300,13 +300,13 @@ export const SquadModal: React.FC = () => {
               <div>
                 <div className="flex items-center justify-between mb-1.5">
                   <label className="text-xs font-semibold text-ink">
-                    Squad members ({bundledAgents.length})
+                    Squad Members ({bundledAgents.length})
                   </label>
                 </div>
 
                 {bundledAgents.length === 0 ? (
                   <div className="px-3.5 py-3 rounded-xl border border-dashed border-sage-hairline bg-sage-subtle text-xs text-muted">
-                    Add Agent to bundle multiple servers and agents into one Squad.
+                    Add agents to bundle multiple servers and agents into one squad.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
